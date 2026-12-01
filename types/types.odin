@@ -1,13 +1,12 @@
 package types
 
-import "core:strings"
-import "core:fmt"
 import "core:mem"
+import "core:strings"
 
 ref :: distinct i64
 
 DataType :: union {
-	i64, 
+	i64,
 	f64,
 	bool,
 	rune,
@@ -16,13 +15,15 @@ DataType :: union {
 }
 
 Data :: struct {
-	kind: typeid,
-	value: DataType
+	kind:  typeid,
+	value: DataType,
 }
 
 data :: proc(val: DataType, arena: Maybe(mem.Allocator)) -> Data {
 	result: Data
 	switch v in val {
+	case nil:
+		result.kind = nil
 	case i64:
 		result.kind = i64
 	case f64:
@@ -33,7 +34,11 @@ data :: proc(val: DataType, arena: Maybe(mem.Allocator)) -> Data {
 		result.kind = rune
 	case string:
 		result.kind = string
-		result.value = strings.clone(v, arena.?)
+		if alloc, ok := arena.?; ok && alloc.procedure != nil {
+			result.value = strings.clone(v, alloc)
+		} else {
+			result.value = v
+		}
 		return result
 	case ref:
 		result.kind = ref
@@ -41,4 +46,3 @@ data :: proc(val: DataType, arena: Maybe(mem.Allocator)) -> Data {
 	result.value = val
 	return result
 }
-

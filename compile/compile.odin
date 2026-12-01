@@ -7,6 +7,7 @@ import "core:strconv"
 import "core:strings"
 
 import "../ast"
+import "../heap"
 import inst "../instructions"
 import "../ops"
 import "../types"
@@ -15,13 +16,14 @@ allocated_str_arrs: [dynamic]^[dynamic]string
 allocated_labeled_inst_arrs: [dynamic]^[dynamic]^inst.LabeledInstruction
 
 BytecodeEmitter :: struct {
-	code: [dynamic]^inst.LabeledInstruction,
+	code:   [dynamic]^inst.LabeledInstruction,
+	consts: [dynamic]heap.ConstEntry,
 }
 
 label_counter: int = 0
 new_label :: proc(arena: mem.Allocator) -> string {
 	builder := strings.builder_make(arena)
-	label := fmt.sbprintfln(&builder, "L%d", label_counter)
+	label := fmt.sbprintf(&builder, "L%d", label_counter)
 	label_counter += 1
 	return label
 }
@@ -271,5 +273,8 @@ free_allocated_dyn_arrs :: proc() {
 	delete(allocated_str_arrs)
 	delete(allocated_labeled_inst_arrs)
 	delete(loop_stack)
+	allocated_str_arrs = {}
+	allocated_labeled_inst_arrs = {}
+	loop_stack = {}
 }
 
