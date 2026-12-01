@@ -1127,7 +1127,12 @@ run_st_source_test :: proc(source: string, arena: mem.Allocator) {
 }
 
 test_st_frontend :: proc(arena: mem.Allocator) {
-	files := []string{"example1.st", "example2.st", "example3.st", "example4.st"}
+	files := []string{
+		"examples/example1.st", "examples/example2.st", "examples/example3.st", "examples/example4.st",
+		"examples/example5.st", "examples/example6.st", "examples/example7.st", "examples/example8.st",
+		"examples/example9.st", "examples/example10.st", "examples/example11.st", "examples/example12.st",
+		"examples/example13.st", "examples/example14.st",
+	}
 	for path in files {
 		emitter := compile.compile_file(path, arena)
 		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena)
@@ -1184,5 +1189,139 @@ object Helpers:
 	println(s"len=${p.len} c=$a,$b fact=${fact(5)} cls=${Helpers.classify(2)}")
 `
 	run_st_source_test(extra_src, arena)
+
+	// Go/Odin-style multi-package & directory import tests
+	test_package_imports(arena)
+}
+
+write_temp_file :: proc(path: string, content: string) {
+	ok := os.write_entire_file(path, transmute([]byte)content)
+	utils.my_assert(ok == nil, "Failed to write temporary package test file")
+}
+
+test_package_imports :: proc(arena: mem.Allocator) {
+	base := "/tmp/stock_pkg_test"
+	_ = os.make_directory(base)
+	_ = os.make_directory("/tmp/stock_pkg_test/core")
+	_ = os.make_directory("/tmp/stock_pkg_test/graph")
+	_ = os.make_directory("/tmp/stock_pkg_test/app")
+
+	// 1. Shared diamond dependency `package core`
+	write_temp_file("/tmp/stock_pkg_test/core/core.st", `package core
+
+var initCount: Int = 0
+initCount += 1
+
+enum Kind:
+	case Scalar(v: Int)
+	case Zero
+
+def unwrap(k: Kind): Int =
+	k match
+		case Kind.Scalar(v) => v
+		case Kind.Zero      => 0
+`)
+
+	// 2. Multi-file package `package graph` (two files sharing private helpers, importing `../core`)
+	write_temp_file("/tmp/stock_pkg_test/graph/nodes.st", `package graph
+
+import "../core"
+
+private def secretBoost(w: Int): Int =
+	w + core.initCount - 1
+
+class GraphNode(val id: Int, var weight: Int):
+	var next: GraphNode = this
+
+	def walkSum(steps: Int): Int =
+		var cur: GraphNode = this
+		var acc = 0
+		var rem = steps
+		while rem > 0 do
+			acc = acc + cur.id * secretBoost(cur.weight)
+			cur.weight += 1
+			cur = cur.next
+			rem -= 1
+		acc
+`)
+
+	write_temp_file("/tmp/stock_pkg_test/graph/shadow.st", `package graph
+
+class ShadowBox(val x: Int):
+	def compute(x: Int): Int =
+		val outerSum = this.x + x
+		val blockVal =
+			val x = outerSum + 10
+			val f: Int => Int = x => x * 2
+			val branch =
+				if x > 100 then
+					var x = 7
+					x = x + 3
+					f(x)
+				else
+					0
+			x + branch
+		blockVal + x
+
+object BlockArgs:
+	def combine(a: Int, b: Int): Int =
+		a * 1000 + b
+`)
+
+	// 3. Entry app testing Go/Odin qualified imports (`import "../core"`, `import g "../graph"`)
+	write_temp_file("/tmp/stock_pkg_test/app/main.st", `package main
+
+import "../core"
+import g "../graph"
+
+@main def runPkgApp(): Unit =
+	val n1 = g.GraphNode(1, 10)
+	val n2 = g.GraphNode(2, 20)
+	val n3 = g.GraphNode(3, 30)
+	n1.next = n2
+	n2.next = n3
+	n3.next = n1
+	val ringSum = n1.walkSum(5)
+	val sb = g.ShadowBox(100)
+	val shadowRes = sb.compute(5)
+	val tagged = core.Kind.Scalar(g.BlockArgs.combine(10, 36))
+	val extracted = tagged match
+		case core.Kind.Scalar(v) => v
+		case core.Kind.Zero      => -1
+	println(s"pkg: ring=$ringSum shadow=$shadowRes ext=$extracted inits=${core.initCount}")
+`)
+
+	// Test compiling both by file path AND by package directory path
+	for target in ([]string{"/tmp/stock_pkg_test/app/main.st", "/tmp/stock_pkg_test/app"}) {
+		emitter := compile.compile_file(target, arena)
+		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena)
+		defer delete(label_map)
+		state := vm.VM {
+			program = bytecode,
+			methods = label_map,
+		}
+		vm.run_vm(&state, arena)
+	}
+
+	// 4. Test unquoted `import graph` + `using import` syntax
+	write_temp_file("/tmp/stock_pkg_test/unquoted_main.st", `package main
+
+import core
+using import graph
+
+@main def runUsing(): Unit =
+	val sb = ShadowBox(100)
+	println(s"using=${sb.compute(5)} coreInits=${core.initCount}")
+`)
+	{
+		emitter := compile.compile_file("/tmp/stock_pkg_test/unquoted_main.st", arena)
+		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena)
+		defer delete(label_map)
+		state := vm.VM {
+			program = bytecode,
+			methods = label_map,
+		}
+		vm.run_vm(&state, arena)
+	}
 }
 

@@ -21,6 +21,9 @@ TokenKind :: enum {
 	Dedent,
 
 	// Keywords
+	KwPackage,
+	KwImport,
+	KwUsing,
 	KwClass,
 	KwObject,
 	KwEnum,
@@ -121,19 +124,70 @@ is_indent_opener :: proc(kind: TokenKind) -> bool {
 	return false
 }
 
+is_line_continuation_end :: proc(kind: TokenKind) -> bool {
+	#partial switch kind {
+	case .ColonColon, .Plus, .Minus, .Star, .Slash, .Percent,
+	     .AndAnd, .OrOr, .EqEq, .NotEq, .Lt, .Le, .Gt, .Ge,
+	     .Comma, .Dot:
+		return true
+	}
+	return false
+}
+
+RegionKind :: enum {
+	Indented,
+	Parens,
+	Braces,
+}
+
+Region :: struct {
+	kind:   RegionKind,
+	indent: int,
+}
+
+has_enclosing_parens_without_braces :: proc(stack: []Region) -> bool {
+	for idx := len(stack) - 1; idx >= 0; idx -= 1 {
+		switch stack[idx].kind {
+		case .Parens:
+			return true
+		case .Braces:
+			return false
+		case .Indented:
+			continue
+		}
+	}
+	return false
+}
+
+has_enclosing_region :: proc(stack: []Region, target: RegionKind) -> bool {
+	for idx := len(stack) - 1; idx >= 0; idx -= 1 {
+		if stack[idx].kind == target {
+			return true
+		}
+	}
+	return false
+}
+
+pop_indented_until_delimiter :: proc(stack: ^[dynamic]Region, tokens: ^[dynamic]Token, line, col: int) {
+	for len(stack^) > 1 && stack[len(stack^) - 1].kind == .Indented {
+		_ = builtin.pop(stack)
+		append(tokens, Token{kind = .Dedent, lexeme = "", line = line, col = col})
+	}
+}
+
 lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, inline_mode: bool, filepath: string = "<input>") {
-	indent_stack := make([dynamic]int, 0, 16)
-	defer delete(indent_stack)
-	append(&indent_stack, 0)
+	region_stack := make([dynamic]Region, 0, 16)
+	defer delete(region_stack)
+	append(&region_stack, Region{kind = .Indented, indent = 0})
 
 	i := 0
 	line := 1
 	col := 1
-	paren_depth := 0
+	current_line_indent := 0
 	at_line_start := !inline_mode
 
 	for i < len(source) {
-		if at_line_start && paren_depth == 0 && !inline_mode {
+		if at_line_start && !inline_mode {
 			col_indent := 0
 			scan := i
 			for scan < len(source) {
@@ -178,36 +232,78 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 
 			i = scan
 			col = col_indent + 1
+			current_line_indent = col_indent
 			at_line_start = false
 
-			top := indent_stack[len(indent_stack) - 1]
-			if source[i] == '.' && len(tokens) > 0 {
-				// Method-chain continuation line (e.g. `\n\t\t.map(...)`)
-				for len(indent_stack) > 1 && indent_stack[len(indent_stack) - 1] > col_indent {
-					_ = builtin.pop(&indent_stack)
-					append(tokens, Token{kind = .Dedent, lexeme = "", line = line, col = col})
-				}
-			} else if col_indent > top {
-				if len(tokens) > 0 && is_indent_opener(tokens[len(tokens) - 1].kind) {
-					append(&indent_stack, col_indent)
-					append(tokens, Token{kind = .Indent, lexeme = "", line = line, col = col})
-				}
-			} else if col_indent < top {
-				if len(tokens) > 0 {
-					last_k := tokens[len(tokens) - 1].kind
-					if last_k != .Newline && last_k != .Indent && last_k != .Dedent {
-						append(tokens, Token{kind = .Newline, lexeme = "\n", line = line, col = col})
+			next_ch := source[i]
+			top_region := region_stack[len(region_stack) - 1]
+
+			switch top_region.kind {
+			case .Indented:
+				if next_ch == ')' || next_ch == ']' || next_ch == '}' {
+					// Closing delimiter handling below will pop indented regions cleanly
+				} else if next_ch == '.' && len(tokens) > 0 {
+					for len(region_stack) > 1 &&
+					    region_stack[len(region_stack) - 1].kind == .Indented &&
+					    region_stack[len(region_stack) - 1].indent > col_indent {
+						_ = builtin.pop(&region_stack)
+						append(tokens, Token{kind = .Dedent, lexeme = "", line = line, col = col})
+					}
+				} else if col_indent > top_region.indent {
+					if len(tokens) > 0 && is_indent_opener(tokens[len(tokens) - 1].kind) {
+						append(&region_stack, Region{kind = .Indented, indent = col_indent})
+						append(tokens, Token{kind = .Indent, lexeme = "", line = line, col = col})
+					}
+				} else if col_indent < top_region.indent {
+					if len(tokens) > 0 {
+						last_k := tokens[len(tokens) - 1].kind
+						if last_k != .Newline && last_k != .Indent && last_k != .Dedent {
+							append(tokens, Token{kind = .Newline, lexeme = "\n", line = line, col = col})
+						}
+					}
+					for len(region_stack) > 1 &&
+					    region_stack[len(region_stack) - 1].kind == .Indented &&
+					    region_stack[len(region_stack) - 1].indent > col_indent {
+						_ = builtin.pop(&region_stack)
+						append(tokens, Token{kind = .Dedent, lexeme = "", line = line, col = col})
+					}
+					if region_stack[len(region_stack) - 1].kind != .Indented {
+						region_stack[len(region_stack) - 1].indent = col_indent
+					}
+				} else {
+					if len(tokens) > 0 {
+						last_k := tokens[len(tokens) - 1].kind
+						if last_k != .Newline && last_k != .Indent && last_k != .Dedent && !is_line_continuation_end(last_k) {
+							append(tokens, Token{kind = .Newline, lexeme = "\n", line = line, col = col})
+						}
 					}
 				}
-				for len(indent_stack) > 1 && indent_stack[len(indent_stack) - 1] > col_indent {
-					_ = builtin.pop(&indent_stack)
-					append(tokens, Token{kind = .Dedent, lexeme = "", line = line, col = col})
+
+			case .Parens:
+				if next_ch != ')' && next_ch != ']' &&
+				   len(tokens) > 0 && is_indent_opener(tokens[len(tokens) - 1].kind) &&
+				   col_indent > top_region.indent {
+					append(&region_stack, Region{kind = .Indented, indent = col_indent})
+					append(tokens, Token{kind = .Indent, lexeme = "", line = line, col = col})
+				} else {
+					region_stack[len(region_stack) - 1].indent = col_indent
 				}
-			} else {
-				if len(tokens) > 0 {
-					last_k := tokens[len(tokens) - 1].kind
-					if last_k != .Newline && last_k != .Indent && last_k != .Dedent {
-						append(tokens, Token{kind = .Newline, lexeme = "\n", line = line, col = col})
+
+			case .Braces:
+				if next_ch == '}' || next_ch == '.' {
+					region_stack[len(region_stack) - 1].indent = col_indent
+				} else if len(tokens) > 0 && is_indent_opener(tokens[len(tokens) - 1].kind) &&
+				          col_indent > top_region.indent {
+					append(&region_stack, Region{kind = .Indented, indent = col_indent})
+					append(tokens, Token{kind = .Indent, lexeme = "", line = line, col = col})
+				} else {
+					region_stack[len(region_stack) - 1].indent = col_indent
+					if len(tokens) > 0 {
+						last_k := tokens[len(tokens) - 1].kind
+						if last_k != .LBrace && last_k != .Newline && last_k != .Indent &&
+						   last_k != .Dedent && !is_line_continuation_end(last_k) {
+							append(tokens, Token{kind = .Newline, lexeme = "\n", line = line, col = col})
+						}
 					}
 				}
 			}
@@ -231,7 +327,7 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 			}
 			line += 1
 			col = 1
-			if paren_depth == 0 && !inline_mode {
+			if !inline_mode {
 				at_line_start = true
 			}
 			continue
@@ -239,7 +335,7 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 		if c == '\n' {
 			line += 1
 			col = 1
-			if paren_depth == 0 && !inline_mode {
+			if !inline_mode {
 				at_line_start = true
 			}
 			continue
@@ -255,24 +351,37 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 
 		switch c {
 		case '(':
-			paren_depth += 1
+			append(&region_stack, Region{kind = .Parens, indent = current_line_indent})
 			append(tokens, Token{kind = .LParen, lexeme = "(", line = line, col = start_col})
 		case ')':
-			if paren_depth > 0 {
-				paren_depth -= 1
+			if has_enclosing_region(region_stack[:], .Parens) {
+				pop_indented_until_delimiter(&region_stack, tokens, line, start_col)
+				if len(region_stack) > 1 && region_stack[len(region_stack) - 1].kind == .Parens {
+					_ = builtin.pop(&region_stack)
+				}
 			}
 			append(tokens, Token{kind = .RParen, lexeme = ")", line = line, col = start_col})
 		case '[':
-			paren_depth += 1
+			append(&region_stack, Region{kind = .Parens, indent = current_line_indent})
 			append(tokens, Token{kind = .LBracket, lexeme = "[", line = line, col = start_col})
 		case ']':
-			if paren_depth > 0 {
-				paren_depth -= 1
+			if has_enclosing_region(region_stack[:], .Parens) {
+				pop_indented_until_delimiter(&region_stack, tokens, line, start_col)
+				if len(region_stack) > 1 && region_stack[len(region_stack) - 1].kind == .Parens {
+					_ = builtin.pop(&region_stack)
+				}
 			}
 			append(tokens, Token{kind = .RBracket, lexeme = "]", line = line, col = start_col})
 		case '{':
+			append(&region_stack, Region{kind = .Braces, indent = current_line_indent})
 			append(tokens, Token{kind = .LBrace, lexeme = "{", line = line, col = start_col})
 		case '}':
+			if has_enclosing_region(region_stack[:], .Braces) {
+				pop_indented_until_delimiter(&region_stack, tokens, line, start_col)
+				if len(region_stack) > 1 && region_stack[len(region_stack) - 1].kind == .Braces {
+					_ = builtin.pop(&region_stack)
+				}
+			}
 			append(tokens, Token{kind = .RBrace, lexeme = "}", line = line, col = start_col})
 		case ':':
 			if match_char(':', source, &i, &col) {
@@ -281,6 +390,10 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				append(tokens, Token{kind = .Colon, lexeme = ":", line = line, col = start_col})
 			}
 		case ',':
+			if region_stack[len(region_stack) - 1].kind == .Indented &&
+			   has_enclosing_parens_without_braces(region_stack[:]) {
+				pop_indented_until_delimiter(&region_stack, tokens, line, start_col)
+			}
 			append(tokens, Token{kind = .Comma, lexeme = ",", line = line, col = start_col})
 		case '.':
 			append(tokens, Token{kind = .Dot, lexeme = ".", line = line, col = start_col})
@@ -406,9 +519,11 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				append(tokens, Token{kind = .Newline, lexeme = "\n", line = line, col = col})
 			}
 		}
-		for len(indent_stack) > 1 {
-			_ = builtin.pop(&indent_stack)
-			append(tokens, Token{kind = .Dedent, lexeme = "", line = line, col = col})
+		for len(region_stack) > 1 {
+			r := builtin.pop(&region_stack)
+			if r.kind == .Indented {
+				append(tokens, Token{kind = .Dedent, lexeme = "", line = line, col = col})
+			}
 		}
 		append(tokens, Token{kind = .Eof, lexeme = "", line = line, col = col})
 	}
@@ -642,6 +757,9 @@ is_alnum :: proc(c: u8) -> bool {
 
 keyword_or_ident :: proc(s: string) -> TokenKind {
 	switch s {
+	case "package": return .KwPackage
+	case "import":  return .KwImport
+	case "using":   return .KwUsing
 	case "class":   return .KwClass
 	case "object":  return .KwObject
 	case "enum":    return .KwEnum

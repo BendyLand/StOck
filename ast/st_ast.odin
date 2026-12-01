@@ -43,16 +43,18 @@ StMethodDecl :: struct {
 }
 
 StClassDecl :: struct {
-	Name:    string,
-	Params:  []StParam,
-	Fields:  []StFieldDecl,
-	Methods: []StMethodDecl,
+	Name:      string,
+	IsPrivate: bool,
+	Params:    []StParam,
+	Fields:    []StFieldDecl,
+	Methods:   []StMethodDecl,
 }
 
 StObjectDecl :: struct {
-	Name:    string,
-	Fields:  []StFieldDecl,
-	Methods: []StMethodDecl,
+	Name:      string,
+	IsPrivate: bool,
+	Fields:    []StFieldDecl,
+	Methods:   []StMethodDecl,
 }
 
 StEnumCase :: struct {
@@ -62,8 +64,16 @@ StEnumCase :: struct {
 }
 
 StEnumDecl :: struct {
-	Name:  string,
-	Cases: []StEnumCase,
+	Name:      string,
+	IsPrivate: bool,
+	Cases:     []StEnumCase,
+}
+
+StImportDecl :: struct {
+	Path:    string, // e.g. "graph", "../graph", "shared/math"
+	Alias:   string, // optional alias, e.g. `import g "graph"` -> "g"
+	IsUsing: bool,   // Odin-style `using import "graph"`
+	Line:    int,
 }
 
 StTopExpr :: struct {
@@ -80,8 +90,10 @@ StTopDecl :: union {
 }
 
 StProgram :: struct {
-	Filepath: string,
-	Decls:    []StTopDecl,
+	Filepath:    string,
+	PackageName: string,
+	Imports:     []StImportDecl,
+	Decls:       []StTopDecl,
 }
 
 StStmt :: union {

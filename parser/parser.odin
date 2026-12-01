@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strconv"
+import "core:strings"
 
 import "../ast"
 import tok "../tokens"
@@ -41,17 +42,114 @@ parse_file :: proc(filepath: string, arena: mem.Allocator) -> ^ast.StProgram {
 // ============================================================================
 
 parse_st_program :: proc(p: ^Parser) -> ^ast.StProgram {
+	pkg_name := ""
+	imports := make([dynamic]ast.StImportDecl, 0, p.arena)
 	decls := make([dynamic]ast.StTopDecl, 0, p.arena)
+
 	skip_newlines(p)
+	if match(p, .KwPackage) {
+		pkg_name = parse_dotted_ident(p, "Expected package name after 'package'")
+		skip_newlines(p)
+	}
+
 	for !is_at_end(p) {
+		if check(p, .KwImport) || (check(p, .KwUsing) && peek_offset(p, 1).kind == .KwImport) {
+			parse_import_decls(p, &imports)
+			skip_newlines(p)
+			continue
+		}
 		decl := parse_top_decl(p)
 		append(&decls, decl)
 		skip_newlines(p)
 	}
+
 	prog := new(ast.StProgram, p.arena)
 	prog.Filepath = p.filepath
+	prog.PackageName = pkg_name
+	prog.Imports = imports[:]
 	prog.Decls = decls[:]
 	return prog
+}
+
+parse_dotted_ident :: proc(p: ^Parser, err_msg: string) -> string {
+	first := consume(p, .Ident, err_msg).lexeme
+	if !check(p, .Dot) {
+		return first
+	}
+	b := strings.builder_make(p.arena)
+	strings.write_string(&b, first)
+	for match(p, .Dot) {
+		seg := consume(p, .Ident, "Expected identifier after '.'").lexeme
+		strings.write_byte(&b, '/')
+		strings.write_string(&b, seg)
+	}
+	return strings.to_string(b)
+}
+
+parse_single_import_spec :: proc(p: ^Parser, is_using: bool) -> ast.StImportDecl {
+	imp_line := peek(p).line
+	// `import "path"`
+	if check(p, .StringLit) {
+		path := advance(p).lexeme
+		return ast.StImportDecl{Path = path, Alias = "", IsUsing = is_using, Line = imp_line}
+	}
+	// `import alias "path"` or `import alias pkg` or `import pkg.sub`
+	first_id := consume(p, .Ident, "Expected package name or string path after 'import'").lexeme
+	if check(p, .StringLit) {
+		path := advance(p).lexeme
+		return ast.StImportDecl{Path = path, Alias = first_id, IsUsing = is_using, Line = imp_line}
+	}
+	if check(p, .Ident) {
+		target := parse_dotted_ident(p, "Expected package path after import alias")
+		return ast.StImportDecl{Path = target, Alias = first_id, IsUsing = is_using, Line = imp_line}
+	}
+	if match(p, .Dot) {
+		// Support `import pkg.*` / `import pkg._` wildcard as `using import`
+		if match(p, .Star) {
+			return ast.StImportDecl{Path = first_id, Alias = "", IsUsing = true, Line = imp_line}
+		}
+		if check(p, .Ident) && peek(p).lexeme == "_" {
+			advance(p)
+			return ast.StImportDecl{Path = first_id, Alias = "", IsUsing = true, Line = imp_line}
+		}
+		b := strings.builder_make(p.arena)
+		strings.write_string(&b, first_id)
+		strings.write_byte(&b, '/')
+		seg := consume(p, .Ident, "Expected identifier after '.' in import").lexeme
+		strings.write_string(&b, seg)
+		for match(p, .Dot) {
+			if match(p, .Star) {
+				return ast.StImportDecl{Path = strings.to_string(b), Alias = "", IsUsing = true, Line = imp_line}
+			}
+			if check(p, .Ident) && peek(p).lexeme == "_" {
+				advance(p)
+				return ast.StImportDecl{Path = strings.to_string(b), Alias = "", IsUsing = true, Line = imp_line}
+			}
+			next_seg := consume(p, .Ident, "Expected identifier after '.' in import").lexeme
+			strings.write_byte(&b, '/')
+			strings.write_string(&b, next_seg)
+		}
+		return ast.StImportDecl{Path = strings.to_string(b), Alias = "", IsUsing = is_using, Line = imp_line}
+	}
+	return ast.StImportDecl{Path = first_id, Alias = "", IsUsing = is_using, Line = imp_line}
+}
+
+parse_import_decls :: proc(p: ^Parser, imports: ^[dynamic]ast.StImportDecl) {
+	is_using := match(p, .KwUsing)
+	consume(p, .KwImport, "Expected 'import'")
+	// Go-style grouped `import ( ... )`
+	if match(p, .LParen) {
+		skip_newlines(p)
+		for !check(p, .RParen) && !is_at_end(p) {
+			item_using := is_using || match(p, .KwUsing)
+			append(imports, parse_single_import_spec(p, item_using))
+			_ = match(p, .Comma)
+			skip_newlines(p)
+		}
+		consume(p, .RParen, "Expected ')' after import group")
+		return
+	}
+	append(imports, parse_single_import_spec(p, is_using))
 }
 
 parse_top_decl :: proc(p: ^Parser) -> ast.StTopDecl {
@@ -67,11 +165,17 @@ parse_top_decl :: proc(p: ^Parser) -> ast.StTopDecl {
 
 	#partial switch peek(p).kind {
 	case .KwClass:
-		return parse_class_decl(p)
+		cls := parse_class_decl(p)
+		cls.IsPrivate = is_private
+		return cls
 	case .KwObject:
-		return parse_object_decl(p)
+		obj := parse_object_decl(p)
+		obj.IsPrivate = is_private
+		return obj
 	case .KwEnum:
-		return parse_enum_decl(p)
+		en := parse_enum_decl(p)
+		en.IsPrivate = is_private
+		return en
 	case .KwDef:
 		return parse_method_decl(p, is_private, is_main)
 	case .KwVal, .KwVar, .KeywordLet:
@@ -273,15 +377,25 @@ parse_type :: proc(p: ^Parser) -> ^ast.StType {
 				if !match(p, .Comma) do break
 			}
 		}
-		consume(p, .RParen, "Expected ')' in function type")
-		consume(p, .FatArrow, "Expected '=>' after tuple parameter types")
-		ret := parse_type(p)
-		return ast.box_st_type(ast.StFuncType{ParamTypes = ptypes[:], ReturnType = ret}, p.arena)
+		consume(p, .RParen, "Expected ')' in type")
+		if match(p, .FatArrow) {
+			ret := parse_type(p)
+			return ast.box_st_type(ast.StFuncType{ParamTypes = ptypes[:], ReturnType = ret}, p.arena)
+		}
+		if len(ptypes) == 1 {
+			return ptypes[0]
+		}
+		syntax_error(p, "Expected '=>' after tuple parameter types")
 	}
 
 	name_tok := advance(p)
 	if name_tok.kind != .Ident && name_tok.kind != .KwNil {
 		syntax_error(p, "Expected type name")
+	}
+	tname := name_tok.lexeme
+	if match(p, .Dot) {
+		sub := consume(p, .Ident, "Expected type name after '.'").lexeme
+		tname = fmt.aprintf("%s.%s", tname, sub, allocator = p.arena)
 	}
 	targs := make([dynamic]^ast.StType, 0, p.arena)
 	if match(p, .LBracket) {
@@ -293,7 +407,7 @@ parse_type :: proc(p: ^Parser) -> ^ast.StType {
 		}
 		consume(p, .RBracket, "Expected ']' after type arguments")
 	}
-	base := ast.box_st_type(ast.StNamedType{Name = name_tok.lexeme, TypeArgs = targs[:]}, p.arena)
+	base := ast.box_st_type(ast.StNamedType{Name = tname, TypeArgs = targs[:]}, p.arena)
 	if match(p, .FatArrow) {
 		ret := parse_type(p)
 		params := make([]^ast.StType, 1, p.arena)
@@ -457,7 +571,12 @@ parse_pattern :: proc(p: ^Parser) -> ast.StPattern {
 			return ast.StWildcardPattern{Name = "_"}
 		}
 		if match(p, .Dot) {
+			enum_qual := id1
 			tag := consume(p, .Ident, "Expected variant name after '.'").lexeme
+			if match(p, .Dot) {
+				enum_qual = fmt.aprintf("%s.%s", id1, tag, allocator = p.arena)
+				tag = consume(p, .Ident, "Expected variant name after '.'").lexeme
+			}
 			has_parens := false
 			bindings := make([dynamic]string, 0, p.arena)
 			if match(p, .LParen) {
@@ -472,7 +591,7 @@ parse_pattern :: proc(p: ^Parser) -> ast.StPattern {
 				consume(p, .RParen, "Expected ')' after pattern bindings")
 			}
 			return ast.StVariantPattern {
-				EnumName  = id1,
+				EnumName  = enum_qual,
 				TagName   = tag,
 				Bindings  = bindings[:],
 				HasParens = has_parens,
@@ -621,6 +740,11 @@ parse_st_primary :: proc(p: ^Parser) -> ^ast.StExpr {
 			consume(p, .RParen, "Expected ')' after array size")
 			return ast.box_st_expr(ast.StNewArray{ElemType = elem_type, Size = size_expr}, p.arena)
 		}
+		callee: ^ast.StExpr = ast.box_st_expr(ast.StIdent{Name = tname}, p.arena)
+		for match(p, .Dot) {
+			sub := consume(p, .Ident, "Expected type name after '.'").lexeme
+			callee = ast.box_st_expr(ast.StMember{Object = callee, Member = sub}, p.arena)
+		}
 		args := make([dynamic]^ast.StExpr, 0, p.arena)
 		if match(p, .LParen) {
 			if !check(p, .RParen) {
@@ -631,7 +755,6 @@ parse_st_primary :: proc(p: ^Parser) -> ^ast.StExpr {
 			}
 			consume(p, .RParen, "Expected ')' after constructor arguments")
 		}
-		callee := ast.box_st_expr(ast.StIdent{Name = tname}, p.arena)
 		return ast.box_st_expr(ast.StCall{Callee = callee, Args = args[:]}, p.arena)
 	}
 
@@ -657,6 +780,15 @@ parse_st_primary :: proc(p: ^Parser) -> ^ast.StExpr {
 		return ast.box_st_expr(ast.StNilLit{}, p.arena)
 	case .Ident:
 		return ast.box_st_expr(ast.StIdent{Name = tok_cur.lexeme}, p.arena)
+	case .LBrace:
+		stmts := make([dynamic]ast.StStmt, 0, p.arena)
+		skip_newlines(p)
+		for !check(p, .RBrace) && !is_at_end(p) {
+			append(&stmts, parse_st_stmt(p))
+			skip_newlines(p)
+		}
+		consume(p, .RBrace, "Expected '}' to close block expression")
+		return ast.box_st_expr(ast.StBlock{Stmts = stmts[:]}, p.arena)
 	case .LParen:
 		if match(p, .RParen) {
 			return ast.box_st_expr(ast.StBlock{Stmts = nil}, p.arena)

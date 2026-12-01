@@ -631,6 +631,26 @@ run_vm :: proc(vm: ^VM, allocator: mem.Allocator) {
 						}
 						id := alloc_heap_obj(vm, rev)
 						push(vm, types.data(types.ref(id), nil))
+					} else if member == "head" {
+						if len(x) == 0 {
+							fmt.eprintln("List.head on empty list")
+							os.exit(1)
+						}
+						push(vm, x[0])
+					} else if member == "tail" {
+						if len(x) == 0 {
+							fmt.eprintln("List.tail on empty list")
+							os.exit(1)
+						}
+						n := len(x) - 1
+						tl := new(heap.List)
+						tl^ = make(heap.List, n)
+						append(&allocated_lists, tl)
+						for i in 0 ..< n {
+							tl[i] = x[i + 1]
+						}
+						id := alloc_heap_obj(vm, tl)
+						push(vm, types.data(types.ref(id), nil))
 					} else if member == "length" || member == "size" {
 						push(vm, types.data(i64(len(x)), nil))
 					} else if member == "isEmpty" {
@@ -948,6 +968,19 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 			}
 			return true
 		}
+		la, is_la := obj_a.(^heap.List)
+		lb, is_lb := obj_b.(^heap.List)
+		if is_la && is_lb {
+			if len(la) != len(lb) {
+				return false
+			}
+			for i in 0 ..< len(la) {
+				if !data_equals(vm, la[i], lb[i]) {
+					return false
+				}
+			}
+			return true
+		}
 		return false
 	}
 	return false
@@ -1077,6 +1110,15 @@ handle_float_opcode :: proc(a, b: f64, op: ops.OpCode) -> (bool, f64) {
 handle_opcode :: proc{handle_int_opcode, handle_float_opcode}
 
 handle_values :: proc(a, b: types.Data, op: ops.OpCode, arena: mem.Allocator) -> (types.Data, bool) {
+	// Scala promotes Char (rune) arithmetic with Char/Int to Int (i64)
+	if (a.kind == rune || a.kind == i64) && (b.kind == rune || b.kind == i64) && (a.kind == rune || b.kind == rune) {
+		a_int := i64(utils.to_char(a.value)) if a.kind == rune else utils.to_int(a.value)
+		b_int := i64(utils.to_char(b.value)) if b.kind == rune else utils.to_int(b.value)
+		ok, temp := handle_opcode(a_int, b_int, op)
+		if ok {
+			return types.Data{kind = i64, value = temp}, true
+		}
+	}
 	if a.kind != b.kind {
 		fmt.printfln("Error: mismatched types: '%v' and '%v'", a, b)
 		return types.Data{}, false
