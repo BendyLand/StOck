@@ -1129,10 +1129,27 @@ run_st_source_test :: proc(source: string, arena: mem.Allocator) {
 test_st_frontend :: proc(arena: mem.Allocator) {
 	files := []string{"example1.st", "example2.st", "example3.st", "example4.st"}
 	for path in files {
-		data, err := os.read_entire_file(path, arena)
-		utils.my_assert(err == nil, "Failed to read example .st file")
-		run_st_source_test(string(data), arena)
+		emitter := compile.compile_file(path, arena)
+		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena)
+		defer delete(label_map)
+		state := vm.VM {
+			program = bytecode,
+			methods = label_map,
+		}
+		vm.run_vm(&state, arena)
 	}
+
+	// Top-level script style (without @main)
+	script_src := `
+var x = 5
+if x > 0 then
+	x = x - 1
+else
+	x = 0
+val scale = n => n * 3
+println(s"script=${scale(x)}")
+`
+	run_st_source_test(script_src, arena)
 
 	// Additional edge-case test: Math.sqrt via Vec2.length, mutable captured `var`,
 	// recursive nested `def`, method eta-expansion, and wildcard/literal match arms

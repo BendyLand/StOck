@@ -9,6 +9,7 @@ import "core:slice"
 import "../ast"
 import inst "../instructions"
 import "../ops"
+import "../parser"
 import "../types"
 
 // ============================================================================
@@ -29,6 +30,7 @@ DeferredLambda :: struct {
 StCompiler :: struct {
 	emitter:         ^BytecodeEmitter,
 	arena:           mem.Allocator,
+	filepath:        string,
 	classes:         map[string]ast.StClassDecl,
 	objects:         map[string]ast.StObjectDecl,
 	enums:           map[string]map[string]int,
@@ -56,6 +58,12 @@ FuncScope :: struct {
 	captured_vars:    map[string]bool,
 }
 
+// Parses and compiles the `.st` file at `filepath` into VM bytecode.
+compile_file :: proc(filepath: string, arena: mem.Allocator) -> ^BytecodeEmitter {
+	prog := parser.parse_file(filepath, arena)
+	return compile_st_program(prog, arena)
+}
+
 compile_st_program :: proc(prog: ^ast.StProgram, arena: mem.Allocator) -> ^BytecodeEmitter {
 	b := new(BytecodeEmitter, arena)
 	b.code = make([dynamic]^inst.LabeledInstruction, 0, arena)
@@ -63,6 +71,7 @@ compile_st_program :: proc(prog: ^ast.StProgram, arena: mem.Allocator) -> ^Bytec
 	c := StCompiler {
 		emitter         = b,
 		arena           = arena,
+		filepath        = prog.Filepath if prog.Filepath != "" else "<input>",
 		classes         = make(map[string]ast.StClassDecl, allocator = arena),
 		objects         = make(map[string]ast.StObjectDecl, allocator = arena),
 		enums           = make(map[string]map[string]int, allocator = arena),
@@ -71,9 +80,9 @@ compile_st_program :: proc(prog: ^ast.StProgram, arena: mem.Allocator) -> ^Bytec
 		pending_lambdas = make([dynamic]DeferredLambda, 0, arena),
 	}
 
-	// Pass 1: Register declarations
+	// Pass 1: Register declarations and preserve top-level init/statement order
 	object_order := make([dynamic]ast.StObjectDecl, 0, arena)
-	top_var_order := make([dynamic]ast.StFieldDecl, 0, arena)
+	has_top_exec := false
 
 	for decl in prog.Decls {
 		switch d in decl {
@@ -95,7 +104,9 @@ compile_st_program :: proc(prog: ^ast.StProgram, arena: mem.Allocator) -> ^Bytec
 			}
 		case ast.StFieldDecl:
 			c.top_vars[d.Name] = d
-			append(&top_var_order, d)
+			has_top_exec = true
+		case ast.StTopExpr:
+			has_top_exec = true
 		}
 	}
 
@@ -137,14 +148,28 @@ compile_st_program :: proc(prog: ^ast.StProgram, arena: mem.Allocator) -> ^Bytec
 		st_emit_jump(&c, .Call, init_lbl)
 		st_emit(&c, .Pop, nil)
 	}
-	// 3c. Run top-level val/var initializers
-	if len(top_var_order) > 0 {
+	// 3c. Run top-level val/var initializers and top-level statements in source order
+	if has_top_exec {
 		fs := make_func_scope(arena, "", "", false)
-		for tv in top_var_order {
-			emit_st_expr(&c, &fs, tv.Init)
-			gname := fmt.aprintf("topvar$%s", tv.Name, allocator = arena)
-			st_emit(&c, .Push, types.data(gname, arena))
-			st_emit(&c, .Store, nil)
+		for decl in prog.Decls {
+			#partial switch d in decl {
+			case ast.StFieldDecl:
+				scan_captured_vars_in_expr(d.Init, &fs.captured_vars, arena)
+			case ast.StTopExpr:
+				scan_captured_vars_in_expr(d.Expr, &fs.captured_vars, arena)
+			}
+		}
+		for decl in prog.Decls {
+			#partial switch d in decl {
+			case ast.StFieldDecl:
+				emit_st_expr(&c, &fs, d.Init)
+				gname := fmt.aprintf("topvar$%s", d.Name, allocator = arena)
+				st_emit(&c, .Push, types.data(gname, arena))
+				st_emit(&c, .Store, nil)
+			case ast.StTopExpr:
+				emit_st_expr(&c, &fs, d.Expr)
+				st_emit(&c, .Pop, nil)
+			}
 		}
 	}
 	// 3d. Invoke `@main` entrypoint if present
@@ -155,7 +180,7 @@ compile_st_program :: proc(prog: ^ast.StProgram, arena: mem.Allocator) -> ^Bytec
 	}
 	st_emit(&c, .Halt, nil)
 
-	// Emit any lambdas discovered inside top-level initializers
+	// Emit any lambdas discovered inside top-level initializers/statements
 	emit_remaining_lambdas(&c, emitted_lambdas)
 
 	return b

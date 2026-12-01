@@ -66,16 +66,22 @@ StEnumDecl :: struct {
 	Cases: []StEnumCase,
 }
 
+StTopExpr :: struct {
+	Expr: ^StExpr,
+}
+
 StTopDecl :: union {
 	StClassDecl,
 	StObjectDecl,
 	StEnumDecl,
 	StMethodDecl,
 	StFieldDecl,
+	StTopExpr,
 }
 
 StProgram :: struct {
-	Decls: []StTopDecl,
+	Filepath: string,
+	Decls:    []StTopDecl,
 }
 
 StStmt :: union {

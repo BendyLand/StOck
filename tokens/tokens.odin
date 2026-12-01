@@ -94,13 +94,23 @@ Token :: struct {
 }
 
 // Caller must free returned slice pointer with free(toks)
-lex :: proc(source: string, arena: mem.Allocator) -> ^[]Token {
+lex :: proc(source: string, arena: mem.Allocator, filepath: string = "<input>") -> ^[]Token {
 	tokens := make([dynamic]Token, 0)
-	lex_into(source, arena, &tokens, false)
+	lex_into(source, arena, &tokens, false, filepath)
 	append(&allocated_dyn_arrs, tokens)
 	result := new([]Token)
 	result^ = tokens[:]
 	return result
+}
+
+// Reads `filepath` from disk and lexes its contents. Caller must free returned slice pointer.
+lex_file :: proc(filepath: string, arena: mem.Allocator) -> ^[]Token {
+	data, err := os.read_entire_file(filepath, arena)
+	if err != nil {
+		fmt.eprintfln("Failed to read file '%s': %v", filepath, err)
+		os.exit(1)
+	}
+	return lex(string(data), arena, filepath)
 }
 
 is_indent_opener :: proc(kind: TokenKind) -> bool {
@@ -111,7 +121,7 @@ is_indent_opener :: proc(kind: TokenKind) -> bool {
 	return false
 }
 
-lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, inline_mode: bool) {
+lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, inline_mode: bool, filepath: string = "<input>") {
 	indent_stack := make([dynamic]int, 0, 16)
 	defer delete(indent_stack)
 	append(&indent_stack, 0)
@@ -328,14 +338,14 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 			if match_char('&', source, &i, &col) {
 				append(tokens, Token{kind = .AndAnd, lexeme = "&&", line = line, col = start_col})
 			} else {
-				fmt.eprintfln("Unexpected '&' at %d:%d", line, start_col)
+				fmt.eprintfln("%s:%d:%d: Unexpected '&'", filepath, line, start_col)
 				os.exit(1)
 			}
 		case '|':
 			if match_char('|', source, &i, &col) {
 				append(tokens, Token{kind = .OrOr, lexeme = "||", line = line, col = start_col})
 			} else {
-				fmt.eprintfln("Unexpected '|' at %d:%d", line, start_col)
+				fmt.eprintfln("%s:%d:%d: Unexpected '|'", filepath, line, start_col)
 				os.exit(1)
 			}
 		case '"':
@@ -356,7 +366,7 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				if lexeme == "s" && peek(source, i) == '"' {
 					i += 1 // consume opening '"'
 					col += 1
-					lex_interpolated_string(source, &i, &line, &col, start_col, arena, tokens)
+					lex_interpolated_string(source, &i, &line, &col, start_col, arena, tokens, filepath)
 					continue
 				}
 				kind := keyword_or_ident(lexeme)
@@ -384,7 +394,7 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				append(tokens, Token{kind = kind, lexeme = lexeme, line = line, col = start_col})
 				continue
 			}
-			fmt.eprintfln("Unexpected character '%c' at %d:%d", c, line, start_col)
+			fmt.eprintfln("%s:%d:%d: Unexpected character '%c'", filepath, line, start_col, c)
 			os.exit(1)
 		}
 	}
@@ -499,6 +509,7 @@ lex_interpolated_string :: proc(
 	start_col: int,
 	arena: mem.Allocator,
 	tokens: ^[dynamic]Token,
+	filepath: string = "<input>",
 ) {
 	append(tokens, Token{kind = .LParen, lexeme = "(", line = line^, col = start_col})
 	lit := strings.builder_make(arena)
@@ -587,7 +598,7 @@ lex_interpolated_string :: proc(
 
 				append(tokens, Token{kind = .Ident, lexeme = "__str", line = line^, col = col^})
 				append(tokens, Token{kind = .LParen, lexeme = "(", line = line^, col = col^})
-				lex_into(inner_src, arena, tokens, true)
+				lex_into(inner_src, arena, tokens, true, filepath)
 				append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^})
 				part_count += 1
 				continue

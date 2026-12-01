@@ -13,28 +13,19 @@ import "tokens"
 import "utils"
 import "vm"
 
-run_st_file :: proc(path: string) {
+run_file :: proc(filepath: string, show_bytecode: bool) {
 	arena := utils.make_arena()
 	defer free(arena)
 	alloc := virtual.arena_allocator(arena)
 	defer free_all_dyn_arrs(arena)
 
-	data, err := os.read_entire_file(path, alloc)
-	if err != nil {
-		fmt.eprintfln("Failed to read source file: %s (%v)", path, err)
-		os.exit(1)
-	}
-	source := string(data)
-
-	toks := tokens.lex(source, alloc)
-	defer free(toks)
-
-	p := parser.init_parser(toks, alloc)
-	prog := parser.parse_st_program(p)
-	emitter := compile.compile_st_program(prog, alloc)
-
+	emitter := compile.compile_file(filepath, alloc)
 	bytecode, label_map := instructions.resolve_labels_with_map(emitter.code[:], alloc)
 	defer delete(label_map)
+
+	if show_bytecode {
+		instructions.show_instructions(bytecode)
+	}
 
 	state := vm.VM {
 		program = bytecode,
@@ -43,25 +34,40 @@ run_st_file :: proc(path: string) {
 	vm.run_vm(&state, alloc)
 }
 
+print_usage :: proc() {
+	fmt.eprintln("Usage: stock [--emit] <filepath.st> [...]")
+	fmt.eprintln("       stock --test")
+}
+
 main :: proc() {
-	if len(os.args) > 1 {
-		if os.args[1] == "--test" {
-			tests.run_tests()
-			return
-		}
-		for arg in os.args[1:] {
-			run_st_file(arg)
-		}
+	if len(os.args) < 2 {
+		print_usage()
+		os.exit(1)
+	}
+
+	if os.args[1] == "--test" {
+		tests.run_tests()
 		return
 	}
 
-	default_examples := []string{"example1.st", "example2.st", "example3.st", "example4.st"}
-	for ex, idx in default_examples {
-		if idx > 0 {
-			fmt.println()
+	show_bytecode := false
+	files_run := 0
+	for arg in os.args[1:] {
+		if arg == "--emit" {
+			show_bytecode = true
+			continue
 		}
-		fmt.printfln("=== %s ===", ex)
-		run_st_file(ex)
+		if arg == "-h" || arg == "--help" {
+			print_usage()
+			return
+		}
+		run_file(arg, show_bytecode)
+		files_run += 1
+	}
+
+	if files_run == 0 {
+		print_usage()
+		os.exit(1)
 	}
 }
 

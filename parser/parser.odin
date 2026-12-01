@@ -11,19 +11,29 @@ import tok "../tokens"
 allocated_dyn_arrs: [dynamic]^[dynamic]^ast.Expr
 
 Parser :: struct {
-	tokens:  ^[]tok.Token,
-	current: int,
-	arena:   mem.Allocator,
+	tokens:   ^[]tok.Token,
+	current:  int,
+	arena:    mem.Allocator,
+	filepath: string,
 }
 
-init_parser :: proc(tokens: ^[]tok.Token, arena: mem.Allocator) -> ^Parser {
+init_parser :: proc(tokens: ^[]tok.Token, arena: mem.Allocator, filepath: string = "<input>") -> ^Parser {
 	p := new(Parser, arena)
 	p^ = Parser {
-		tokens  = tokens,
-		current = 0,
-		arena   = arena,
+		tokens   = tokens,
+		current  = 0,
+		arena    = arena,
+		filepath = filepath,
 	}
 	return p
+}
+
+// Lexes and parses the source file at `filepath` into an AST program.
+parse_file :: proc(filepath: string, arena: mem.Allocator) -> ^ast.StProgram {
+	toks := tok.lex_file(filepath, arena)
+	defer free(toks)
+	p := init_parser(toks, arena, filepath)
+	return parse_st_program(p)
 }
 
 // ============================================================================
@@ -39,6 +49,7 @@ parse_st_program :: proc(p: ^Parser) -> ^ast.StProgram {
 		skip_newlines(p)
 	}
 	prog := new(ast.StProgram, p.arena)
+	prog.Filepath = p.filepath
 	prog.Decls = decls[:]
 	return prog
 }
@@ -63,12 +74,11 @@ parse_top_decl :: proc(p: ^Parser) -> ast.StTopDecl {
 		return parse_enum_decl(p)
 	case .KwDef:
 		return parse_method_decl(p, is_private, is_main)
-	case .KwVal, .KwVar:
+	case .KwVal, .KwVar, .KeywordLet:
 		return parse_field_decl(p, is_private)
 	case:
-		syntax_error(p, "Expected top-level declaration (class, object, enum, def, val, var)")
+		return ast.StTopExpr{Expr = parse_st_expr(p)}
 	}
-	return ast.StFieldDecl{}
 }
 
 parse_class_decl :: proc(p: ^Parser) -> ast.StClassDecl {
@@ -201,7 +211,7 @@ parse_param :: proc(p: ^Parser, allow_val_var: bool) -> ast.StParam {
 
 parse_field_decl :: proc(p: ^Parser, is_private: bool) -> ast.StFieldDecl {
 	is_var := false
-	if match(p, .KwVar) {
+	if match(p, .KwVar, .KeywordLet) {
 		is_var = true
 	} else {
 		consume(p, .KwVal, "Expected 'val' or 'var'")
@@ -323,7 +333,7 @@ parse_suite_or_expr :: proc(p: ^Parser) -> ^ast.StExpr {
 
 parse_st_stmt :: proc(p: ^Parser) -> ast.StStmt {
 	is_private := match(p, .KwPrivate)
-	if check(p, .KwVal) || check(p, .KwVar) {
+	if check(p, .KwVal) || check(p, .KwVar) || check(p, .KeywordLet) {
 		fd := parse_field_decl(p, is_private)
 		return ast.StValVarStmt {
 			Name  = fd.Name,
@@ -655,7 +665,7 @@ parse_st_primary :: proc(p: ^Parser) -> ^ast.StExpr {
 		consume(p, .RParen, "Expected ')' after grouped expression")
 		return inner
 	case:
-		fmt.eprintfln("Unexpected token %v ('%s') at %d:%d", tok_cur.kind, tok_cur.lexeme, tok_cur.line, tok_cur.col)
+		fmt.eprintfln("%s:%d:%d: Unexpected token %v ('%s')", p.filepath, tok_cur.line, tok_cur.col, tok_cur.kind, tok_cur.lexeme)
 		os.exit(1)
 	}
 	return nil
@@ -739,7 +749,7 @@ consume :: proc(p: ^Parser, kind: tok.TokenKind, msg: string) -> tok.Token {
 
 syntax_error :: proc(p: ^Parser, msg: string) {
 	t := peek(p)
-	fmt.eprintfln("Syntax error at %d:%d (found %v '%s'): %s", t.line, t.col, t.kind, t.lexeme, msg)
+	fmt.eprintfln("%s:%d:%d: Syntax error (found %v '%s'): %s", p.filepath, t.line, t.col, t.kind, t.lexeme, msg)
 	os.exit(1)
 }
 

@@ -8,3 +8,4 @@ odin-vm/leaks*
 odin-vm/odin-vm
 example*.st
 problems.txt
+test_results
