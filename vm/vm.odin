@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
@@ -34,16 +35,21 @@ CallFrame :: struct {
 }
 
 VM :: struct {
-	program:   ^[dynamic]^inst.Instruction,
-	methods:   map[string]int,
-	pc:        int,
-	sp:        int,
-	stack:     [dynamic]types.Data,
-	frames:    [dynamic]CallFrame,
-	memory:    [dynamic]types.Data,
-	heap:      heap.Heap,
-	symbols:   map[string]int,
-	next_slot: int,
+	program:               ^[dynamic]^inst.Instruction,
+	methods:               map[string]int,
+	const_pool:            []heap.ConstEntry,
+	comptime_mode:         bool,
+	comptime_aborted:      bool,
+	comptime_step_limit:   int,
+	keep_alive_after_halt: bool,
+	pc:                    int,
+	sp:                    int,
+	stack:                 [dynamic]types.Data,
+	frames:                [dynamic]CallFrame,
+	memory:                [dynamic]types.Data,
+	heap:                  heap.Heap,
+	symbols:               map[string]int,
+	next_slot:             int,
 }
 
 push :: proc(vm: ^VM, val: types.Data) {
@@ -120,6 +126,22 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 	return false
 }
 
+destroy_vm_state :: proc(vm: ^VM) {
+	for &f in vm.frames {
+		delete(f.slots)
+	}
+	delete(vm.frames)
+	delete(vm.symbols)
+	delete(vm.heap.objects)
+	delete(vm.memory)
+	delete(vm.stack)
+	vm.frames = {}
+	vm.symbols = {}
+	vm.heap.objects = {}
+	vm.memory = {}
+	vm.stack = {}
+}
+
 run_vm :: proc(vm: ^VM, allocator: mem.Allocator) {
 	vm.stack = make([dynamic]types.Data, 0, 64)
 	vm.memory = make([dynamic]types.Data, 0, 64)
@@ -127,23 +149,32 @@ run_vm :: proc(vm: ^VM, allocator: mem.Allocator) {
 	vm.heap.objects = make(map[i64]heap.Object)
 	vm.frames = make([dynamic]CallFrame, 0)
 	append(&vm.frames, CallFrame{return_pc = -1, slots = make([dynamic]types.Data, 0)})
-	defer {
-		for &f in vm.frames {
-			delete(f.slots)
-		}
-		delete(vm.frames)
-		delete(vm.symbols)
-		delete(vm.heap.objects)
-		delete(vm.memory)
-		delete(vm.stack)
+	defer if !vm.keep_alive_after_halt {
+		destroy_vm_state(vm)
 	}
 
+	executed_steps := 0
+	step_limit := vm.comptime_step_limit if vm.comptime_step_limit > 0 else 2_000_000
+
 	for vm.pc < len(vm.program) {
+		if vm.comptime_mode {
+			executed_steps += 1
+			if executed_steps > step_limit {
+				vm.comptime_aborted = true
+				return
+			}
+		}
 		instr := vm.program[vm.pc]
 		op := instr.opcode
 		switch op {
 		case .Push:
 			val := instr.operand.?
+			push(vm, val)
+		case .PushConst:
+			assert_msg(instr.operand != nil, "PushConst requires pool index", vm, allocator)
+			idx := int(utils.to_int(instr.operand.?.value))
+			assert_msg(idx >= 0 && idx < len(vm.const_pool), "PushConst index out of bounds", vm, allocator)
+			val := materialize_const(vm, idx, allocator)
 			push(vm, val)
 		case .Pop:
 			pop(vm, allocator)
@@ -256,17 +287,33 @@ run_vm :: proc(vm: ^VM, allocator: mem.Allocator) {
 			f := utils.to_float(val.value)
 			push(vm, types.data(math.sqrt_f64(f), nil))
 		case .PopPrint:
+			if vm.comptime_mode {
+				vm.comptime_aborted = true
+				return
+			}
 			val := pop(vm, allocator)
 			fmt.println(val.value)
 		case .Print:
+			if vm.comptime_mode {
+				vm.comptime_aborted = true
+				return
+			}
 			assert_msg(vm.sp > 0, "Print on empty stack", vm, allocator)
 			val := vm.stack[vm.sp - 1]
 			fmt.println(val.value)
 		case .PrintLn:
+			if vm.comptime_mode {
+				vm.comptime_aborted = true
+				return
+			}
 			val := pop(vm, allocator)
 			s := format_data(vm, val, allocator)
 			fmt.println(s)
 		case .PrintRaw:
+			if vm.comptime_mode {
+				vm.comptime_aborted = true
+				return
+			}
 			val := pop(vm, allocator)
 			s := format_data(vm, val, allocator)
 			fmt.print(s)
@@ -275,6 +322,10 @@ run_vm :: proc(vm: ^VM, allocator: mem.Allocator) {
 			val := pop(vm, allocator)
 			utils.my_assert(utils.to_bool(val.value), utils.to_string(msg.value), line = #line)
 		case .Input:
+			if vm.comptime_mode {
+				vm.comptime_aborted = true
+				return
+			}
 			buf: [128]u8
 			n := os.read(os.stdin, buf[:]) or_continue
 			if n > 0 {
@@ -1216,4 +1267,236 @@ free_allocated_dyn_arrs :: proc() {
 	allocated_variants = {}
 	allocated_closures = {}
 	allocated_cells = {}
+}
+
+// ============================================================================
+// Constant Pool Serialization & Materialization (for Compile-Time VM Values)
+// ============================================================================
+
+materialize_const :: proc(vm: ^VM, const_idx: int, allocator: mem.Allocator) -> types.Data {
+	materialized := make(map[int]i64)
+	defer delete(materialized)
+	return materialize_const_rec(vm, const_idx, &materialized, allocator)
+}
+
+materialize_const_rec :: proc(
+	vm: ^VM,
+	const_idx: int,
+	materialized: ^map[int]i64,
+	allocator: mem.Allocator,
+) -> types.Data {
+	e := vm.const_pool[const_idx]
+	if e.kind == .Primitive {
+		if e.prim.kind == string {
+			return types.data(utils.to_string(e.prim.value), allocator)
+		}
+		return e.prim
+	}
+
+	if existing_id, ok := materialized[const_idx]; ok {
+		return types.data(types.ref(existing_id), nil)
+	}
+
+	switch e.kind {
+	case .Primitive:
+		return e.prim
+	case .Array:
+		arr := new(heap.Array)
+		arr^ = make(heap.Array, len(e.elems))
+		append(&allocated_dyn_arrs, arr)
+		id := alloc_heap_obj(vm, arr)
+		materialized[const_idx] = id
+		for child_idx, i in e.elems {
+			arr[i] = materialize_const_rec(vm, child_idx, materialized, allocator)
+		}
+		return types.data(types.ref(id), nil)
+
+	case .List:
+		lst := new(heap.List)
+		lst^ = make(heap.List, len(e.elems))
+		append(&allocated_lists, lst)
+		id := alloc_heap_obj(vm, lst)
+		materialized[const_idx] = id
+		for child_idx, i in e.elems {
+			lst[i] = materialize_const_rec(vm, child_idx, materialized, allocator)
+		}
+		return types.data(types.ref(id), nil)
+
+	case .Struct:
+		s := new(heap.Struct)
+		s.type_name = e.str_name
+		s.fields = make(map[string]types.Data)
+		append(&allocated_structs, s)
+		id := alloc_heap_obj(vm, s)
+		materialized[const_idx] = id
+		for cf in e.fields {
+			s.fields[cf.name] = materialize_const_rec(vm, cf.const_idx, materialized, allocator)
+		}
+		return types.data(types.ref(id), nil)
+
+	case .Variant:
+		v := new(heap.Variant)
+		v.tag = e.str_name
+		v.fields = make([dynamic]types.Data, len(e.elems))
+		append(&allocated_variants, v)
+		id := alloc_heap_obj(vm, v)
+		materialized[const_idx] = id
+		for child_idx, i in e.elems {
+			v.fields[i] = materialize_const_rec(vm, child_idx, materialized, allocator)
+		}
+		return types.data(types.ref(id), nil)
+
+	case .Closure:
+		c := new(heap.Closure)
+		c.func_pc = e.func_pc
+		c.captures = make([dynamic]types.Data, len(e.elems))
+		append(&allocated_closures, c)
+		id := alloc_heap_obj(vm, c)
+		materialized[const_idx] = id
+		for child_idx, i in e.elems {
+			c.captures[i] = materialize_const_rec(vm, child_idx, materialized, allocator)
+		}
+		return types.data(types.ref(id), nil)
+
+	case .Cell:
+		cell := new(heap.Cell)
+		append(&allocated_cells, cell)
+		id := alloc_heap_obj(vm, cell)
+		materialized[const_idx] = id
+		if len(e.elems) > 0 {
+			cell.value = materialize_const_rec(vm, e.elems[0], materialized, allocator)
+		}
+		return types.data(types.ref(id), nil)
+	}
+	return types.Data{}
+}
+
+serialize_value_to_pool :: proc(
+	vm: ^VM,
+	val: types.Data,
+	pc_to_label: map[int]string,
+	pool: ^[dynamic]heap.ConstEntry,
+	arena: mem.Allocator,
+) -> (int, bool) {
+	visited := make(map[i64]int)
+	defer delete(visited)
+	return serialize_value_rec(vm, val, pc_to_label, pool, &visited, arena)
+}
+
+serialize_value_rec :: proc(
+	vm: ^VM,
+	val: types.Data,
+	pc_to_label: map[int]string,
+	pool: ^[dynamic]heap.ConstEntry,
+	visited: ^map[i64]int,
+	arena: mem.Allocator,
+) -> (int, bool) {
+	if val.kind != types.ref {
+		cloned := val
+		if val.kind == string {
+			cloned = types.data(utils.to_string(val.value), arena)
+		}
+		idx := len(pool^)
+		append(pool, heap.ConstEntry{kind = .Primitive, prim = cloned})
+		return idx, true
+	}
+
+	heap_id := i64(val.value.(types.ref))
+	if existing, ok := visited[heap_id]; ok {
+		return existing, true
+	}
+
+	obj, exists := vm.heap.objects[heap_id]
+	if !exists {
+		return -1, false
+	}
+
+	my_idx := len(pool^)
+	append(pool, heap.ConstEntry{})
+	visited[heap_id] = my_idx
+
+	switch x in obj {
+	case ^heap.Array:
+		elems := make([]int, len(x), arena)
+		for item, i in x {
+			cidx, ok := serialize_value_rec(vm, item, pc_to_label, pool, visited, arena)
+			if !ok do return -1, false
+			elems[i] = cidx
+		}
+		pool[my_idx] = heap.ConstEntry{kind = .Array, elems = elems}
+		return my_idx, true
+
+	case ^heap.List:
+		elems := make([]int, len(x), arena)
+		for item, i in x {
+			cidx, ok := serialize_value_rec(vm, item, pc_to_label, pool, visited, arena)
+			if !ok do return -1, false
+			elems[i] = cidx
+		}
+		pool[my_idx] = heap.ConstEntry{kind = .List, elems = elems}
+		return my_idx, true
+
+	case ^heap.Struct:
+		keys := make([dynamic]string, 0, len(x.fields), arena)
+		for k in x.fields {
+			append(&keys, k)
+		}
+		slice.sort(keys[:])
+		fields := make([]heap.ConstField, len(keys), arena)
+		for k, i in keys {
+			cidx, ok := serialize_value_rec(vm, x.fields[k], pc_to_label, pool, visited, arena)
+			if !ok do return -1, false
+			fields[i] = heap.ConstField{name = strings.clone(k, arena), const_idx = cidx}
+		}
+		pool[my_idx] = heap.ConstEntry{
+			kind     = .Struct,
+			str_name = strings.clone(x.type_name, arena),
+			fields   = fields,
+		}
+		return my_idx, true
+
+	case ^heap.Variant:
+		elems := make([]int, len(x.fields), arena)
+		for item, i in x.fields {
+			cidx, ok := serialize_value_rec(vm, item, pc_to_label, pool, visited, arena)
+			if !ok do return -1, false
+			elems[i] = cidx
+		}
+		pool[my_idx] = heap.ConstEntry{
+			kind     = .Variant,
+			str_name = strings.clone(x.tag, arena),
+			elems    = elems,
+		}
+		return my_idx, true
+
+	case ^heap.Closure:
+		lbl, has_lbl := pc_to_label[int(x.func_pc)]
+		if !has_lbl {
+			return -1, false
+		}
+		elems := make([]int, len(x.captures), arena)
+		for item, i in x.captures {
+			cidx, ok := serialize_value_rec(vm, item, pc_to_label, pool, visited, arena)
+			if !ok do return -1, false
+			elems[i] = cidx
+		}
+		pool[my_idx] = heap.ConstEntry{
+			kind     = .Closure,
+			str_name = strings.clone(lbl, arena),
+			elems    = elems,
+		}
+		return my_idx, true
+
+	case ^heap.Cell:
+		elems := make([]int, 1, arena)
+		cidx, ok := serialize_value_rec(vm, x.value, pc_to_label, pool, visited, arena)
+		if !ok do return -1, false
+		elems[0] = cidx
+		pool[my_idx] = heap.ConstEntry{kind = .Cell, elems = elems}
+		return my_idx, true
+
+	case ^heap.Map:
+		return -1, false
+	}
+	return -1, false
 }

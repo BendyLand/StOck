@@ -24,6 +24,7 @@ TokenKind :: enum {
 	KwPackage,
 	KwImport,
 	KwUsing,
+	KwComptime,
 	KwClass,
 	KwObject,
 	KwEnum,
@@ -118,7 +119,7 @@ lex_file :: proc(filepath: string, arena: mem.Allocator) -> ^[]Token {
 
 is_indent_opener :: proc(kind: TokenKind) -> bool {
 	#partial switch kind {
-	case .Colon, .Eq, .FatArrow, .KwThen, .KwElse, .KwDo, .KwMatch:
+	case .Colon, .Eq, .FatArrow, .KwThen, .KwElse, .KwDo, .KwMatch, .KwComptime:
 		return true
 	}
 	return false
@@ -757,10 +758,11 @@ is_alnum :: proc(c: u8) -> bool {
 
 keyword_or_ident :: proc(s: string) -> TokenKind {
 	switch s {
-	case "package": return .KwPackage
-	case "import":  return .KwImport
-	case "using":   return .KwUsing
-	case "class":   return .KwClass
+	case "package":  return .KwPackage
+	case "import":   return .KwImport
+	case "using":    return .KwUsing
+	case "comptime": return .KwComptime
+	case "class":    return .KwClass
 	case "object":  return .KwObject
 	case "enum":    return .KwEnum
 	case "case":    return .KwCase

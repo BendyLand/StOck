@@ -162,6 +162,7 @@ StExpr :: union {
 	StFor,
 	StMatch,
 	StLambda,
+	StComptime,
 	StReturn,
 	StBlock,
 }
@@ -249,6 +250,10 @@ StMatch :: struct {
 StLambda :: struct {
 	Params: []string,
 	Body:   ^StExpr,
+}
+
+StComptime :: struct {
+	Body: ^StExpr,
 }
 
 StReturn :: struct {

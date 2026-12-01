@@ -492,6 +492,11 @@ parse_st_expr :: proc(p: ^Parser) -> ^ast.StExpr {
 		body := parse_suite_or_expr(p)
 		return ast.box_st_expr(ast.StLambda{Params = params[:], Body = body}, p.arena)
 	}
+	if match(p, .KwComptime) {
+		_ = match(p, .Colon)
+		body := parse_suite_or_expr(p)
+		return ast.box_st_expr(ast.StComptime{Body = body}, p.arena)
+	}
 	if match(p, .KwIf) {
 		return parse_if_expr(p)
 	}

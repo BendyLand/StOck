@@ -5,8 +5,10 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:slice"
+import "core:strings"
 
 import "../ast"
+import "../heap"
 import inst "../instructions"
 import "../ops"
 import "../types"
@@ -30,18 +32,24 @@ DeferredLambda :: struct {
 }
 
 StCompiler :: struct {
-	emitter:         ^BytecodeEmitter,
-	arena:           mem.Allocator,
-	classes:         map[string]ast.StClassDecl, // key = pkg_qual(pkg_id, Name)
-	objects:         map[string]ast.StObjectDecl,
-	enums:           map[string]map[string]int,
-	top_funcs:       map[string]ast.StMethodDecl,
-	top_vars:        map[string]ast.StFieldDecl,
-	private_syms:    map[string]bool,
-	pkg_display:     map[string]string,          // pkg_id -> declared package name
-	main_func_key:   string,                     // qualified key of root package's @main
-	lambda_counter:  int,
-	pending_lambdas: [dynamic]DeferredLambda,
+	emitter:             ^BytecodeEmitter,
+	consts:              ^[dynamic]heap.ConstEntry,
+	code_defs:           [dynamic]^inst.LabeledInstruction,
+	arena:               mem.Allocator,
+	classes:             map[string]ast.StClassDecl, // key = pkg_qual(pkg_id, Name)
+	objects:             map[string]ast.StObjectDecl,
+	enums:               map[string]map[string]int,
+	top_funcs:           map[string]ast.StMethodDecl,
+	top_vars:            map[string]ast.StFieldDecl,
+	comptime_vars:       map[string]int,             // qvar -> const_idx
+	comptime_obj_fields: map[string]int,             // "qobj.field" -> const_idx
+	pure_objects:        map[string]int,             // qobj -> const_idx
+	private_syms:        map[string]bool,
+	pkg_display:         map[string]string,          // pkg_id -> declared package name
+	main_func_key:       string,                     // qualified key of root package's @main
+	lambda_counter:      int,
+	pending_lambdas:     [dynamic]DeferredLambda,
+	in_comptime_eval:    bool,
 }
 
 LocalBinding :: struct {
@@ -59,6 +67,7 @@ FuncScope :: struct {
 	has_this:         bool,
 	next_slot:        int,
 	scopes:           [dynamic]map[string]LocalBinding,
+	comptime_locals:  [dynamic]map[string]int,
 	upvalues:         map[string]int,
 	boxed_upvalues:   map[string]bool,
 	captured_vars:    map[string]bool,
@@ -91,24 +100,70 @@ ObjectInitItem :: struct {
 	file_imports: ^FileImports,
 }
 
+drain_pending_lambdas_to_defs :: proc(c: ^StCompiler, emitted_so_far: ^int) {
+	if len(c.pending_lambdas) <= emitted_so_far^ {
+		return
+	}
+	def_em := new(BytecodeEmitter, c.arena)
+	def_em.code = make([dynamic]^inst.LabeledInstruction, 0, c.arena)
+	saved := c.emitter
+	c.emitter = def_em
+	for emitted_so_far^ < len(c.pending_lambdas) {
+		idx := emitted_so_far^
+		emitted_so_far^ += 1
+		emit_deferred_lambda(c, c.pending_lambdas[idx])
+	}
+	c.emitter = saved
+	for item in def_em.code {
+		append(&c.code_defs, item)
+	}
+}
+
+method_uses_pkg_vars :: proc(c: ^StCompiler, pkg_id: string, m: ast.StMethodDecl) -> bool {
+	mentions := make(map[string]bool, allocator = c.arena)
+	bound := make(map[string]bool, allocator = c.arena)
+	for p in m.Params {
+		bound[p.Name] = true
+	}
+	collect_free_mentions(m.Body, bound, &mentions, c.arena)
+	for name in mentions {
+		q := pkg_qual(pkg_id, name, c.arena)
+		if _, is_tv := c.top_vars[q]; is_tv {
+			return true
+		}
+	}
+	return false
+}
+
 compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^BytecodeEmitter {
 	b := new(BytecodeEmitter, arena)
 	b.code = make([dynamic]^inst.LabeledInstruction, 0, arena)
+	b.consts = make([dynamic]heap.ConstEntry, 0, arena)
+
+	defs_emitter := new(BytecodeEmitter, arena)
+	defs_emitter.code = make([dynamic]^inst.LabeledInstruction, 0, arena)
 
 	c := StCompiler {
-		emitter         = b,
-		arena           = arena,
-		classes         = make(map[string]ast.StClassDecl, allocator = arena),
-		objects         = make(map[string]ast.StObjectDecl, allocator = arena),
-		enums           = make(map[string]map[string]int, allocator = arena),
-		top_funcs       = make(map[string]ast.StMethodDecl, allocator = arena),
-		top_vars        = make(map[string]ast.StFieldDecl, allocator = arena),
-		private_syms    = make(map[string]bool, allocator = arena),
-		pkg_display     = make(map[string]string, allocator = arena),
-		pending_lambdas = make([dynamic]DeferredLambda, 0, arena),
+		emitter             = b,
+		consts              = &b.consts,
+		code_defs           = make([dynamic]^inst.LabeledInstruction, 0, arena),
+		arena               = arena,
+		classes             = make(map[string]ast.StClassDecl, allocator = arena),
+		objects             = make(map[string]ast.StObjectDecl, allocator = arena),
+		enums               = make(map[string]map[string]int, allocator = arena),
+		top_funcs           = make(map[string]ast.StMethodDecl, allocator = arena),
+		top_vars            = make(map[string]ast.StFieldDecl, allocator = arena),
+		comptime_vars       = make(map[string]int, allocator = arena),
+		comptime_obj_fields = make(map[string]int, allocator = arena),
+		pure_objects        = make(map[string]int, allocator = arena),
+		private_syms        = make(map[string]bool, allocator = arena),
+		pkg_display         = make(map[string]string, allocator = arena),
+		pending_lambdas     = make([dynamic]DeferredLambda, 0, arena),
 	}
 
 	object_order := make([dynamic]ObjectInitItem, 0, arena)
+	emitted_top_funcs := make(map[string]bool, allocator = arena)
+	emitted_lambdas := 0
 
 	// Pass 1: Register declarations across all packages in topological order
 	for unit in units {
@@ -158,10 +213,9 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 		}
 	}
 
-	// Jump over all function/method/constructor/lambda definitions to `__start_main`
-	st_emit_jump(&c, .Jump, "__start_main")
-
-	// Pass 2: Emit class constructors, object initializers/methods, and top-level defs
+	// Stage 1: Emit all classes, object methods, and pure helper `def`s into `c.code_defs`
+	defs_emitter.code = make([dynamic]^inst.LabeledInstruction, 0, arena)
+	c.emitter = defs_emitter
 	for unit in units {
 		for &lf in unit.files {
 			fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
@@ -172,39 +226,174 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 					emit_class(&c, q, d, unit.id, fp, &lf.imports)
 				case ast.StObjectDecl:
 					q := pkg_qual(unit.id, d.Name, arena)
-					emit_object(&c, q, d, unit.id, fp, &lf.imports)
+					owner_type := fmt.aprintf("object$%s", q, allocator = arena)
+					for m in d.Methods {
+						emit_member_method(&c, owner_type, "", q, m, unit.id, fp, &lf.imports)
+					}
 				case ast.StMethodDecl:
 					q := pkg_qual(unit.id, d.Name, arena)
-					emit_top_method(&c, q, d, unit.id, fp, &lf.imports)
+					if q != c.main_func_key && !method_uses_pkg_vars(&c, unit.id, d) {
+						emit_top_method(&c, q, d, unit.id, fp, &lf.imports)
+						emitted_top_funcs[q] = true
+					}
+				}
+			}
+		}
+	}
+	for item in defs_emitter.code {
+		append(&c.code_defs, item)
+	}
+	c.emitter = b
+	drain_pending_lambdas_to_defs(&c, &emitted_lambdas)
+
+	// Stage 2: Evaluate pure `object` `val`s on the compile-time VM (or emit `__init_obj` fallback)
+	for item in object_order {
+		can_pure_obj := true
+		for f in item.decl.Fields {
+			if f.IsVar {
+				can_pure_obj = false
+				break
+			}
+		}
+		if can_pure_obj && len(item.decl.Fields) == 0 {
+			obj_type := fmt.aprintf("object$%s", item.qkey, allocator = arena)
+			cidx := len(b.consts)
+			append(&b.consts, heap.ConstEntry{kind = .Struct, str_name = obj_type})
+			c.pure_objects[item.qkey] = cidx
+			continue
+		}
+		if can_pure_obj {
+			obj_fs := make_func_scope(arena, item.pkg_id, item.filepath, item.file_imports, "", "", false)
+			cfields := make([dynamic]heap.ConstField, 0, len(item.decl.Fields), arena)
+			all_ok := true
+			for f in item.decl.Fields {
+				f_cidx, ok := try_eval_comptime_expr(&c, &obj_fs, f.Init, false)
+				if !ok || !is_const_deeply_immutable(&c, f_cidx) {
+					all_ok = false
+					break
+				}
+				append(&cfields, heap.ConstField{name = strings.clone(f.Name, arena), const_idx = f_cidx})
+				f_key := fmt.aprintf("%s.%s", item.qkey, f.Name, allocator = arena)
+				c.comptime_obj_fields[f_key] = f_cidx
+			}
+			if all_ok {
+				obj_type := fmt.aprintf("object$%s", item.qkey, allocator = arena)
+				cidx := len(b.consts)
+				append(&b.consts, heap.ConstEntry{
+					kind     = .Struct,
+					str_name = obj_type,
+					fields   = cfields[:],
+				})
+				c.pure_objects[item.qkey] = cidx
+				emitted_lambdas = len(c.pending_lambdas)
+				continue
+			}
+		}
+		// Fallback: emit runtime `__init_obj$<qkey>` into `c.code_defs`
+		init_em := new(BytecodeEmitter, arena)
+		init_em.code = make([dynamic]^inst.LabeledInstruction, 0, arena)
+		c.emitter = init_em
+		emit_object_init(&c, item.qkey, item.decl, item.pkg_id, item.filepath, item.file_imports)
+		c.emitter = b
+		for inst_item in init_em.code {
+			append(&c.code_defs, inst_item)
+		}
+		drain_pending_lambdas_to_defs(&c, &emitted_lambdas)
+	}
+
+	// Stage 3: Evaluate package-level `val`s on the compile-time VM and emit remaining non-@main `def`s
+	for unit in units {
+		for &lf in unit.files {
+			fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
+			file_fs := make_func_scope(arena, unit.id, fp, &lf.imports, "", "", false)
+			for decl in lf.prog.Decls {
+				#partial switch d in decl {
+				case ast.StFieldDecl:
+					if !d.IsVar {
+						q := pkg_qual(unit.id, d.Name, arena)
+						if cidx, ok := try_eval_comptime_expr(&c, &file_fs, d.Init, false); ok {
+							if is_const_deeply_immutable(&c, cidx) {
+								c.comptime_vars[q] = cidx
+							}
+							emitted_lambdas = len(c.pending_lambdas)
+						}
+					}
+				case ast.StMethodDecl:
+					q := pkg_qual(unit.id, d.Name, arena)
+					if q != c.main_func_key && !emitted_top_funcs[q] {
+						fn_em := new(BytecodeEmitter, arena)
+						fn_em.code = make([dynamic]^inst.LabeledInstruction, 0, arena)
+						c.emitter = fn_em
+						emit_top_method(&c, q, d, unit.id, fp, &lf.imports)
+						c.emitter = b
+						for inst_item in fn_em.code {
+							append(&c.code_defs, inst_item)
+						}
+						emitted_top_funcs[q] = true
+						drain_pending_lambdas_to_defs(&c, &emitted_lambdas)
+					}
 				}
 			}
 		}
 	}
 
-	// Drain deferred lambdas (lambdas may queue nested lambdas!)
-	for idx := 0; idx < len(c.pending_lambdas); idx += 1 {
-		dl := c.pending_lambdas[idx]
-		emit_deferred_lambda(&c, dl)
+	// Stage 4: Emit `@main` entrypoint (now seeing all helper defs, classes, objects, and comptime vals!)
+	if c.main_func_key != "" {
+		for unit in units {
+			if !unit.is_root do continue
+			for &lf in unit.files {
+				fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
+				for decl in lf.prog.Decls {
+					if d, is_m := decl.(ast.StMethodDecl); is_m {
+						q := pkg_qual(unit.id, d.Name, arena)
+						if q == c.main_func_key && !emitted_top_funcs[q] {
+							fn_em := new(BytecodeEmitter, arena)
+							fn_em.code = make([dynamic]^inst.LabeledInstruction, 0, arena)
+							c.emitter = fn_em
+							emit_top_method(&c, q, d, unit.id, fp, &lf.imports)
+							c.emitter = b
+							for inst_item in fn_em.code {
+								append(&c.code_defs, inst_item)
+							}
+							emitted_top_funcs[q] = true
+							drain_pending_lambdas_to_defs(&c, &emitted_lambdas)
+						}
+					}
+				}
+			}
+		}
 	}
-	emitted_lambdas := len(c.pending_lambdas)
 
-	// Pass 3: Emit `__start_main`
+	// Stage 5: Assemble final bytecode (`Jump __start_main`, definitions, `__start_main`)
+	st_emit_jump(&c, .Jump, "__start_main")
+	for def_inst in c.code_defs {
+		append(&b.code, def_inst)
+	}
+
 	st_emit_label(&c, "__start_main")
 
-	// 3a. Allocate singleton `object` structs across all packages
+	// 5a. Materialize or initialize singleton `object` structs
 	for item in object_order {
 		obj_type := fmt.aprintf("object$%s", item.qkey, allocator = arena)
-		st_emit(&c, .MakeStruct, types.data(obj_type, arena))
-		st_emit(&c, .Push, types.data(obj_type, arena))
-		st_emit(&c, .Store, nil)
+		if cidx, is_pure := c.pure_objects[item.qkey]; is_pure {
+			st_emit(&c, .PushConst, types.data(i64(cidx), nil))
+			st_emit(&c, .Push, types.data(obj_type, arena))
+			st_emit(&c, .Store, nil)
+		} else {
+			st_emit(&c, .MakeStruct, types.data(obj_type, arena))
+			st_emit(&c, .Push, types.data(obj_type, arena))
+			st_emit(&c, .Store, nil)
+		}
 	}
-	// 3b. Run singleton `object` field initializers in topological package order
 	for item in object_order {
-		init_lbl := fmt.aprintf("__init_obj$%s", item.qkey, allocator = arena)
-		st_emit_jump(&c, .Call, init_lbl)
-		st_emit(&c, .Pop, nil)
+		if _, is_pure := c.pure_objects[item.qkey]; !is_pure {
+			init_lbl := fmt.aprintf("__init_obj$%s", item.qkey, allocator = arena)
+			st_emit_jump(&c, .Call, init_lbl)
+			st_emit(&c, .Pop, nil)
+		}
 	}
-	// 3c. Run package-level val/var initializers and top-level statements in topological order
+
+	// 5b. Package-level val/var initializers and top-level statements
 	for unit in units {
 		for &lf in unit.files {
 			has_file_exec := false
@@ -221,7 +410,10 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 			for decl in lf.prog.Decls {
 				#partial switch d in decl {
 				case ast.StFieldDecl:
-					scan_captured_vars_in_expr(d.Init, &fs.captured_vars, arena)
+					q := pkg_qual(unit.id, d.Name, arena)
+					if _, is_ct := c.comptime_vars[q]; !is_ct {
+						scan_captured_vars_in_expr(d.Init, &fs.captured_vars, arena)
+					}
 				case ast.StTopExpr:
 					scan_captured_vars_in_expr(d.Expr, &fs.captured_vars, arena)
 				}
@@ -229,9 +421,13 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 			for decl in lf.prog.Decls {
 				#partial switch d in decl {
 				case ast.StFieldDecl:
-					emit_st_expr(&c, &fs, d.Init)
 					q := pkg_qual(unit.id, d.Name, arena)
 					gname := fmt.aprintf("topvar$%s", q, allocator = arena)
+					if cidx, is_ct := c.comptime_vars[q]; is_ct {
+						st_emit(&c, .PushConst, types.data(i64(cidx), nil))
+					} else {
+						emit_st_expr(&c, &fs, d.Init)
+					}
 					st_emit(&c, .Push, types.data(gname, arena))
 					st_emit(&c, .Store, nil)
 				case ast.StTopExpr:
@@ -241,7 +437,8 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 			}
 		}
 	}
-	// 3d. Invoke root package's `@main` entrypoint if present
+
+	// 5c. Invoke root package's `@main` entrypoint if present
 	if c.main_func_key != "" {
 		main_lbl := fmt.aprintf("top$%s", c.main_func_key, allocator = arena)
 		st_emit_jump(&c, .Call, main_lbl)
@@ -249,9 +446,7 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 	}
 	st_emit(&c, .Halt, nil)
 
-	// Emit any lambdas discovered inside top-level initializers/statements
 	emit_remaining_lambdas(&c, emitted_lambdas)
-
 	return b
 }
 
@@ -312,6 +507,7 @@ make_func_scope :: proc(
 		has_this         = has_this,
 		next_slot        = 0,
 		scopes           = make([dynamic]map[string]LocalBinding, 0, arena),
+		comptime_locals  = make([dynamic]map[string]int, 0, arena),
 		upvalues         = make(map[string]int, allocator = arena),
 		boxed_upvalues   = make(map[string]bool, allocator = arena),
 		captured_vars    = make(map[string]bool, allocator = arena),
@@ -322,11 +518,15 @@ make_func_scope :: proc(
 
 push_block_scope :: proc(fs: ^FuncScope, arena: mem.Allocator) {
 	append(&fs.scopes, make(map[string]LocalBinding, allocator = arena))
+	append(&fs.comptime_locals, make(map[string]int, allocator = arena))
 }
 
 pop_block_scope :: proc(fs: ^FuncScope) {
 	if len(fs.scopes) > 0 {
 		_ = builtin.pop(&fs.scopes)
+	}
+	if len(fs.comptime_locals) > 0 {
+		_ = builtin.pop(&fs.comptime_locals)
 	}
 }
 
@@ -522,7 +722,7 @@ emit_class :: proc(
 	}
 }
 
-emit_object :: proc(
+emit_object_init :: proc(
 	c: ^StCompiler,
 	qobj: string,
 	obj: ast.StObjectDecl,
@@ -550,10 +750,6 @@ emit_object :: proc(
 
 	st_emit(c, .Push, types.data(nil, nil))
 	st_emit(c, .Return, nil)
-
-	for m in obj.Methods {
-		emit_member_method(c, owner_type, "", qobj, m, pkg_id, filepath, file_imports)
-	}
 }
 
 emit_member_method :: proc(
@@ -741,6 +937,20 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt) {
 		is_last := idx == len(stmts) - 1
 		switch s in stmt {
 		case ast.StValVarStmt:
+			if !s.IsVar && !c.in_comptime_eval {
+				if cidx, ok := try_eval_comptime_expr(c, fs, s.Init, false); ok {
+					st_emit(c, .PushConst, types.data(i64(cidx), nil))
+					slot := bind_local(fs, s.Name, false, false)
+					st_emit(c, .StoreLocal, types.data(i64(slot), nil))
+					if is_const_deeply_immutable(c, cidx) {
+						bind_comptime_local(fs, s.Name, cidx)
+					}
+					if is_last {
+						st_emit(c, .Push, types.data(nil, nil))
+					}
+					continue
+				}
+			}
 			boxed := s.IsVar && fs.captured_vars[s.Name]
 			emit_st_expr(c, fs, s.Init)
 			if boxed {
@@ -935,6 +1145,13 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		emit_match(c, fs, e)
 	case ast.StLambda:
 		emit_lambda(c, fs, e)
+	case ast.StComptime:
+		if c.in_comptime_eval {
+			emit_st_expr(c, fs, e.Body)
+		} else {
+			cidx, _ := try_eval_comptime_expr(c, fs, e.Body, true)
+			st_emit(c, .PushConst, types.data(i64(cidx), nil))
+		}
 	case ast.StReturn:
 		if e.Value != nil {
 			emit_st_expr(c, fs, e.Value)
@@ -1007,6 +1224,10 @@ emit_ident_read :: proc(c: ^StCompiler, fs: ^FuncScope, name: string) {
 		}
 		return
 	}
+	if cidx, is_ct := lookup_comptime_local(fs, name); is_ct {
+		st_emit(c, .PushConst, types.data(i64(cidx), nil))
+		return
+	}
 	if uv_idx, ok := fs.upvalues[name]; ok {
 		st_emit(c, .LoadUpvalue, types.data(i64(uv_idx), nil))
 		if fs.boxed_upvalues[name] {
@@ -1047,6 +1268,10 @@ emit_ident_read :: proc(c: ^StCompiler, fs: ^FuncScope, name: string) {
 		return
 	}
 	if qvar, _, ok := resolve_pkg_var(c, fs, name); ok {
+		if cidx, is_ct := c.comptime_vars[qvar]; is_ct {
+			st_emit(c, .PushConst, types.data(i64(cidx), nil))
+			return
+		}
 		gname := fmt.aprintf("topvar$%s", qvar, allocator = c.arena)
 		st_emit(c, .Load, types.data(gname, c.arena))
 		return
@@ -1071,6 +1296,10 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 				return
 			}
 			if _, is_tv := c.top_vars[q]; is_tv {
+				if cidx, is_ct := c.comptime_vars[q]; is_ct {
+					st_emit(c, .PushConst, types.data(i64(cidx), nil))
+					return
+				}
 				gname := fmt.aprintf("topvar$%s", q, allocator = c.arena)
 				st_emit(c, .Load, types.data(gname, c.arena))
 				return
@@ -1082,12 +1311,19 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 			fmt.eprintfln("%s: Compile error: '%s' not found in package '%s'", fs.filepath, m.Member, id.Name)
 			os.exit(1)
 		}
-		// Unqualified `Enum.Case` (0-arg variant)
+		// Unqualified `Enum.Case` or pure `Object.valField`
 		if !is_shadowed(c, fs, id.Name) {
 			if emap, is_enum := resolve_pkg_enum(c, fs, id.Name); is_enum {
 				if arity, has_case := emap[m.Member]; has_case && arity == 0 {
 					st_emit(c, .Push, types.data(i64(0), nil))
 					st_emit(c, .MakeVariant, types.data(m.Member, c.arena))
+					return
+				}
+			}
+			if qobj, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
+				fkey := fmt.aprintf("%s.%s", qobj, m.Member, allocator = c.arena)
+				if cidx, is_ct := c.comptime_obj_fields[fkey]; is_ct {
+					st_emit(c, .PushConst, types.data(i64(cidx), nil))
 					return
 				}
 			}
@@ -1645,6 +1881,8 @@ collect_free_mentions :: proc(
 			inner[p] = true
 		}
 		collect_free_mentions(e.Body, inner, out, arena)
+	case ast.StComptime:
+		collect_free_mentions(e.Body, bound, out, arena)
 	case ast.StReturn:
 		collect_free_mentions(e.Value, bound, out, arena)
 	case ast.StBlock:
@@ -1713,6 +1951,8 @@ scan_captured_vars_in_expr :: proc(expr: ^ast.StExpr, captured: ^map[string]bool
 			bound[p] = true
 		}
 		collect_free_mentions(e.Body, bound, captured, arena)
+		scan_captured_vars_in_expr(e.Body, captured, arena)
+	case ast.StComptime:
 		scan_captured_vars_in_expr(e.Body, captured, arena)
 	case ast.StReturn:
 		scan_captured_vars_in_expr(e.Value, captured, arena)

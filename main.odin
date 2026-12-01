@@ -6,12 +6,36 @@ import "core:os"
 
 import "ast"
 import "compile"
+import "heap"
 import "instructions"
 import "parser"
 import "tests"
 import "tokens"
 import "utils"
 import "vm"
+
+show_const_pool :: proc(consts: []heap.ConstEntry) {
+	fmt.printfln("=== Constant Pool (%d entries) ===", len(consts))
+	for e, idx in consts {
+		switch e.kind {
+		case .Primitive:
+			fmt.printfln("  [%d] Primitive (%v)", idx, e.prim.value)
+		case .Struct:
+			fmt.printfln("  [%d] Struct %s (%d fields)", idx, e.str_name, len(e.fields))
+		case .Variant:
+			fmt.printfln("  [%d] Variant %s (%d fields)", idx, e.str_name, len(e.elems))
+		case .List:
+			fmt.printfln("  [%d] List (%d elems)", idx, len(e.elems))
+		case .Array:
+			fmt.printfln("  [%d] Array (%d elems)", idx, len(e.elems))
+		case .Closure:
+			fmt.printfln("  [%d] Closure %s (pc=%d, %d captures)", idx, e.str_name, e.func_pc, len(e.elems))
+		case .Cell:
+			fmt.printfln("  [%d] Cell (-> %v)", idx, e.elems)
+		}
+	}
+	fmt.println("=== Bytecode ===")
+}
 
 run_file :: proc(filepath: string, show_bytecode: bool) {
 	arena := utils.make_arena()
@@ -20,16 +44,18 @@ run_file :: proc(filepath: string, show_bytecode: bool) {
 	defer free_all_dyn_arrs(arena)
 
 	emitter := compile.compile_file(filepath, alloc)
-	bytecode, label_map := instructions.resolve_labels_with_map(emitter.code[:], alloc)
+	bytecode, label_map := instructions.resolve_labels_with_map(emitter.code[:], alloc, emitter.consts[:])
 	defer delete(label_map)
 
 	if show_bytecode {
+		show_const_pool(emitter.consts[:])
 		instructions.show_instructions(bytecode)
 	}
 
 	state := vm.VM {
-		program = bytecode,
-		methods = label_map,
+		program    = bytecode,
+		methods    = label_map,
+		const_pool = emitter.consts[:],
 	}
 	vm.run_vm(&state, alloc)
 }

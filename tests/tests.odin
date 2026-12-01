@@ -1117,11 +1117,12 @@ run_st_source_test :: proc(source: string, arena: mem.Allocator) {
 	p := parser.init_parser(toks, arena)
 	prog := parser.parse_st_program(p)
 	emitter := compile.compile_st_program(prog, arena)
-	bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena)
+	bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena, emitter.consts[:])
 	defer delete(label_map)
 	state := vm.VM {
-		program = bytecode,
-		methods = label_map,
+		program    = bytecode,
+		methods    = label_map,
+		const_pool = emitter.consts[:],
 	}
 	vm.run_vm(&state, arena)
 }
@@ -1135,11 +1136,12 @@ test_st_frontend :: proc(arena: mem.Allocator) {
 	}
 	for path in files {
 		emitter := compile.compile_file(path, arena)
-		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena)
+		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena, emitter.consts[:])
 		defer delete(label_map)
 		state := vm.VM {
-			program = bytecode,
-			methods = label_map,
+			program    = bytecode,
+			methods    = label_map,
+			const_pool = emitter.consts[:],
 		}
 		vm.run_vm(&state, arena)
 	}
@@ -1294,11 +1296,12 @@ import g "../graph"
 	// Test compiling both by file path AND by package directory path
 	for target in ([]string{"/tmp/stock_pkg_test/app/main.st", "/tmp/stock_pkg_test/app"}) {
 		emitter := compile.compile_file(target, arena)
-		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena)
+		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena, emitter.consts[:])
 		defer delete(label_map)
 		state := vm.VM {
-			program = bytecode,
-			methods = label_map,
+			program    = bytecode,
+			methods    = label_map,
+			const_pool = emitter.consts[:],
 		}
 		vm.run_vm(&state, arena)
 	}
@@ -1315,13 +1318,79 @@ using import graph
 `)
 	{
 		emitter := compile.compile_file("/tmp/stock_pkg_test/unquoted_main.st", arena)
-		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena)
+		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena, emitter.consts[:])
 		defer delete(label_map)
 		state := vm.VM {
-			program = bytecode,
-			methods = label_map,
+			program    = bytecode,
+			methods    = label_map,
+			const_pool = emitter.consts[:],
 		}
 		vm.run_vm(&state, arena)
 	}
+
+	// 5. Test compile-time `val` / `comptime` VM evaluation & `PushConst` into runtime `def`s
+	test_comptime_semantics(arena)
+}
+
+test_comptime_semantics :: proc(arena: mem.Allocator) {
+	comptime_src := `
+class Pair(val a: Int, val b: Int):
+	def sum: Int = a + b
+
+def buildTableSum(limit: Int): Int =
+	val buf = new Array[Int](limit)
+	var i = 0
+	while i < limit do
+		buf(i) = (i + 1) * (i + 1)
+		i += 1
+	var total = 0
+	var j = 0
+	while j < limit do
+		total += buf(j)
+		j += 1
+	total
+
+// Evaluated at compile time on the VM -> serialized into ConstantPool!
+val SQUARES_10: Int = buildTableSum(10) // 385
+val BASE_PAIR: Pair = Pair(SQUARES_10, 15) // Pair(385, 15) -> sum = 400
+
+// Runtime def loads precomputed constants via PushConst
+def scaleRuntime(factor: Int): Int =
+	val bonus = comptime:
+		var p = 1
+		var k = 1
+		while k <= 5 do
+			p = p * k
+			k += 1
+		p
+	BASE_PAIR.sum * factor + bonus
+
+@main def runComptimeTest(): Unit =
+	println(s"comptime: sq=$SQUARES_10 out=${scaleRuntime(3)}")
+`
+	toks := tokens.lex(comptime_src, arena)
+	defer free(toks)
+	p := parser.init_parser(toks, arena)
+	prog := parser.parse_st_program(p)
+	emitter := compile.compile_st_program(prog, arena)
+	bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena, emitter.consts[:])
+	defer delete(label_map)
+
+	utils.my_assert(len(emitter.consts) >= 3, "Expected compile-time constants in constant pool")
+	has_push_const := false
+	for bc in bytecode {
+		if bc.opcode == .PushConst {
+			has_push_const = true
+			break
+		}
+	}
+	utils.my_assert(has_push_const, "Expected PushConst instruction in emitted bytecode")
+
+	state := vm.VM {
+		program    = bytecode,
+		methods    = label_map,
+		const_pool = emitter.consts[:],
+	}
+	vm.run_vm(&state, arena)
 }
 

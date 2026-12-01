@@ -2,6 +2,7 @@ package ops
 
 OpCode :: enum {
 	Push,
+	PushConst,
 	Pop,
 	Dup,
 	Swap,

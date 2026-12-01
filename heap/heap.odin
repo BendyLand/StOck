@@ -39,3 +39,27 @@ Heap :: struct {
 	next_id: i64,
 	objects: map[i64]Object,
 }
+
+ConstEntryKind :: enum {
+	Primitive,
+	Array,
+	List,
+	Struct,
+	Variant,
+	Closure,
+	Cell,
+}
+
+ConstField :: struct {
+	name:      string,
+	const_idx: int,
+}
+
+ConstEntry :: struct {
+	kind:     ConstEntryKind,
+	prim:     types.Data,
+	str_name: string, // Struct.type_name, Variant.tag, or Closure.func_label
+	func_pc:  i64,    // Resolved target PC for Closure
+	elems:    []int,  // Child const indices (Array, List, Variant, Closure captures, Cell[0])
+	fields:   []ConstField,
+}

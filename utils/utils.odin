@@ -81,6 +81,7 @@ to_string :: proc(val: types.DataType) -> string {
 opcode_to_string :: proc(code: ops.OpCode) -> string {
 	switch code {
 	case .Push:            return "Push"
+	case .PushConst:       return "PushConst"
 	case .Pop:             return "Pop"
 	case .Dup:             return "Dup"
 	case .Swap:            return "Swap"

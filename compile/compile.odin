@@ -7,6 +7,7 @@ import "core:strconv"
 import "core:strings"
 
 import "../ast"
+import "../heap"
 import inst "../instructions"
 import "../ops"
 import "../types"
@@ -15,7 +16,8 @@ allocated_str_arrs: [dynamic]^[dynamic]string
 allocated_labeled_inst_arrs: [dynamic]^[dynamic]^inst.LabeledInstruction
 
 BytecodeEmitter :: struct {
-	code: [dynamic]^inst.LabeledInstruction,
+	code:   [dynamic]^inst.LabeledInstruction,
+	consts: [dynamic]heap.ConstEntry,
 }
 
 label_counter: int = 0
