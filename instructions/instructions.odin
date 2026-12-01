@@ -62,37 +62,74 @@ show_instructions :: proc(instrs: ^[dynamic]^Instruction) {
 match_op :: proc(op_str: string) -> ops.OpCode {
 	result: ops.OpCode
 	switch op_str {
-	case "Push":      result = .Push
-	case "Pop":       result = .Pop
-	case "PopPrint":  result = .PopPrint
-	case "Print":     result = .Print
-	case "Add":       result = .Add
-	case "Sub":       result = .Sub
-	case "Mul":       result = .Mult
-	case "Div":       result = .Div
-	case "Neg":       result = .Neg
-	case "Eq":        result = .Eq
-	case "Neq":       result = .Neq
-	case "Gt":        result = .Gt
-	case "Lt":        result = .Lt
-	case "And":       result = .And
-	case "Or":        result = .Or
-	case "Not":       result = .Not
-	case "Dup":       result = .Dup
-	case "Swap":      result = .Swap
-	case "Over":      result = .Over
-	case "Rot":       result = .Rot
-	case "Jump":      result = .Jump
-	case "JumpIf":    result = .JumpIf
-	case "JumpIfNot": result = .JumpIfNot
-	case "Store":     result = .Store
-	case "Load":      result = .Load
-	case "Call":      result = .Call
-	case "Return":    result = .Return
-	case "Assert":    result = .Assert
-	case "Halt":      result = .Halt
-	case "Nop":       result = .Noop
-	case:             result = .Noop 
+	case "Push":            result = .Push
+	case "Pop":             result = .Pop
+	case "PopPrint":        result = .PopPrint
+	case "Print":           result = .Print
+	case "PrintLn":         result = .PrintLn
+	case "PrintRaw":        result = .PrintRaw
+	case "Add":             result = .Add
+	case "Sub":             result = .Sub
+	case "Mul", "Mult":     result = .Mult
+	case "Div":             result = .Div
+	case "Mod":             result = .Mod
+	case "Sqrt":            result = .Sqrt
+	case "Neg":             result = .Neg
+	case "Eq":              result = .Eq
+	case "Neq":             result = .Neq
+	case "Gt":              result = .Gt
+	case "Ge":              result = .Ge
+	case "Lt":              result = .Lt
+	case "Le":              result = .Le
+	case "And":             result = .And
+	case "Or":              result = .Or
+	case "Not":             result = .Not
+	case "Dup":             result = .Dup
+	case "Swap":            result = .Swap
+	case "Over":            result = .Over
+	case "Rot":             result = .Rot
+	case "Jump":            result = .Jump
+	case "JumpIf":          result = .JumpIf
+	case "JumpIfNot":       result = .JumpIfNot
+	case "Store":           result = .Store
+	case "Load":            result = .Load
+	case "LoadLocal":       result = .LoadLocal
+	case "StoreLocal":      result = .StoreLocal
+	case "MakeClosure":     result = .MakeClosure
+	case "CallClosure":     result = .CallClosure
+	case "LoadUpvalue":     result = .LoadUpvalue
+	case "MakeCell":        result = .MakeCell
+	case "GetCell":         result = .GetCell
+	case "SetCell":         result = .SetCell
+	case "Call":            result = .Call
+	case "Return":          result = .Return
+	case "MakeArray":       result = .MakeArray
+	case "NewArray":        result = .NewArray
+	case "MakeMap":         result = .MakeMap
+	case "MakeStruct":      result = .MakeStruct
+	case "MakeVariant":     result = .MakeVariant
+	case "MatchTag":        result = .MatchTag
+	case "GetVariantField": result = .GetVariantField
+	case "MakeList":        result = .MakeList
+	case "ListCons":        result = .ListCons
+	case "ListReverse":     result = .ListReverse
+	case "GetField":        result = .GetField
+	case "SetField":        result = .SetField
+	case "GetMember":       result = .GetMember
+	case "InvokeMethod":    result = .InvokeMethod
+	case "CallValue":       result = .CallValue
+	case "GetIndex":        result = .GetIndex
+	case "SetIndex":        result = .SetIndex
+	case "Len":             result = .Len
+	case "StrCharAt":       result = .StrCharAt
+	case "StrSlice":        result = .StrSlice
+	case "ToString":        result = .ToString
+	case "ToInt":           result = .ToInt
+	case "ToFloat":         result = .ToFloat
+	case "Assert":          result = .Assert
+	case "Halt":            result = .Halt
+	case "Nop", "Noop":     result = .Noop
+	case:                   result = .Noop 
 	}
 	return result
 }
@@ -169,8 +206,13 @@ get_ast_from_go :: proc(arena: mem.Allocator) -> ^[dynamic]^Instruction {
 }
 
 resolve_labels :: proc(instructions: []^LabeledInstruction, arena: mem.Allocator) -> ^[dynamic]^Instruction {
+	resolved, label_map := resolve_labels_with_map(instructions, arena)
+	delete(label_map)
+	return resolved
+}
+
+resolve_labels_with_map :: proc(instructions: []^LabeledInstruction, arena: mem.Allocator) -> (^[dynamic]^Instruction, map[string]int) {
     label_map := map[string]int{}
-    defer delete(label_map)
     resolved := new([dynamic]^Instruction)
     resolved^ = make([dynamic]^Instruction, 0)
     append(&allocated_instr_arrs, resolved)
@@ -190,7 +232,7 @@ resolve_labels :: proc(instructions: []^LabeledInstruction, arena: mem.Allocator
             label_name := instr.operand.?.value.(string)
             // Only patch if this opcode expects a label
             #partial switch instr.opcode {
-            case .Jump, .JumpIf, .JumpIfNot, .Call:
+            case .Jump, .JumpIf, .JumpIfNot, .Call, .MakeClosure:
                 if val, ok := label_map[label_name]; ok {
                     resolved[i].operand = types.data(i64(val), nil)
                 }
@@ -201,7 +243,7 @@ resolve_labels :: proc(instructions: []^LabeledInstruction, arena: mem.Allocator
             }
         }
     }
-    return resolved
+    return resolved, label_map
 }
 
 free_allocated_dyn_arrs :: proc() {
@@ -215,5 +257,7 @@ free_allocated_dyn_arrs :: proc() {
 	}
 	delete(allocated_instr_arrs)
 	delete(allocated_l_instr_arrs)
+	allocated_instr_arrs = {}
+	allocated_l_instr_arrs = {}
 }
 

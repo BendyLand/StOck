@@ -8,6 +8,8 @@ import "core:mem/virtual"
 import "../ast"
 import "../compile"
 import inst "../instructions"
+import "../parser"
+import "../tokens"
 import "../types"
 import "../utils"
 import "../vm"
@@ -22,6 +24,8 @@ run_tests :: proc() {
 	defer compile.free_allocated_dyn_arrs()
 	defer inst.free_allocated_dyn_arrs()
 	defer vm.free_allocated_dyn_arrs()
+	defer parser.free_allocated_dyn_arrs()
+	defer tokens.free_allocated_dyn_arrs()
 
 	fmt.println("Test 1:")
 	test1(allocator)
@@ -77,6 +81,18 @@ run_tests :: proc() {
 	test_str3(allocator)
 	fmt.println("\nTest strings 4:")
 	test_str4(allocator)
+	fmt.println("\nTest recursion with local frames:")
+	test_recursion_frames(allocator)
+	fmt.println("\nTest closures and mutable cells:")
+	test_closures_and_cells(allocator)
+	fmt.println("\nTest mutable arrays and structs:")
+	test_mutable_arrays_and_structs(allocator)
+	fmt.println("\nTest variants and lists:")
+	test_variants_and_lists(allocator)
+	fmt.println("\nTest strings, chars, math, and ToString:")
+	test_strings_chars_math_tostring(allocator)
+	fmt.println("\nTest front-end examples (example1.st - example4.st) & language edge cases:")
+	test_st_frontend(allocator)
 	// fmt.println("\nTest strings 5 (should fail):")
 	// test_str5()
 	// fmt.println("\nTest add string and boolean (should fail):")
@@ -804,5 +820,352 @@ test_add_str_bool :: proc(arena: mem.Allocator) {
 	}
 	inst.show_instructions(program)
 	vm.run_vm(&state, arena)
+}
+
+// Tree-recursive fib(7) == 13 using frame-local slots
+test_recursion_frames :: proc(arena: mem.Allocator) {
+	labeled_program := []^inst.LabeledInstruction {
+		inst.instruction(.Jump, types.data("main", arena), arena),
+		inst.str_to_labeled_inst("fib", arena),
+		inst.instruction(.StoreLocal, types.data(i64(0), nil), arena), // slot 0 = n
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.Push, types.data(i64(1), nil), arena),
+		inst.instruction(.Le, nil, arena),
+		inst.instruction(.JumpIfNot, types.data("fib_rec", arena), arena),
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.Return, nil, arena),
+		inst.str_to_labeled_inst("fib_rec", arena),
+		// slot 1 = fib(n - 1)
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.Push, types.data(i64(1), nil), arena),
+		inst.instruction(.Sub, nil, arena),
+		inst.instruction(.Call, types.data("fib", arena), arena),
+		inst.instruction(.StoreLocal, types.data(i64(1), nil), arena),
+		// fib(n - 2) + slot 1, verifying slot 0 & slot 1 survive recursive call
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.Push, types.data(i64(2), nil), arena),
+		inst.instruction(.Sub, nil, arena),
+		inst.instruction(.Call, types.data("fib", arena), arena),
+		inst.instruction(.LoadLocal, types.data(i64(1), nil), arena),
+		inst.instruction(.Add, nil, arena),
+		inst.instruction(.Return, nil, arena),
+		inst.str_to_labeled_inst("main", arena),
+		inst.instruction(.Push, types.data(i64(7), nil), arena),
+		inst.instruction(.Call, types.data("fib", arena), arena),
+		inst.instruction(.Print, nil, arena),
+		inst.instruction(.Push, types.data(i64(13), nil), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("fib(7) did not equal 13", arena), arena),
+		inst.instruction(.Halt, nil, arena),
+	}
+	program := inst.resolve_labels(labeled_program, arena)
+	state := vm.VM{program = program}
+	vm.run_vm(&state, arena)
+}
+
+// Escaping closure makeClamp(0, 20) + mutable heap Cell
+test_closures_and_cells :: proc(arena: mem.Allocator) {
+	labeled_program := []^inst.LabeledInstruction {
+		inst.instruction(.Jump, types.data("main", arena), arena),
+		// clamp_lambda(value): upvalue 0 = min, upvalue 1 = max
+		inst.str_to_labeled_inst("clamp_lambda", arena),
+		inst.instruction(.StoreLocal, types.data(i64(0), nil), arena), // value
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.LoadUpvalue, types.data(i64(0), nil), arena), // min
+		inst.instruction(.Lt, nil, arena),
+		inst.instruction(.JumpIfNot, types.data("check_max", arena), arena),
+		inst.instruction(.LoadUpvalue, types.data(i64(0), nil), arena),
+		inst.instruction(.Return, nil, arena),
+		inst.str_to_labeled_inst("check_max", arena),
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.LoadUpvalue, types.data(i64(1), nil), arena), // max
+		inst.instruction(.Gt, nil, arena),
+		inst.instruction(.JumpIfNot, types.data("ret_val", arena), arena),
+		inst.instruction(.LoadUpvalue, types.data(i64(1), nil), arena),
+		inst.instruction(.Return, nil, arena),
+		inst.str_to_labeled_inst("ret_val", arena),
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.Return, nil, arena),
+
+		// makeClamp(min, max) -> closure
+		inst.str_to_labeled_inst("make_clamp", arena),
+		inst.instruction(.StoreLocal, types.data(i64(1), nil), arena), // max
+		inst.instruction(.StoreLocal, types.data(i64(0), nil), arena), // min
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.LoadLocal, types.data(i64(1), nil), arena),
+		inst.instruction(.Push, types.data(i64(2), nil), arena),
+		inst.instruction(.MakeClosure, types.data("clamp_lambda", arena), arena),
+		inst.instruction(.Return, nil, arena),
+
+		inst.str_to_labeled_inst("main", arena),
+		inst.instruction(.Push, types.data(i64(0), nil), arena),
+		inst.instruction(.Push, types.data(i64(20), nil), arena),
+		inst.instruction(.Call, types.data("make_clamp", arena), arena),
+		inst.instruction(.StoreLocal, types.data(i64(0), nil), arena), // clamp0To20
+
+		// clamp0To20(-10) == 0
+		inst.instruction(.Push, types.data(i64(-10), nil), arena),
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.CallClosure, nil, arena),
+		inst.instruction(.Push, types.data(i64(0), nil), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("clamp(-10) != 0", arena), arena),
+
+		// clamp0To20(28) == 20
+		inst.instruction(.Push, types.data(i64(28), nil), arena),
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.CallClosure, nil, arena),
+		inst.instruction(.Push, types.data(i64(20), nil), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("clamp(28) != 20", arena), arena),
+
+		// Cell mutation check
+		inst.instruction(.Push, types.data(i64(10), nil), arena),
+		inst.instruction(.MakeCell, nil, arena),
+		inst.instruction(.StoreLocal, types.data(i64(1), nil), arena),
+		inst.instruction(.LoadLocal, types.data(i64(1), nil), arena),
+		inst.instruction(.Push, types.data(i64(99), nil), arena),
+		inst.instruction(.SetCell, nil, arena),
+		inst.instruction(.LoadLocal, types.data(i64(1), nil), arena),
+		inst.instruction(.GetCell, nil, arena),
+		inst.instruction(.Print, nil, arena),
+		inst.instruction(.Push, types.data(i64(99), nil), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("cell != 99", arena), arena),
+		inst.instruction(.Halt, nil, arena),
+	}
+	program := inst.resolve_labels(labeled_program, arena)
+	state := vm.VM{program = program}
+	vm.run_vm(&state, arena)
+}
+
+// Dynamic NewArray + SetIndex/GetIndex/Len + MakeStruct/SetField/GetField
+test_mutable_arrays_and_structs :: proc(arena: mem.Allocator) {
+	labeled_program := []^inst.LabeledInstruction {
+		// arr = new Array[Int](4) initialized to 0
+		inst.instruction(.Push, types.data(i64(4), nil), arena),
+		inst.instruction(.Push, types.data(i64(0), nil), arena),
+		inst.instruction(.NewArray, nil, arena),
+		inst.instruction(.StoreLocal, types.data(i64(0), nil), arena),
+		// arr(2) = 42
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.Push, types.data(i64(2), nil), arena),
+		inst.instruction(.Push, types.data(i64(42), nil), arena),
+		inst.instruction(.SetIndex, nil, arena),
+		// assert arr.length == 4 && arr(2) == 42
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.Len, nil, arena),
+		inst.instruction(.Push, types.data(i64(4), nil), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("array length != 4", arena), arena),
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.Push, types.data(i64(2), nil), arena),
+		inst.instruction(.GetIndex, nil, arena),
+		inst.instruction(.Push, types.data(i64(42), nil), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("arr(2) != 42", arena), arena),
+
+		// v = Vec2(2.0, 3.0), mutate v.x = 5.0
+		inst.instruction(.MakeStruct, types.data("Vec2", arena), arena),
+		inst.instruction(.StoreLocal, types.data(i64(1), nil), arena),
+		inst.instruction(.LoadLocal, types.data(i64(1), nil), arena),
+		inst.instruction(.Push, types.data("x", arena), arena),
+		inst.instruction(.Push, types.data(f64(5.0), nil), arena),
+		inst.instruction(.SetField, nil, arena),
+		inst.instruction(.LoadLocal, types.data(i64(1), nil), arena),
+		inst.instruction(.Push, types.data("x", arena), arena),
+		inst.instruction(.GetField, nil, arena),
+		inst.instruction(.Print, nil, arena),
+		inst.instruction(.Push, types.data(f64(5.0), nil), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("v.x != 5.0", arena), arena),
+		inst.instruction(.Halt, nil, arena),
+	}
+	program := inst.resolve_labels(labeled_program, arena)
+	state := vm.VM{program = program}
+	vm.run_vm(&state, arena)
+}
+
+// Parameterized & simple Variants + List Nil / Cons / Reverse
+test_variants_and_lists :: proc(arena: mem.Allocator) {
+	labeled_program := []^inst.LabeledInstruction {
+		// e = Literal(3.5)
+		inst.instruction(.Push, types.data(f64(3.5), nil), arena),
+		inst.instruction(.Push, types.data(i64(1), nil), arena),
+		inst.instruction(.MakeVariant, types.data("Literal", arena), arena),
+		inst.instruction(.StoreLocal, types.data(i64(0), nil), arena),
+
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.MatchTag, types.data("Literal", arena), arena),
+		inst.instruction(.Assert, types.data("MatchTag Literal failed", arena), arena),
+
+		inst.instruction(.LoadLocal, types.data(i64(0), nil), arena),
+		inst.instruction(.GetVariantField, types.data(i64(0), nil), arena),
+		inst.instruction(.Push, types.data(f64(3.5), nil), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("Literal field 0 != 3.5", arena), arena),
+
+		// Structural equality of two distinct EndOfInput variants
+		inst.instruction(.Push, types.data(i64(0), nil), arena),
+		inst.instruction(.MakeVariant, types.data("EndOfInput", arena), arena),
+		inst.instruction(.Push, types.data(i64(0), nil), arena),
+		inst.instruction(.MakeVariant, types.data("EndOfInput", arena), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("EndOfInput != EndOfInput", arena), arena),
+
+		// acc = Nil; acc = 10 :: acc; acc = 20 :: acc; rev = acc.reverse => List(10, 20)
+		inst.instruction(.Push, types.data(i64(0), nil), arena),
+		inst.instruction(.MakeList, nil, arena),
+		inst.instruction(.StoreLocal, types.data(i64(1), nil), arena),
+
+		inst.instruction(.Push, types.data(i64(10), nil), arena),
+		inst.instruction(.LoadLocal, types.data(i64(1), nil), arena),
+		inst.instruction(.ListCons, nil, arena),
+		inst.instruction(.StoreLocal, types.data(i64(1), nil), arena),
+
+		inst.instruction(.Push, types.data(i64(20), nil), arena),
+		inst.instruction(.LoadLocal, types.data(i64(1), nil), arena),
+		inst.instruction(.ListCons, nil, arena),
+		inst.instruction(.ListReverse, nil, arena),
+		inst.instruction(.StoreLocal, types.data(i64(2), nil), arena),
+
+		inst.instruction(.LoadLocal, types.data(i64(2), nil), arena),
+		inst.instruction(.Push, types.data(i64(0), nil), arena),
+		inst.instruction(.GetIndex, nil, arena),
+		inst.instruction(.Print, nil, arena),
+		inst.instruction(.Push, types.data(i64(10), nil), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("rev(0) != 10", arena), arena),
+		inst.instruction(.Halt, nil, arena),
+	}
+	program := inst.resolve_labels(labeled_program, arena)
+	state := vm.VM{program = program}
+	vm.run_vm(&state, arena)
+}
+
+// String ops (Len, StrCharAt, StrSlice), rune comparisons, float Neg, Sqrt, ToString
+test_strings_chars_math_tostring :: proc(arena: mem.Allocator) {
+	labeled_program := []^inst.LabeledInstruction {
+		// "val x".length == 5, charAt(0) == 'v', substring(0, 3) == "val"
+		inst.instruction(.Push, types.data("val x", arena), arena),
+		inst.instruction(.Len, nil, arena),
+		inst.instruction(.Push, types.data(i64(5), nil), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("StrLen != 5", arena), arena),
+
+		inst.instruction(.Push, types.data("val x", arena), arena),
+		inst.instruction(.Push, types.data(i64(0), nil), arena),
+		inst.instruction(.StrCharAt, nil, arena),
+		inst.instruction(.Dup, nil, arena),
+		inst.instruction(.Push, types.data(rune('a'), nil), arena),
+		inst.instruction(.Ge, nil, arena),
+		inst.instruction(.Assert, types.data("'v' >= 'a' failed", arena), arena),
+		inst.instruction(.Push, types.data(rune('v'), nil), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("charAt(0) != 'v'", arena), arena),
+
+		inst.instruction(.Push, types.data("val x", arena), arena),
+		inst.instruction(.Push, types.data(i64(0), nil), arena),
+		inst.instruction(.Push, types.data(i64(3), nil), arena),
+		inst.instruction(.StrSlice, nil, arena),
+		inst.instruction(.Push, types.data("val", arena), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("substring(0, 3) != 'val'", arena), arena),
+
+		// Sqrt(25.0) == 5.0, Neg(16.0) == -16.0, ToString(-16.0) == "-16.0"
+		inst.instruction(.Push, types.data(f64(25.0), nil), arena),
+		inst.instruction(.Sqrt, nil, arena),
+		inst.instruction(.Push, types.data(f64(5.0), nil), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("sqrt(25.0) != 5.0", arena), arena),
+
+		inst.instruction(.Push, types.data("Evaluated result: ", arena), arena),
+		inst.instruction(.Push, types.data(f64(16.0), nil), arena),
+		inst.instruction(.Neg, nil, arena),
+		inst.instruction(.ToString, nil, arena),
+		inst.instruction(.Add, nil, arena),
+		inst.instruction(.Dup, nil, arena),
+		inst.instruction(.PrintLn, nil, arena),
+		inst.instruction(.Push, types.data("Evaluated result: -16.0", arena), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("interpolated float string mismatch", arena), arena),
+
+		// rune ToString + Variant ToString
+		inst.instruction(.Push, types.data(i64(0), nil), arena),
+		inst.instruction(.MakeVariant, types.data("Symbol", arena), arena),
+		inst.instruction(.ToString, nil, arena),
+		inst.instruction(.Push, types.data(": ", arena), arena),
+		inst.instruction(.Add, nil, arena),
+		inst.instruction(.Push, types.data(rune('='), nil), arena),
+		inst.instruction(.ToString, nil, arena),
+		inst.instruction(.Add, nil, arena),
+		inst.instruction(.Dup, nil, arena),
+		inst.instruction(.PrintLn, nil, arena),
+		inst.instruction(.Push, types.data("Symbol: =", arena), arena),
+		inst.instruction(.Eq, nil, arena),
+		inst.instruction(.Assert, types.data("variant/rune ToString mismatch", arena), arena),
+		inst.instruction(.Halt, nil, arena),
+	}
+	program := inst.resolve_labels(labeled_program, arena)
+	state := vm.VM{program = program}
+	vm.run_vm(&state, arena)
+}
+
+run_st_source_test :: proc(source: string, arena: mem.Allocator) {
+	toks := tokens.lex(source, arena)
+	defer free(toks)
+	p := parser.init_parser(toks, arena)
+	prog := parser.parse_st_program(p)
+	emitter := compile.compile_st_program(prog, arena)
+	bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena)
+	defer delete(label_map)
+	state := vm.VM {
+		program = bytecode,
+		methods = label_map,
+	}
+	vm.run_vm(&state, arena)
+}
+
+test_st_frontend :: proc(arena: mem.Allocator) {
+	files := []string{"example1.st", "example2.st", "example3.st", "example4.st"}
+	for path in files {
+		data, err := os.read_entire_file(path, arena)
+		utils.my_assert(err == nil, "Failed to read example .st file")
+		run_st_source_test(string(data), arena)
+	}
+
+	// Additional edge-case test: Math.sqrt via Vec2.length, mutable captured `var`,
+	// recursive nested `def`, method eta-expansion, and wildcard/literal match arms
+	extra_src := `
+class Pt(val x: Double, val y: Double):
+	def lenSq: Double = x * x + y * y
+	def len: Double = Math.sqrt(lenSq)
+	def scaleBy(k: Double): Double = x * k + y * k
+
+object Helpers:
+	def makeCounter(start: Int): () => Int =
+		var cur = start
+		() =>
+			cur += 1
+			cur
+
+	def classify(n: Int): String =
+		n match
+			case 0 => "zero"
+			case 1 => "one"
+			case _ => "many"
+
+@main def runExtra(): Unit =
+	val p = Pt(3.0, 4.0)
+	val c = Helpers.makeCounter(10)
+	val a = c()
+	val b = c()
+
+	def fact(n: Int): Int =
+		if n <= 1 then 1 else n * fact(n - 1)
+
+	println(s"len=${p.len} c=$a,$b fact=${fact(5)} cls=${Helpers.classify(2)}")
+`
+	run_st_source_test(extra_src, arena)
 }
 

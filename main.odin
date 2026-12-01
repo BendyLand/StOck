@@ -1,55 +1,73 @@
 package main
 
 import "core:fmt"
-import "core:mem"
 import "core:mem/virtual"
 import "core:os"
-import "core:strings"
 
 import "ast"
 import "compile"
 import "instructions"
 import "parser"
+import "tests"
 import "tokens"
 import "utils"
 import "vm"
 
-main :: proc() {
-	source := `
-	let x = 5
-	if x > 0 then
-	  x = x - 1
-	else
-	  x = 0
-	end
-	`
-
-
+run_st_file :: proc(path: string) {
 	arena := utils.make_arena()
 	defer free(arena)
 	alloc := virtual.arena_allocator(arena)
-	toks := tokens.lex(source, alloc) 
-	defer free(toks)
-	p := parser.init_parser(toks, alloc)
-	// Emit bytecode
-	program := new([dynamic]^ast.Expr)
-	defer free(program)
-	defer delete_dynamic_array(program^)
-	for !parser.is_at_end(p) {
-		stmts := parser.parse_stmt_block_until(p, alloc, []tokens.TokenKind{.KeywordEnd})
-		for stmt in stmts {
-			append(program, stmt)
-		}
+	defer free_all_dyn_arrs(arena)
+
+	data, err := os.read_entire_file(path, alloc)
+	if err != nil {
+		fmt.eprintfln("Failed to read source file: %s (%v)", path, err)
+		os.exit(1)
 	}
-	emitter := compile.emit_program(program, alloc)
-	// Print resolved bytecode
-	raw_code := instructions.resolve_labels(emitter.code[:], alloc)
-	instructions.show_instructions(raw_code)
-	free_all_dyn_arrs(arena)
+	source := string(data)
+
+	toks := tokens.lex(source, alloc)
+	defer free(toks)
+
+	p := parser.init_parser(toks, alloc)
+	prog := parser.parse_st_program(p)
+	emitter := compile.compile_st_program(prog, alloc)
+
+	bytecode, label_map := instructions.resolve_labels_with_map(emitter.code[:], alloc)
+	defer delete(label_map)
+
+	state := vm.VM {
+		program = bytecode,
+		methods = label_map,
+	}
+	vm.run_vm(&state, alloc)
+}
+
+main :: proc() {
+	if len(os.args) > 1 {
+		if os.args[1] == "--test" {
+			tests.run_tests()
+			return
+		}
+		for arg in os.args[1:] {
+			run_st_file(arg)
+		}
+		return
+	}
+
+	default_examples := []string{"example1.st", "example2.st", "example3.st", "example4.st"}
+	for ex, idx in default_examples {
+		if idx > 0 {
+			fmt.println()
+		}
+		fmt.printfln("=== %s ===", ex)
+		run_st_file(ex)
+	}
 }
 
 free_all_dyn_arrs :: proc(arena: ^virtual.Arena) {
 	virtual.arena_free_all(arena)
+	virtual.arena_destroy(arena)
 	ast.free_allocated_dyn_arrs()
 	compile.free_allocated_dyn_arrs()
 	instructions.free_allocated_dyn_arrs()
@@ -57,4 +75,3 @@ free_all_dyn_arrs :: proc(arena: ^virtual.Arena) {
 	parser.free_allocated_dyn_arrs()
 	tokens.free_allocated_dyn_arrs()
 }
-

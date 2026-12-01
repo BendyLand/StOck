@@ -247,5 +247,7 @@ free_allocated_dyn_arrs :: proc() {
 	}
 	delete(allocated_expr_arrs)
 	delete(allocated_str_arrs)
+	allocated_expr_arrs = {}
+	allocated_str_arrs = {}
 }
 
