@@ -37,31 +37,47 @@ show_const_pool :: proc(consts: []heap.ConstEntry) {
 	fmt.println("=== Bytecode ===")
 }
 
-run_file :: proc(filepath: string, show_bytecode: bool) {
+emit_star_target :: proc(filepath: string, out_path: string, disasm: bool) {
 	arena := utils.make_arena()
 	defer free(arena)
 	alloc := virtual.arena_allocator(arena)
 	defer free_all_dyn_arrs(arena)
 
-	emitter := compile.compile_file(filepath, alloc)
-	bytecode, label_map := instructions.resolve_labels_with_map(emitter.code[:], alloc, emitter.consts[:])
-	defer delete(label_map)
+	written := compile.compile_to_star(filepath, out_path, alloc)
+	if disasm {
+		bc, methods, consts := instructions.read_star_file(written, alloc)
+		defer delete(methods)
+		show_const_pool(consts)
+		instructions.show_instructions(bc)
+	}
+}
 
-	if show_bytecode {
-		show_const_pool(emitter.consts[:])
-		instructions.show_instructions(bytecode)
+run_target :: proc(filepath: string, disasm: bool) {
+	arena := utils.make_arena()
+	defer free(arena)
+	alloc := virtual.arena_allocator(arena)
+	defer free_all_dyn_arrs(arena)
+
+	bundle := compile.load_or_compile_target(filepath, alloc)
+	defer delete(bundle.methods)
+
+	if disasm {
+		show_const_pool(bundle.consts)
+		instructions.show_instructions(bundle.bytecode)
 	}
 
 	state := vm.VM {
-		program    = bytecode,
-		methods    = label_map,
-		const_pool = emitter.consts[:],
+		program    = bundle.bytecode,
+		methods    = bundle.methods,
+		const_pool = bundle.consts,
 	}
 	vm.run_vm(&state, alloc)
 }
 
 print_usage :: proc() {
-	fmt.eprintln("Usage: stock [--emit] <filepath.st> [...]")
+	fmt.eprintln("Usage: stock <filepath.st | filepath.star | pkg_dir> [...]")
+	fmt.eprintln("       stock --emit [-o <out.star>] <filepath.st | pkg_dir>")
+	fmt.eprintln("       stock --disasm <filepath.st | filepath.star>")
 	fmt.eprintln("       stock --test")
 }
 
@@ -76,24 +92,51 @@ main :: proc() {
 		return
 	}
 
-	show_bytecode := false
-	files_run := 0
-	for arg in os.args[1:] {
+	emit_mode := false
+	disasm_mode := false
+	out_path := ""
+	targets := make([dynamic]string, 0, len(os.args))
+	defer delete(targets)
+
+	i := 1
+	for i < len(os.args) {
+		arg := os.args[i]
 		if arg == "--emit" {
-			show_bytecode = true
-			continue
-		}
-		if arg == "-h" || arg == "--help" {
+			emit_mode = true
+		} else if arg == "--disasm" {
+			disasm_mode = true
+		} else if arg == "-o" {
+			if i + 1 >= len(os.args) {
+				fmt.eprintln("Missing output path after '-o'")
+				os.exit(1)
+			}
+			i += 1
+			out_path = os.args[i]
+		} else if arg == "-h" || arg == "--help" {
 			print_usage()
 			return
+		} else {
+			append(&targets, arg)
 		}
-		run_file(arg, show_bytecode)
-		files_run += 1
+		i += 1
 	}
 
-	if files_run == 0 {
+	if len(targets) == 0 {
 		print_usage()
 		os.exit(1)
+	}
+
+	if out_path != "" && len(targets) > 1 {
+		fmt.eprintln("Cannot use '-o' with multiple input targets")
+		os.exit(1)
+	}
+
+	for target in targets {
+		if emit_mode {
+			emit_star_target(target, out_path, disasm_mode)
+		} else {
+			run_target(target, disasm_mode)
+		}
 	}
 }
 

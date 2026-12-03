@@ -1,8 +1,0 @@
-### Moving Toward Your Custom Language Semantics
-
-Since the Scala 3 structural substrate (`class`, `object`, `enum`, indentation blocks, `=>`, pattern matching, and the stack VM backend) is rock solid, the most interesting part left from your original prompt is diverging from Scala on **`val` / `var` / `def` evaluation time**:
-
-* **Compile-time `val` / `var`:** Right now, Scala-style `val` evaluates at runtime when control enters the scope. If you want `val` (and compile-time `var` during constant folding / comptime blocks) to represent **compile-time evaluation** while `def` represents **runtime computation**, you already have the exact tool you need: **your stack VM itself**.
-* **Running the VM at compile time:** Because your compiler already emits clean bytecode for expressions, loops, objects, and functions, evaluating a compile-time `val` doesn't require writing a separate AST tree-walk interpreter. You can compile the `val`'s initializer expression into a temporary bytecode chunk, execute it immediately on an instance of your VM during compilation, and serialize the resulting value straight into the constant pool for `def`s to load with `PUSH_CONST`.
-
-Where do you want to take the design next—locking down the exact rules for compile-time `val`/`var` vs. runtime `def`, trimming or tweaking the surface syntax, or testing type-checker failure cases (making sure invalid programs get rejected cleanly)?

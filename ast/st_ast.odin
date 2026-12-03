@@ -5,6 +5,7 @@ import "core:mem"
 StType :: union {
 	StNamedType,
 	StFuncType,
+	StTupleType,
 }
 
 StNamedType :: struct {
@@ -17,15 +18,21 @@ StFuncType :: struct {
 	ReturnType: ^StType,
 }
 
+StTupleType :: struct {
+	ElemTypes: []^StType,
+}
+
 StParam :: struct {
-	Name:  string,
-	Type:  ^StType,
-	IsVal: bool,
-	IsVar: bool,
+	Name:    string,
+	Type:    ^StType,
+	Default: ^StExpr,
+	IsVal:   bool,
+	IsVar:   bool,
 }
 
 StFieldDecl :: struct {
 	Name:      string,
+	Pattern:   ^StPattern,
 	IsVar:     bool,
 	IsPrivate: bool,
 	Type:      ^StType,
@@ -35,24 +42,41 @@ StFieldDecl :: struct {
 StMethodDecl :: struct {
 	Name:       string,
 	IsPrivate:  bool,
+	IsOverride: bool,
 	IsMain:     bool,
 	HasParens:  bool,
+	TypeParams: []string,
 	Params:     []StParam,
 	ReturnType: ^StType,
-	Body:       ^StExpr,
+	Body:       ^StExpr, // nil for abstract trait method declarations
 }
 
 StClassDecl :: struct {
-	Name:      string,
-	IsPrivate: bool,
-	Params:    []StParam,
-	Fields:    []StFieldDecl,
-	Methods:   []StMethodDecl,
+	Name:           string,
+	IsCase:         bool,
+	IsPrivate:      bool,
+	HasPrimaryCtor: bool,
+	TypeParams:     []string,
+	Extends:        []string,
+	Params:         []StParam,
+	Fields:         []StFieldDecl,
+	AuxCtors:       []StMethodDecl,
+	Methods:        []StMethodDecl,
+}
+
+StTraitDecl :: struct {
+	Name:       string,
+	IsPrivate:  bool,
+	TypeParams: []string,
+	Extends:    []string,
+	Fields:     []StFieldDecl,
+	Methods:    []StMethodDecl,
 }
 
 StObjectDecl :: struct {
 	Name:      string,
 	IsPrivate: bool,
+	Extends:   []string,
 	Fields:    []StFieldDecl,
 	Methods:   []StMethodDecl,
 }
@@ -64,16 +88,34 @@ StEnumCase :: struct {
 }
 
 StEnumDecl :: struct {
-	Name:      string,
-	IsPrivate: bool,
-	Cases:     []StEnumCase,
+	Name:       string,
+	IsPrivate:  bool,
+	TypeParams: []string,
+	Extends:    []string,
+	Cases:      []StEnumCase,
+	Fields:     []StFieldDecl,
+	Methods:    []StMethodDecl,
+}
+
+StTypeAliasDecl :: struct {
+	Name:       string,
+	IsPrivate:  bool,
+	TypeParams: []string,
+	Target:     ^StType,
+}
+
+StImportSelector :: struct {
+	OrigName:   string,
+	LocalName:  string,
+	IsWildcard: bool,
 }
 
 StImportDecl :: struct {
-	Path:    string, // e.g. "graph", "../graph", "shared/math"
-	Alias:   string, // optional alias, e.g. `import g "graph"` -> "g"
-	IsUsing: bool,   // Odin-style `using import "graph"`
-	Line:    int,
+	Path:      string, // e.g. "graph", "../graph", "shared/math"
+	Alias:     string, // optional alias, e.g. `import g "graph"` -> "g"
+	IsUsing:   bool,   // `using import "graph"` or `import pkg.*`
+	Selectors: []StImportSelector,
+	Line:      int,
 }
 
 StTopExpr :: struct {
@@ -82,8 +124,10 @@ StTopExpr :: struct {
 
 StTopDecl :: union {
 	StClassDecl,
+	StTraitDecl,
 	StObjectDecl,
 	StEnumDecl,
+	StTypeAliasDecl,
 	StMethodDecl,
 	StFieldDecl,
 	StTopExpr,
@@ -99,18 +143,24 @@ StProgram :: struct {
 StStmt :: union {
 	StValVarStmt,
 	StLocalDefStmt,
+	StTypeAliasStmt,
 	StExprStmt,
 }
 
 StValVarStmt :: struct {
-	Name:  string,
-	IsVar: bool,
-	Type:  ^StType,
-	Init:  ^StExpr,
+	Name:    string,
+	Pattern: ^StPattern,
+	IsVar:   bool,
+	Type:    ^StType,
+	Init:    ^StExpr,
 }
 
 StLocalDefStmt :: struct {
 	Method: StMethodDecl,
+}
+
+StTypeAliasStmt :: struct {
+	Alias: StTypeAliasDecl,
 }
 
 StExprStmt :: struct {
@@ -121,25 +171,49 @@ StPattern :: union {
 	StVariantPattern,
 	StWildcardPattern,
 	StLitPattern,
+	StTuplePattern,
+	StConsPattern,
+	StListPattern,
+	StOrPattern,
 }
 
 StVariantPattern :: struct {
-	EnumName:  string,
-	TagName:   string,
-	Bindings:  []string,
-	HasParens: bool,
+	EnumName:    string,
+	TagName:     string,
+	SubPatterns: []StPattern,
+	HasParens:   bool,
 }
 
 StWildcardPattern :: struct {
-	Name: string,
+	Name:       string,
+	TypeFilter: ^StType,
 }
 
 StLitPattern :: struct {
 	Lit: ^StExpr,
 }
 
+StTuplePattern :: struct {
+	Elems: []StPattern,
+}
+
+StConsPattern :: struct {
+	Head: ^StPattern,
+	Tail: ^StPattern,
+}
+
+StListPattern :: struct {
+	Elems: []StPattern,
+}
+
+StOrPattern :: struct {
+	Left:  ^StPattern,
+	Right: ^StPattern,
+}
+
 StMatchCase :: struct {
 	Pattern: StPattern,
+	Guard:   ^StExpr,
 	Body:    ^StExpr,
 }
 
@@ -150,6 +224,9 @@ StExpr :: union {
 	StCharLit,
 	StStringLit,
 	StNilLit,
+	StNullLit,
+	StTupleExpr,
+	StRange,
 	StIdent,
 	StUnary,
 	StBinary,
@@ -164,6 +241,8 @@ StExpr :: union {
 	StLambda,
 	StComptime,
 	StReturn,
+	StBreak,
+	StContinue,
 	StBlock,
 }
 
@@ -188,6 +267,19 @@ StStringLit :: struct {
 }
 
 StNilLit :: struct {}
+
+StNullLit :: struct {}
+
+StTupleExpr :: struct {
+	Elems: []^StExpr,
+}
+
+StRange :: struct {
+	Start:     ^StExpr,
+	End:       ^StExpr,
+	Step:      ^StExpr,
+	Inclusive: bool,
+}
 
 StIdent :: struct {
 	Name: string,
@@ -216,8 +308,10 @@ StMember :: struct {
 }
 
 StCall :: struct {
-	Callee: ^StExpr,
-	Args:   []^StExpr,
+	Callee:   ^StExpr,
+	TypeArgs: []^StType,
+	Args:     []^StExpr,
+	ArgNames: []string,
 }
 
 StNewArray :: struct {
@@ -236,10 +330,23 @@ StWhile :: struct {
 	Body: ^StExpr,
 }
 
+StForClauseKind :: enum {
+	Generator,
+	Guard,
+	ValBind,
+}
+
+StForClause :: struct {
+	Kind:    StForClauseKind,
+	VarName: string,
+	Pattern: ^StPattern,
+	Expr:    ^StExpr,
+}
+
 StFor :: struct {
-	VarName:    string,
-	Collection: ^StExpr,
-	Body:       ^StExpr,
+	Clauses: []StForClause,
+	IsYield: bool,
+	Body:    ^StExpr,
 }
 
 StMatch :: struct {
@@ -260,6 +367,10 @@ StReturn :: struct {
 	Value: ^StExpr,
 }
 
+StBreak :: struct {}
+
+StContinue :: struct {}
+
 StBlock :: struct {
 	Stmts: []StStmt,
 }
@@ -272,6 +383,12 @@ box_st_expr :: proc(val: StExpr, arena: mem.Allocator) -> ^StExpr {
 
 box_st_type :: proc(val: StType, arena: mem.Allocator) -> ^StType {
 	res := new(StType, arena)
+	res^ = val
+	return res
+}
+
+box_st_pattern :: proc(val: StPattern, arena: mem.Allocator) -> ^StPattern {
+	res := new(StPattern, arena)
 	res^ = val
 	return res
 }

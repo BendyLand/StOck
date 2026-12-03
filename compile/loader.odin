@@ -10,9 +10,34 @@ import "core:strings"
 import "../ast"
 import "../parser"
 
+SelectiveSym :: struct {
+	pkg_id:    string,
+	orig_name: string,
+}
+
+SelectiveMember :: struct {
+	owner_qkey: string, // e.g. "Term" or "pkg$0$codec/Packet"
+	orig_name:  string,
+}
+
 FileImports :: struct {
-	aliases:    map[string]string, // local package name/alias -> target PackageUnit.id
-	using_pkgs: [dynamic]string,   // target PackageUnit.ids imported via `using import`
+	aliases:           map[string]string,          // local package name/alias -> target PackageUnit.id
+	using_pkgs:        [dynamic]string,            // target PackageUnit.ids imported via `using import` / `import pkg.*`
+	selective_syms:    map[string]SelectiveSym,    // local ident -> (target pkg_id, orig decl name)
+	hidden_syms:       map[string]bool,            // "pkg_id/Name" hidden via `import pkg.{Name as _, *}`
+	using_owners:      [dynamic]string,            // qualified enum/object keys imported via `import EnumOrObj.*`
+	selective_members: map[string]SelectiveMember, // local ident -> (owner_qkey, case/member name)
+}
+
+make_file_imports :: proc(arena: mem.Allocator) -> FileImports {
+	return FileImports {
+		aliases           = make(map[string]string, allocator = arena),
+		using_pkgs        = make([dynamic]string, 0, arena),
+		selective_syms    = make(map[string]SelectiveSym, allocator = arena),
+		hidden_syms       = make(map[string]bool, allocator = arena),
+		using_owners      = make([dynamic]string, 0, arena),
+		selective_members = make(map[string]SelectiveMember, allocator = arena),
+	}
 }
 
 LoadedFile :: struct {
@@ -41,12 +66,39 @@ PackageLoader :: struct {
 // Pure Arena-Allocated Path Helpers (Zero Leak Risk)
 // ============================================================================
 
+path_normalize_slashes :: proc(p: string, arena: mem.Allocator) -> string {
+	if strings.index_byte(p, '\\') < 0 {
+		return p
+	}
+	b := strings.builder_make(arena)
+	for i in 0 ..< len(p) {
+		ch := p[i]
+		strings.write_byte(&b, '/' if ch == '\\' else ch)
+	}
+	return strings.to_string(b)
+}
+
+has_windows_drive :: proc(p: string) -> bool {
+	if len(p) < 2 || p[1] != ':' {
+		return false
+	}
+	c := p[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
 path_clean :: proc(p: string, arena: mem.Allocator) -> string {
 	if len(p) == 0 {
 		return "."
 	}
-	is_abs := p[0] == '/'
-	raw_parts := strings.split(p, "/", arena)
+	norm := path_normalize_slashes(p, arena)
+	drive := ""
+	rest := norm
+	if has_windows_drive(norm) {
+		drive = norm[:2]
+		rest = norm[2:]
+	}
+	is_abs := len(rest) > 0 && rest[0] == '/'
+	raw_parts := strings.split(rest, "/", arena)
 	stack := make([dynamic]string, 0, len(raw_parts), arena)
 
 	for seg in raw_parts {
@@ -65,9 +117,15 @@ path_clean :: proc(p: string, arena: mem.Allocator) -> string {
 	}
 
 	if len(stack) == 0 {
+		if drive != "" {
+			return fmt.aprintf("%s/", drive, allocator = arena) if is_abs else drive
+		}
 		return "/" if is_abs else "."
 	}
 	b := strings.builder_make(arena)
+	if drive != "" {
+		strings.write_string(&b, drive)
+	}
 	if is_abs {
 		strings.write_byte(&b, '/')
 	}
@@ -89,6 +147,9 @@ path_dir :: proc(p: string, arena: mem.Allocator) -> string {
 	if slash == 0 {
 		return "/"
 	}
+	if slash == 2 && has_windows_drive(cleaned) {
+		return cleaned[:3]
+	}
 	return cleaned[:slash]
 }
 
@@ -106,7 +167,7 @@ path_join :: proc(a, b: string, arena: mem.Allocator) -> string {
 	if a == "" || a == "." {
 		return path_clean(b, arena)
 	}
-	if len(b) > 0 && b[0] == '/' {
+	if len(b) > 0 && (b[0] == '/' || b[0] == '\\' || has_windows_drive(b)) {
 		return path_clean(b, arena)
 	}
 	joined := fmt.aprintf("%s/%s", a, b, allocator = arena)
@@ -181,11 +242,8 @@ load_package_graph_from_entry :: proc(entry_path: string, arena: mem.Allocator) 
 				}
 			}
 			append(&root_unit.files, LoadedFile{
-				prog = prog,
-				imports = FileImports{
-					aliases    = make(map[string]string, allocator = arena),
-					using_pkgs = make([dynamic]string, 0, arena),
-				},
+				prog    = prog,
+				imports = make_file_imports(arena),
 			})
 		}
 		root_unit.declared_pkg = pkg_name if pkg_name != "" else path_base(cleaned, arena)
@@ -194,11 +252,8 @@ load_package_graph_from_entry :: proc(entry_path: string, arena: mem.Allocator) 
 		prog := parser.parse_file(cleaned, arena)
 		root_unit.declared_pkg = prog.PackageName if prog.PackageName != "" else "main"
 		append(&root_unit.files, LoadedFile{
-			prog = prog,
-			imports = FileImports{
-				aliases    = make(map[string]string, allocator = arena),
-				using_pkgs = make([dynamic]string, 0, arena),
-			},
+			prog    = prog,
+			imports = make_file_imports(arena),
 		})
 	}
 
@@ -225,11 +280,8 @@ load_package_graph_from_ast :: proc(prog: ^ast.StProgram, arena: mem.Allocator) 
 	root_unit.files = make([dynamic]LoadedFile, 0, arena)
 
 	append(&root_unit.files, LoadedFile{
-		prog = prog,
-		imports = FileImports{
-			aliases    = make(map[string]string, allocator = arena),
-			using_pkgs = make([dynamic]string, 0, arena),
-		},
+		prog    = prog,
+		imports = make_file_imports(arena),
 	})
 
 	loader.by_key[root_unit.canon_key] = root_unit
@@ -237,15 +289,88 @@ load_package_graph_from_ast :: proc(prog: ^ast.StProgram, arena: mem.Allocator) 
 	return loader.topo_order[:]
 }
 
-resolve_import_location :: proc(
+ImportResolutionKind :: enum {
+	Directory,
+	SingleFile,
+	SiblingPackage,
+}
+
+peek_file_package_name :: proc(filepath: string, arena: mem.Allocator) -> string {
+	raw, err := os.read_entire_file(filepath, arena)
+	if err != nil {
+		return ""
+	}
+	src := string(raw)
+	i := 0
+	for i < len(src) {
+		ch := src[i]
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			i += 1
+			continue
+		}
+		if ch == '/' && i + 1 < len(src) && src[i + 1] == '/' {
+			for i < len(src) && src[i] != '\n' {
+				i += 1
+			}
+			continue
+		}
+		break
+	}
+	if !strings.has_prefix(src[i:], "package") {
+		return ""
+	}
+	i += 7
+	if i >= len(src) || (src[i] != ' ' && src[i] != '\t') {
+		return ""
+	}
+	for i < len(src) && (src[i] == ' ' || src[i] == '\t') {
+		i += 1
+	}
+	start := i
+	for i < len(src) {
+		c := src[i]
+		is_valid := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.'
+		if !is_valid do break
+		i += 1
+	}
+	if i == start {
+		return ""
+	}
+	pkg := src[start:i]
+	if strings.contains_rune(pkg, '.') {
+		pkg, _ = strings.replace_all(pkg, ".", "/", arena)
+	}
+	return pkg
+}
+
+find_sibling_package_files :: proc(search_dir: string, target_pkg: string, exclude_file: string, arena: mem.Allocator) -> []string {
+	if !os.is_dir(search_dir) {
+		return nil
+	}
+	candidates := list_st_files_in_dir(search_dir, arena)
+	matched := make([dynamic]string, 0, arena)
+	excl_clean := path_clean(exclude_file, arena)
+	for fp in candidates {
+		if path_clean(fp, arena) == excl_clean {
+			continue
+		}
+		if peek_file_package_name(fp, arena) == target_pkg {
+			append(&matched, fp)
+		}
+	}
+	return matched[:]
+}
+
+try_resolve_import_location :: proc(
 	importer_file: string,
 	importer_dir: string,
-	imp: ast.StImportDecl,
+	raw_path: string,
+	imp_line: int,
 	arena: mem.Allocator,
-) -> (canon_key: string, is_dir_pkg: bool) {
-	raw := strings.trim_right(imp.Path, "/")
+) -> (canon_key: string, kind: ImportResolutionKind, matched_files: []string, ok: bool) {
+	raw := strings.trim_right(raw_path, "/")
 	if raw == "" {
-		fmt.eprintfln("%s:%d: Empty import path", importer_file, imp.Line)
+		fmt.eprintfln("%s:%d: Empty import path", importer_file, imp_line)
 		os.exit(1)
 	}
 
@@ -254,27 +379,54 @@ resolve_import_location :: proc(
 	// 1. Relative to the importing file's directory
 	rel_cand := path_join(importer_dir, raw, arena)
 	if os.is_dir(rel_cand) {
-		return rel_cand, true
+		return rel_cand, .Directory, nil, true
 	}
 	rel_file := fmt.aprintf("%s.st", rel_cand, allocator = arena)
 	if os.exists(rel_file) && !os.is_dir(rel_file) {
-		return rel_file, false
+		return rel_file, .SingleFile, nil, true
 	}
 
 	// 2. Relative to project/workspace root (unless explicitly `./` or `../`)
 	if !is_rel {
 		ws_cand := path_clean(raw, arena)
 		if os.is_dir(ws_cand) {
-			return ws_cand, true
+			return ws_cand, .Directory, nil, true
 		}
 		ws_file := fmt.aprintf("%s.st", ws_cand, allocator = arena)
 		if os.exists(ws_file) && !os.is_dir(ws_file) {
-			return ws_file, false
+			return ws_file, .SingleFile, nil, true
+		}
+
+		// 3. Sibling `.st` files in `importer_dir` (or workspace root) declaring `package <raw>`
+		sibs := find_sibling_package_files(importer_dir, raw, importer_file, arena)
+		if len(sibs) > 0 {
+			key := fmt.aprintf("%s#pkg:%s", path_clean(importer_dir, arena), raw, allocator = arena)
+			return key, .SiblingPackage, sibs, true
+		}
+		if path_clean(importer_dir, arena) != "." {
+			ws_sibs := find_sibling_package_files(".", raw, importer_file, arena)
+			if len(ws_sibs) > 0 {
+				key := fmt.aprintf(".#pkg:%s", raw, allocator = arena)
+				return key, .SiblingPackage, ws_sibs, true
+			}
 		}
 	}
 
-	fmt.eprintfln("%s:%d: Cannot find imported package '%s'", importer_file, imp.Line, imp.Path)
-	os.exit(1)
+	return "", .Directory, nil, false
+}
+
+resolve_import_location :: proc(
+	importer_file: string,
+	importer_dir: string,
+	imp: ast.StImportDecl,
+	arena: mem.Allocator,
+) -> (canon_key: string, kind: ImportResolutionKind, matched_files: []string) {
+	ck, k, mf, ok := try_resolve_import_location(importer_file, importer_dir, imp.Path, imp.Line, arena)
+	if !ok {
+		fmt.eprintfln("%s:%d: Cannot find imported package '%s'", importer_file, imp.Line, imp.Path)
+		os.exit(1)
+	}
+	return ck, k, mf
 }
 
 load_or_get_imported_package :: proc(
@@ -284,7 +436,7 @@ load_or_get_imported_package :: proc(
 	imp: ast.StImportDecl,
 ) -> ^PackageUnit {
 	arena := loader.arena
-	canon_key, is_dir_pkg := resolve_import_location(importer_file, importer_dir, imp, arena)
+	canon_key, res_kind, sib_files := resolve_import_location(importer_file, importer_dir, imp, arena)
 
 	if state, seen := loader.visit_state[canon_key]; seen && state == 1 {
 		fmt.eprintfln("%s:%d: Import cycle detected involving package '%s'", importer_file, imp.Line, canon_key)
@@ -302,7 +454,8 @@ load_or_get_imported_package :: proc(
 	unit.is_root = false
 	unit.files = make([dynamic]LoadedFile, 0, arena)
 
-	if is_dir_pkg {
+	switch res_kind {
+	case .Directory:
 		unit.dir_path = canon_key
 		st_files := list_st_files_in_dir(canon_key, arena)
 		if len(st_files) == 0 {
@@ -326,15 +479,13 @@ load_or_get_imported_package :: proc(
 				os.exit(1)
 			}
 			append(&unit.files, LoadedFile{
-				prog = prog,
-				imports = FileImports{
-					aliases    = make(map[string]string, allocator = arena),
-					using_pkgs = make([dynamic]string, 0, arena),
-				},
+				prog    = prog,
+				imports = make_file_imports(arena),
 			})
 		}
 		unit.declared_pkg = pkg_name
-	} else {
+
+	case .SingleFile:
 		unit.dir_path = path_dir(canon_key, arena)
 		prog := parser.parse_file(canon_key, arena)
 		if prog.PackageName == "" {
@@ -343,12 +494,20 @@ load_or_get_imported_package :: proc(
 		}
 		unit.declared_pkg = prog.PackageName
 		append(&unit.files, LoadedFile{
-			prog = prog,
-			imports = FileImports{
-				aliases    = make(map[string]string, allocator = arena),
-				using_pkgs = make([dynamic]string, 0, arena),
-			},
+			prog    = prog,
+			imports = make_file_imports(arena),
 		})
+
+	case .SiblingPackage:
+		unit.dir_path = path_dir(sib_files[0], arena)
+		for fp in sib_files {
+			prog := parser.parse_file(fp, arena)
+			unit.declared_pkg = prog.PackageName
+			append(&unit.files, LoadedFile{
+				prog    = prog,
+				imports = make_file_imports(arena),
+			})
+		}
 	}
 
 	idx := loader.pkg_counter
@@ -360,16 +519,147 @@ load_or_get_imported_package :: proc(
 	return unit
 }
 
+unit_declares_enum_or_object :: proc(unit: ^PackageUnit, name: string) -> bool {
+	for lf in unit.files {
+		for decl in lf.prog.Decls {
+			#partial switch d in decl {
+			case ast.StEnumDecl:
+				if d.Name == name do return true
+			case ast.StObjectDecl:
+				if d.Name == name do return true
+			}
+		}
+	}
+	return false
+}
+
+register_owner_member_import :: proc(fi: ^FileImports, owner_qkey: string, imp: ast.StImportDecl) {
+	if imp.IsUsing && !slice.contains(fi.using_owners[:], owner_qkey) {
+		append(&fi.using_owners, owner_qkey)
+	}
+	for sel in imp.Selectors {
+		if sel.IsWildcard {
+			if !slice.contains(fi.using_owners[:], owner_qkey) {
+				append(&fi.using_owners, owner_qkey)
+			}
+		} else if sel.LocalName != "_" {
+			fi.selective_members[sel.LocalName] = SelectiveMember {
+				owner_qkey = owner_qkey,
+				orig_name  = sel.OrigName,
+			}
+		}
+	}
+}
+
 resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
+	arena := loader.arena
 	loader.visit_state[unit.canon_key] = 1
 	for &lf in unit.files {
 		fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
 		for imp in lf.prog.Imports {
+			// 0. Built-in virtual stdlib I/O imports (`scala.io.StdIn`, `StdIn.*`, `StdOut.*`, `StdErr.*`, `Console.*`)
+			if imp.Path == "scala/io" || imp.Path == "std/io" {
+				for sel in imp.Selectors {
+					if !sel.IsWildcard && sel.LocalName != "_" {
+						lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
+							pkg_id    = "$builtin$",
+							orig_name = sel.OrigName,
+						}
+					}
+				}
+				continue
+			}
+			if imp.Path == "StdIn" || imp.Path == "scala/io/StdIn" ||
+			   imp.Path == "StdOut" || imp.Path == "scala/io/StdOut" ||
+			   imp.Path == "StdErr" || imp.Path == "scala/io/StdErr" ||
+			   imp.Path == "Console" || imp.Path == "scala/Console" {
+				short_io := imp.Path
+				if slash := strings.last_index_byte(short_io, '/'); slash >= 0 {
+					short_io = short_io[slash + 1:]
+				}
+				io_owner := fmt.aprintf("IO#%s", short_io, allocator = arena)
+				if imp.IsUsing || len(imp.Selectors) > 0 {
+					register_owner_member_import(&lf.imports, io_owner, imp)
+				} else if imp.Alias != "" && imp.Alias != "_" {
+					lf.imports.selective_syms[imp.Alias] = SelectiveSym {
+						pkg_id    = "$builtin$",
+						orig_name = short_io,
+					}
+				}
+				continue
+			}
+			is_virtual_math := imp.Path == "Math" || imp.Path == "scala/math" || imp.Path == "java/lang/Math" || imp.Path == "std/math"
+			if !is_virtual_math && imp.Path == "math" && !unit_declares_enum_or_object(unit, "math") {
+				if _, _, _, has_disk_math := try_resolve_import_location(fp, unit.dir_path, imp.Path, imp.Line, arena); !has_disk_math {
+					is_virtual_math = true
+				}
+			}
+			if is_virtual_math {
+				if imp.IsUsing || len(imp.Selectors) > 0 {
+					register_owner_member_import(&lf.imports, "Math#Module", imp)
+				} else {
+					default_alias := "math" if (imp.Path == "scala/math" || imp.Path == "std/math" || imp.Path == "math") else "Math"
+					local_alias := imp.Alias if imp.Alias != "" else default_alias
+					if local_alias != "_" {
+						lf.imports.selective_syms[local_alias] = SelectiveSym {
+							pkg_id    = "$builtin$",
+							orig_name = "Math",
+						}
+					}
+				}
+				continue
+			}
+
+			// 1. Local `import EnumOrObj.*` or `import EnumOrObj.{A, B}` within `unit`
+			if (imp.IsUsing || len(imp.Selectors) > 0) && !strings.contains_rune(imp.Path, '/') && unit_declares_enum_or_object(unit, imp.Path) {
+				owner_qkey := pkg_qual(unit.id, imp.Path, arena)
+				register_owner_member_import(&lf.imports, owner_qkey, imp)
+				continue
+			}
+
+			// 2. Cross-package `import pkg.EnumOrObj.*` or `import pkg.EnumOrObj.{A, B}`
+			if _, _, _, direct_ok := try_resolve_import_location(fp, unit.dir_path, imp.Path, imp.Line, arena); !direct_ok {
+				if slash := strings.last_index_byte(imp.Path, '/'); slash > 0 && (imp.IsUsing || len(imp.Selectors) > 0) {
+					pkg_part := imp.Path[:slash]
+					owner_name := imp.Path[slash + 1:]
+					if _, _, _, parent_ok := try_resolve_import_location(fp, unit.dir_path, pkg_part, imp.Line, arena); parent_ok {
+						parent_imp := ast.StImportDecl{Path = pkg_part, Line = imp.Line}
+						dep := load_or_get_imported_package(loader, fp, unit.dir_path, parent_imp)
+						if unit_declares_enum_or_object(dep, owner_name) {
+							owner_qkey := pkg_qual(dep.id, owner_name, arena)
+							register_owner_member_import(&lf.imports, owner_qkey, imp)
+							continue
+						}
+					}
+				}
+			}
+
+			// 3. Standard package / wildcard / selective import
 			dep := load_or_get_imported_package(loader, fp, unit.dir_path, imp)
-			local_alias := imp.Alias if imp.Alias != "" else dep.declared_pkg
-			lf.imports.aliases[local_alias] = dep.id
-			if imp.IsUsing && !slice.contains(lf.imports.using_pkgs[:], dep.id) {
-				append(&lf.imports.using_pkgs, dep.id)
+			if len(imp.Selectors) > 0 {
+				for sel in imp.Selectors {
+					if sel.IsWildcard {
+						if !slice.contains(lf.imports.using_pkgs[:], dep.id) {
+							append(&lf.imports.using_pkgs, dep.id)
+						}
+					} else if sel.LocalName == "_" {
+						hkey := pkg_qual(dep.id, sel.OrigName, arena)
+						lf.imports.hidden_syms[hkey] = true
+					} else {
+						lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
+							pkg_id    = dep.id,
+							orig_name = sel.OrigName,
+						}
+					}
+				}
+			} else {
+				local_alias := imp.Alias if imp.Alias != "" else dep.declared_pkg
+				if local_alias != "_" {
+					lf.imports.aliases[local_alias] = dep.id
+				}
+				if imp.IsUsing && !slice.contains(lf.imports.using_pkgs[:], dep.id) {
+					append(&lf.imports.using_pkgs, dep.id)
+				}
 			}
 		}
 	}

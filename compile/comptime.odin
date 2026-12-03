@@ -69,11 +69,12 @@ is_const_deeply_immutable_rec :: proc(c: ^StCompiler, const_idx: int, seen: ^map
 			}
 		} else {
 			if cls_decl, ok := c.classes[tname]; ok {
+				if len(cls_decl.AuxCtors) > 0 do return false
 				for p in cls_decl.Params {
 					if p.IsVar do return false
 				}
 				for f in cls_decl.Fields {
-					if f.IsVar do return false
+					if f.IsVar || f.Init == nil do return false
 				}
 			} else {
 				return false
@@ -97,6 +98,15 @@ has_external_mutation :: proc(expr: ^ast.StExpr, local_bound: map[string]bool, a
 		return has_external_mutation(e.Operand, local_bound, arena)
 	case ast.StBinary:
 		return has_external_mutation(e.Left, local_bound, arena) || has_external_mutation(e.Right, local_bound, arena)
+	case ast.StRange:
+		return has_external_mutation(e.Start, local_bound, arena) ||
+		       has_external_mutation(e.End, local_bound, arena) ||
+		       has_external_mutation(e.Step, local_bound, arena)
+	case ast.StTupleExpr:
+		for el in e.Elems {
+			if has_external_mutation(el, local_bound, arena) do return true
+		}
+		return false
 	case ast.StAssign:
 		#partial switch t in e.Target^ {
 		case ast.StIdent:
@@ -130,20 +140,23 @@ has_external_mutation :: proc(expr: ^ast.StExpr, local_bound: map[string]bool, a
 	case ast.StWhile:
 		return has_external_mutation(e.Cond, local_bound, arena) || has_external_mutation(e.Body, local_bound, arena)
 	case ast.StFor:
-		if has_external_mutation(e.Collection, local_bound, arena) do return true
 		inner := clone_bool_map(local_bound, arena)
-		inner[e.VarName] = true
+		for cl in e.Clauses {
+			if has_external_mutation(cl.Expr, inner, arena) do return true
+			if cl.VarName != "" {
+				inner[cl.VarName] = true
+			}
+			if cl.Pattern != nil {
+				collect_pattern_bindings(cl.Pattern^, &inner)
+			}
+		}
 		return has_external_mutation(e.Body, inner, arena)
 	case ast.StMatch:
 		if has_external_mutation(e.Scrutinee, local_bound, arena) do return true
 		for mc in e.Cases {
 			inner := clone_bool_map(local_bound, arena)
-			#partial switch pat in mc.Pattern {
-			case ast.StVariantPattern:
-				for b in pat.Bindings do inner[b] = true
-			case ast.StWildcardPattern:
-				if pat.Name != "_" && pat.Name != "" do inner[pat.Name] = true
-			}
+			collect_pattern_bindings(mc.Pattern, &inner)
+			if has_external_mutation(mc.Guard, inner, arena) do return true
 			if has_external_mutation(mc.Body, inner, arena) do return true
 		}
 		return false
@@ -166,11 +179,17 @@ has_external_mutation :: proc(expr: ^ast.StExpr, local_bound: map[string]bool, a
 			switch s in stmt {
 			case ast.StValVarStmt:
 				if has_external_mutation(s.Init, inner, arena) do return true
-				inner[s.Name] = true
+				if s.Pattern != nil {
+					collect_pattern_bindings(s.Pattern^, &inner)
+				} else {
+					inner[s.Name] = true
+				}
 			case ast.StLocalDefStmt:
 				def_inner := clone_bool_map(inner, arena)
 				for p in s.Method.Params do def_inner[p.Name] = true
 				if has_external_mutation(s.Method.Body, def_inner, arena) do return true
+			case ast.StTypeAliasStmt:
+				// compile-time type alias only
 			case ast.StExprStmt:
 				if has_external_mutation(s.Expr, inner, arena) do return true
 			}
@@ -188,6 +207,14 @@ uses_mutable_pkg_var :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) 
 		return uses_mutable_pkg_var(c, fs, e.Operand)
 	case ast.StBinary:
 		return uses_mutable_pkg_var(c, fs, e.Left) || uses_mutable_pkg_var(c, fs, e.Right)
+	case ast.StRange:
+		return uses_mutable_pkg_var(c, fs, e.Start) ||
+		       uses_mutable_pkg_var(c, fs, e.End) ||
+		       uses_mutable_pkg_var(c, fs, e.Step)
+	case ast.StTupleExpr:
+		for el in e.Elems {
+			if uses_mutable_pkg_var(c, fs, el) do return true
+		}
 	case ast.StAssign:
 		return uses_mutable_pkg_var(c, fs, e.Target) || uses_mutable_pkg_var(c, fs, e.Value)
 	case ast.StMember:
@@ -224,10 +251,14 @@ uses_mutable_pkg_var :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) 
 	case ast.StWhile:
 		return uses_mutable_pkg_var(c, fs, e.Cond) || uses_mutable_pkg_var(c, fs, e.Body)
 	case ast.StFor:
-		return uses_mutable_pkg_var(c, fs, e.Collection) || uses_mutable_pkg_var(c, fs, e.Body)
+		for cl in e.Clauses {
+			if uses_mutable_pkg_var(c, fs, cl.Expr) do return true
+		}
+		return uses_mutable_pkg_var(c, fs, e.Body)
 	case ast.StMatch:
 		if uses_mutable_pkg_var(c, fs, e.Scrutinee) do return true
 		for mc in e.Cases {
+			if uses_mutable_pkg_var(c, fs, mc.Guard) do return true
 			if uses_mutable_pkg_var(c, fs, mc.Body) do return true
 		}
 	case ast.StLambda:
@@ -243,6 +274,7 @@ uses_mutable_pkg_var :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) 
 				if uses_mutable_pkg_var(c, fs, s.Init) do return true
 			case ast.StLocalDefStmt:
 				if uses_mutable_pkg_var(c, fs, s.Method.Body) do return true
+			case ast.StTypeAliasStmt:
 			case ast.StExprStmt:
 				if uses_mutable_pkg_var(c, fs, s.Expr) do return true
 			}
@@ -266,10 +298,20 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 	captured_consts := make(map[string]int, allocator = c.arena)
 
 	for name in mentions {
-		if name == "println" {
-			return nil, "performs runtime I/O ('println')", false
+		switch name {
+		case "println", "print", "printf", "eprintln", "eprint", "eprintf", "readLine", "StdIn", "StdOut", "StdErr", "Console":
+			return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), false
 		}
-		if name == "__str" || name == "Math" {
+		if name == "__str" || name == "Math" || name == "List" || name == "Array" || name == "Some" || name == "None" {
+			continue
+		}
+		if btag, is_bh := resolve_builtin_io_handle(fs, name); is_bh && btag == "Math#Module" {
+			continue
+		}
+		if bowner, bmem, is_bm := resolve_imported_io_member(fs, name); is_bm && bowner == "Math#Module" {
+			if bmem == "random" || bmem == "randomInt" || bmem == "randomBetween" || bmem == "setSeed" {
+				return nil, fmt.aprintf("performs non-deterministic PRNG ('%s')", name, allocator = c.arena), false
+			}
 			continue
 		}
 		if _, is_loc := lookup_local(fs, name); is_loc {
@@ -314,7 +356,18 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		if _, is_cls := resolve_pkg_class(c, fs, name); is_cls {
 			continue
 		}
-		if _, is_en := resolve_pkg_enum(c, fs, name); is_en {
+		if _, _, is_en := resolve_pkg_enum(c, fs, name); is_en {
+			continue
+		}
+		if _, _, is_ec := resolve_imported_enum_case(c, fs, name); is_ec {
+			continue
+		}
+		if qowner, _, is_om := resolve_imported_obj_member(c, fs, name); is_om {
+			if obj_decl, ok := c.objects[qowner]; ok && len(obj_decl.Fields) > 0 {
+				if _, is_pure := c.pure_objects[qowner]; !is_pure {
+					return nil, fmt.aprintf("depends on stateful imported object '%s'", qowner, allocator = c.arena), false
+				}
+			}
 			continue
 		}
 		if _, _, is_tf := resolve_pkg_func(c, fs, name); is_tf {
@@ -355,7 +408,7 @@ try_eval_comptime_expr :: proc(
 	c.emitter = temp_emitter
 	c.in_comptime_eval = true
 
-	temp_fs := make_func_scope(c.arena, parent_fs.pkg_id, parent_fs.filepath, parent_fs.file_imports, "", "", false)
+	temp_fs := make_func_scope(c.arena, parent_fs.pkg_id, parent_fs.filepath, parent_fs.file_imports, "", "", "", false)
 	for k, cidx in captured_consts {
 		bind_comptime_local(&temp_fs, k, cidx)
 	}
@@ -383,13 +436,6 @@ try_eval_comptime_expr :: proc(
 		}
 	}
 
-	// Assemble full runnable comptime program:
-	//   Jump __comptime_entry
-	//   <all emitted classes, methods, functions, and lambdas in c.code_defs>
-	//   __comptime_entry:
-	//   <initialize stateless & pure-const singleton objects>
-	//   <temp_emitter.code (evaluates `expr`)>
-	//   Halt
 	chunk := make([dynamic]^inst.LabeledInstruction, 0, len(c.code_defs) + len(temp_emitter.code) + 16, c.arena)
 	append(&chunk, inst.instruction(.Jump, types.data("__comptime_entry", c.arena), c.arena))
 	for def_inst in c.code_defs {

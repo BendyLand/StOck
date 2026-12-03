@@ -1132,7 +1132,13 @@ test_st_frontend :: proc(arena: mem.Allocator) {
 		"examples/example1.st", "examples/example2.st", "examples/example3.st", "examples/example4.st",
 		"examples/example5.st", "examples/example6.st", "examples/example7.st", "examples/example8.st",
 		"examples/example9.st", "examples/example10.st", "examples/example11.st", "examples/example12.st",
-		"examples/example13.st", "examples/example14.st",
+		"examples/example13.st", "examples/example14.st", "examples/example15.st", "examples/example16.st",
+		"examples/example17.st", "examples/example18.st", "examples/example19.st", "examples/example20.st",
+		"examples/example21.st", "examples/example22.st",
+		"examples/example23.st", "examples/example24.st", "examples/example25.st", "examples/example26.st",
+		"examples/example27.st", "examples/example28.st", "examples/example29.st",
+		"examples/example30.st", "examples/example31.st", "examples/example32.st",
+		"examples/example33.st", "examples/example34.st", "examples/example35.st",
 	}
 	for path in files {
 		emitter := compile.compile_file(path, arena)
@@ -1330,6 +1336,68 @@ using import graph
 
 	// 5. Test compile-time `val` / `comptime` VM evaluation & `PushConst` into runtime `def`s
 	test_comptime_semantics(arena)
+
+	// 6. Test `.star` bytecode archive emission & standalone execution
+	test_star_archive_roundtrip(arena)
+
+	// 7. Test Scala 3 parity features from `plan.txt` across all 5 buckets + `.star` round-trip
+	test_scala_parity_features(arena)
+
+	// 8. Test concrete StdIn / StdOut / StdErr / Console handles
+	test_stdio_handles(arena)
+
+	// 9. Test Scala-compatible Math / scala.math module primitives & comptime folding
+	test_math_module(arena)
+}
+
+test_star_archive_roundtrip :: proc(arena: mem.Allocator) {
+	star_path := "/tmp/stock_pkg_test/standalone_app.star"
+	written := compile.compile_to_star("/tmp/stock_pkg_test/app", star_path, arena)
+	utils.my_assert(written == star_path, "compile_to_star output path mismatch")
+
+	raw_star, rerr := os.read_entire_file(star_path, arena)
+	utils.my_assert(rerr == nil && len(raw_star) >= 8, "Failed to read emitted .star archive")
+	// Verify fixed portable header: "STAR" + little-endian u32(1)
+	utils.my_assert(
+		raw_star[0] == 'S' && raw_star[1] == 'T' && raw_star[2] == 'A' && raw_star[3] == 'R' &&
+		raw_star[4] == 1 && raw_star[5] == 0 && raw_star[6] == 0 && raw_star[7] == 0,
+		".star archive header must be 'STAR' followed by little-endian version 1",
+	)
+
+	// Verify cross-platform path normalization (Windows '\' vs POSIX '/')
+	utils.my_assert(
+		compile.path_clean("examples\\shadowgraph\\..\\example21.st", arena) == "examples/example21.st",
+		"Windows backslash path normalization failed",
+	)
+
+	// Verify CRLF (Windows) vs LF (Unix) source produces byte-for-byte identical .star archives
+	lf_src := "val BANNER: String = \"line1\nline2\"\n@main def run(): Unit =\n\tprintln(BANNER)\n"
+	crlf_src := "val BANNER: String = \"line1\r\nline2\"\r\n@main def run(): Unit =\r\n\tprintln(BANNER)\r\n"
+	lf_st := "/tmp/stock_pkg_test/lf_prog.st"
+	crlf_st := "/tmp/stock_pkg_test/crlf_prog.st"
+	lf_star := "/tmp/stock_pkg_test/lf_prog.star"
+	crlf_star := "/tmp/stock_pkg_test/crlf_prog.star"
+	_ = os.write_entire_file(lf_st, transmute([]u8)lf_src)
+	_ = os.write_entire_file(crlf_st, transmute([]u8)crlf_src)
+	_ = compile.compile_to_star(lf_st, lf_star, arena)
+	_ = compile.compile_to_star(crlf_st, crlf_star, arena)
+	lf_bytes, e1 := os.read_entire_file(lf_star, arena)
+	crlf_bytes, e2 := os.read_entire_file(crlf_star, arena)
+	utils.my_assert(e1 == nil && e2 == nil && len(lf_bytes) == len(crlf_bytes), "LF vs CRLF .star size mismatch")
+	for b, idx in lf_bytes {
+		utils.my_assert(b == crlf_bytes[idx], "LF vs CRLF .star byte mismatch")
+	}
+
+	bundle := compile.load_or_compile_target(star_path, arena)
+	defer delete(bundle.methods)
+	utils.my_assert(len(bundle.bytecode) > 0, "Empty bytecode loaded from .star archive")
+
+	state := vm.VM {
+		program    = bundle.bytecode,
+		methods    = bundle.methods,
+		const_pool = bundle.consts,
+	}
+	vm.run_vm(&state, arena)
 }
 
 test_comptime_semantics :: proc(arena: mem.Allocator) {
@@ -1393,4 +1461,381 @@ def scaleRuntime(factor: Int): Int =
 	}
 	vm.run_vm(&state, arena)
 }
+
+test_scala_parity_features :: proc(arena: mem.Allocator) {
+	// Write a multi-package library exercising selective & member imports (`import lib.{...}`, `import lib.Signal.*`)
+	_ = os.make_directory("/tmp/stock_pkg_test/lib")
+	lib_src := `
+package lib
+
+trait Describable:
+	def describe: String
+	def tag(): String = "desc"
+
+case class Endpoint(host: String = "127.0.0.1", port: Int = 8080) extends Describable:
+	override def describe: String = s"$host:$port"
+
+enum Signal extends Describable:
+	case Pulse(strength: Int = 1)
+	case Wave(freq: Int, label: String)
+	case Silence
+
+	override def describe: String = this match
+		case Pulse(s)   => s"pulse($s)"
+		case Wave(f, l) => s"wave($f,$l)"
+		case Silence    => "silence"
+
+def clampVal(v: Int, lo: Int = 0, hi: Int = 100): Int =
+	if v < lo then lo
+	else if v > hi then hi
+	else v
+`
+	_ = os.write_entire_file("/tmp/stock_pkg_test/lib/lib.st", transmute([]u8)lib_src)
+
+	parity_main := `
+package main
+
+import lib.{Endpoint as Ep, Signal, Describable, clampVal}
+import lib.Signal.*
+
+// 1. User generics, type aliases, traits, case classes, and enum methods
+type AssocList[K, V] = List[(K, V)]
+type IntTransform = Int => Int
+
+trait Measurable[T]:
+	def measure: Int
+	def scaled(factor: Int = 2): Int = measure * factor
+
+class Box[T](var value: T):
+	def map[U](fn: T => U): Box[U] = Box[U](fn(value))
+
+case class Vec2(x: Double = 0.0, y: Double = 0.0) extends Measurable[Double]:
+	override def measure: Int = (x + y).toInt
+
+object Vec2:
+	def unitX: Vec2 = Vec2(x = 1.0)
+
+enum Term:
+	case Const(v: Int)
+	case Add(l: Term, r: Term)
+	case Neg(inner: Term)
+
+	def simplify: Term = this match
+		case Term.Add(Term.Const(0), r) | Term.Add(r, Term.Const(0)) => r.simplify
+		case Term.Add(Term.Const(a), Term.Const(b))                  => Term.Const(a + b)
+		case Term.Neg(Term.Neg(x))                                   => x.simplify
+		case Term.Neg(Term.Const(a))                                 => Term.Const(-a)
+		case Term.Add(l, r) =>
+			val sl = l.simplify
+			val sr = r.simplify
+			(sl, sr) match
+				case (Term.Const(a), Term.Const(b)) => Term.Const(a + b)
+				case _                              => Term.Add(sl, sr)
+		case other => other
+
+	def eval: Int = this match
+		case Term.Const(v)  => v
+		case Term.Add(l, r) => l.eval + r.eval
+		case Term.Neg(x)    => -x.eval
+
+import Term.*
+
+def swapTuple[A, B](pair: (A, B)): (B, A) = (pair._2, pair._1)
+
+def classifyChar(ch: Char): String =
+	ch match
+		case ' ' | '\t' | '\n' | '\r' => "ws"
+		case '+' | '-' | '*' | '/'    => "op"
+		case d if d >= '0' && d <= '9' => "digit"
+		case _                        => "other"
+
+def firstNegativeIdx(arr: Array[Int]): Int =
+	for i <- 0 until arr.length do
+		if arr(i) < 0 then
+			return 1000 + (if arr(i) < -100 then return i else i)
+	-1
+
+def describeAny(item: Describable): String =
+	item match
+		case Ep(h, 9000) => s"admin@$h"
+		case e: Ep       => s"ep:${e.describe}:${e.tag()}"
+		case s: Signal   => s"sig:${s.describe}"
+		case _           => "?"
+
+// Compile-time evaluated tuple + case class + bitwise table!
+val COMPTIME_HEADER: (Int, Vec2) = (0xFF & 0b1010_1111, Vec2(3.0, 4.0).copy(y = 7.0))
+
+@main def runParitySuite(): Unit =
+	// Generics & explicit type args
+	val b1 = new Box[Int](21)
+	val b2 = b1.map[Int](_ * 2)
+	assert(b2.value == 42, "Generic Box.map with placeholder lambda failed")
+
+	// Tuples & nested destructuring
+	val swapped = swapTuple[Int, String]((7, "seven"))
+	val (label, num) = swapped
+	assert(label == "seven" && num == 7, "Tuple swap & destructuring failed")
+	val (ctMask, Vec2(cx, cy)) = COMPTIME_HEADER
+	assert(ctMask == 0xAF && cx == 3.0 && cy == 7.0, "Comptime tuple/case-class destructuring failed")
+
+	// case class structural ==, toString, copy, default & named args, trait defaults
+	val v1 = Vec2(1.5, 2.5)
+	val v2 = Vec2(y = 2.5, x = 1.5)
+	val v3 = v1.copy(x = 10.5)
+	assert(v1 == v2 && v1 != v3, "case class structural equality failed")
+	assert(v1.toString == "Vec2(1.5, 2.5)", "case class toString failed")
+	assert(v3.measure == 13 && v3.scaled() == 26 && v3.scaled(factor = 3) == 39, "Trait default & named args failed")
+	assert(Vec2.unitX == Vec2(1.0, 0.0), "Companion object + default ctor arg failed")
+
+	// Fixed-width numerics, hex/binary/L literals, bitwise & shift ops, all compound assignments
+	val hexMask: Long = 0xDEAD_BEEFL
+	val highBit: Long = 0x8000_0000_0000_0000L
+	assert((highBit >>> 60) == 8L, "Unsigned right shift >>> on 64-bit Long failed")
+	assert((0xFF).toByte == -1 && (-1).toUInt == 0xFFFF_FFFFL, "Fixed-width toByte/toUInt failed")
+	assert((hexMask ^ 0xDEAD_0000L) == 0xBEEFL, "Bitwise XOR failed")
+	var bits = 0b0011
+	bits |= 0b1100
+	bits &= 0b1010
+	bits ^= 0b0011
+	bits <<= 2
+	bits >>= 1
+	assert(bits == 18 && (~0) == -1, "Compound bitwise/shift ops failed")
+
+	// Variadic List(...) & Array(...), placeholder lambdas, Option methods
+	val nums = List(1, 2, 3, 4, 5)
+	val evensDoubled = nums.filter(_ % 2 == 0).map(_ * 10)
+	val total = nums.fold(0, _ + _)
+	assert(evensDoubled == List(20, 40) && total == 15, "List literal & placeholder lambdas failed")
+	val foundOpt = nums.find(_ > 3).map(_ + 100)
+	val missOpt = nums.find(_ > 99).map(_ + 100)
+	assert(foundOpt == Some(104) && foundOpt.getOrElse(-1) == 104 && missOpt == None && missOpt.getOrElse(-1) == -1, "Option combinators failed")
+
+	val arr = Array(10, 20, -5, 40)
+	arr(0) *= 3
+	arr(1) += 5
+	arr(3) /= 8
+	arr(3) %= 3
+	assert(arr(0) == 30 && arr(1) == 25 && arr(3) == 2, "Array literal & indexed compound assignments failed")
+
+	// Deep nested patterns, or-patterns, guards, list :: patterns, enum methods, imported enum cases
+	val expr = Add(Add(Const(0), Neg(Neg(Const(12)))), Add(Const(3), Const(5)))
+	val simp = expr.simplify
+	assert(simp == Const(20) && simp.eval == 20, "Nested ADT simplify/eval inside enum failed")
+	assert(classifyChar('\t') == "ws" && classifyChar('+') == "op" && classifyChar('7') == "digit" && classifyChar('z') == "other", "Or-patterns & guards failed")
+
+	val listScore = nums match
+		case a :: b :: rest if a + b == 3 => rest.fold(0, _ + _)
+		case _                            => -1
+	assert(listScore == 12, "Cons pattern a :: b :: rest with guard failed")
+
+	// Selective & wildcard cross-package imports + typed trait match
+	val ep1 = Ep(port = 9000)
+	val ep2 = Ep("10.0.0.1", 443)
+	val sig = Pulse()
+	assert(describeAny(ep1) == "admin@127.0.0.1", "Selective alias + case class pattern failed")
+	assert(describeAny(ep2) == "ep:10.0.0.1:443:desc", "Typed trait pattern & default trait method failed")
+	assert(describeAny(sig) == "sig:pulse(1)", "Wildcard imported enum case & enum override method failed")
+	assert(clampVal(150) == 100 && clampVal(-5, lo = -2) == -2, "Selective function import with default/named args failed")
+
+	// Ranges, for guards, multi-generator for-yield, early return, break & continue
+	assert(firstNegativeIdx(arr) == 1002, "Early return with mid-expression stack unwinding failed")
+	val pairs: AssocList[Int, Int] =
+		for
+			i <- 1 to 3
+			j <- 1 to 3
+			if i < j
+		yield (i, i * 10 + j)
+	assert(pairs == List((1, 12), (1, 13), (2, 23)), "Multi-generator indented for-yield failed")
+
+	var sumGuard = 0
+	for x <- Array(0, 3, 0, 5, 99, 7) if x != 0 do
+		if x == 5 then continue
+		if x == 99 then break
+		sumGuard += x
+	assert(sumGuard == 3, "Array for-guard with continue/break failed")
+
+	var nullRef: Box[Int] = null
+	assert(nullRef == null, "null literal check failed")
+
+	println("parity: all 5 buckets verified")
+`
+	main_path := "/tmp/stock_pkg_test/parity_main.st"
+	star_path := "/tmp/stock_pkg_test/parity_main.star"
+	_ = os.write_entire_file(main_path, transmute([]u8)parity_main)
+
+	// Compile to portable `.star` archive AND execute directly from the `.star` bundle!
+	written := compile.compile_to_star(main_path, star_path, arena)
+	utils.my_assert(written == star_path, "Parity .star output path mismatch")
+
+	bundle := compile.load_or_compile_target(star_path, arena)
+	defer delete(bundle.methods)
+
+	state := vm.VM {
+		program    = bundle.bytecode,
+		methods    = bundle.methods,
+		const_pool = bundle.consts,
+	}
+	vm.run_vm(&state, arena)
+}
+
+test_stdio_handles :: proc(arena: mem.Allocator) {
+	stdio_src := `
+import scala.io.StdIn.{readInt, readDouble, readBoolean}
+
+def pipeSummary(in: StdIn, out: StdOut): Unit =
+	val greeting = in.readLine("Name> ")
+	val count = readInt()
+	val rate = readDouble()
+	val active = readBoolean()
+	val w1 = in.readWord()
+	val n1 = in.nextInt()
+	val n2 = in.nextInt()
+	val restLine = in.readLine() // consumes trailing newline after nextInt
+	val optLine = in.readLineOpt()
+	val eofLine = in.readLineOpt()
+
+	out.printf("user=%s count=%+d rate=%.2f active=%t words=%s:%d\n", greeting, count, rate, active, w1, n1 + n2)
+	out.printf("opt=%s eof=%t done=%t\n", optLine.getOrElse("none"), eofLine.isEmpty, in.eof)
+
+@main def runStdioTest(): Unit =
+	// 1. Concrete handles as first-class values + typed pattern matching
+	val inHandle: Any = Console.in
+	val outHandle: StdOut = Console.out
+	val tag = inHandle match
+		case s: StdIn => s.toString
+		case _        => "other"
+	assert(tag == "StdIn(buffer)" || tag == "StdIn", "StdIn runtime type check failed")
+
+	// 2. Buffered StdOut + StdIn stream consumption
+	outHandle.setBuffered(true)
+	pipeSummary(StdIn, outHandle)
+	outHandle.flush()
+
+	// 3. In-memory StdIn.fromString & StdOut.buffer handles for fancy operations
+	val memIn = StdIn.fromString("A\u03bb99\nalpha\nbeta\ngamma")
+	assert(memIn.peekCharOpt() == Some('A'), "peekCharOpt failed")
+	assert(memIn.readChar() == 'A', "readChar ASCII failed")
+	assert(memIn.readChar() == '\u03bb', "readChar UTF-8 failed")
+	assert(memIn.readN(2) == "99", "readN failed")
+	val _nl = memIn.readByte()
+	val remLines = memIn.readLines()
+	assert(remLines == List("alpha", "beta", "gamma"), "readLines failed")
+	assert(!memIn.hasNext && memIn.eof, "EOF state after readLines failed")
+
+	val memOut = StdOut.buffer()
+	memOut.printf("%-6s|%04X|%b|", "hex", 255, 5)
+	memOut.printJoined(List(10, 20, 30), ",")
+	memOut.writeByte(33) // '!'
+	memOut.writeBytes(Array(65, 66)) // "AB"
+	assert(memOut.output == "hex   |00FF|101|10,20,30!AB", s"StdOut.buffer mismatch: ${memOut.output}")
+	assert(memOut.size == 27, "StdOut.buffer size mismatch")
+
+	val ansi = StdOut.styled("ok", "bold,green")
+	assert(ansi == "\u001b[1;32mok\u001b[0m", "ANSI styled output mismatch")
+	memOut.clear()
+	assert(memOut.output == "" && memOut.size == 0, "StdOut.buffer clear failed")
+
+	printf("stdio: verified (%s)\n", StdOut.format("%03d", 7))
+`
+	io_path := "/tmp/stock_pkg_test/stdio_test.st"
+	io_star := "/tmp/stock_pkg_test/stdio_test.star"
+	_ = os.write_entire_file(io_path, transmute([]u8)stdio_src)
+
+	_ = compile.compile_to_star(io_path, io_star, arena)
+	bundle := compile.load_or_compile_target(io_star, arena)
+	defer delete(bundle.methods)
+
+	canned_input := "Ada\r\n42\n3.14159\nyes\ntoken 15 27\nlast-line"
+	state := vm.VM {
+		program        = bundle.bytecode,
+		methods        = bundle.methods,
+		const_pool     = bundle.consts,
+		stdin_override = canned_input,
+		capture_stdout = true,
+	}
+	state.keep_alive_after_halt = true
+	vm.run_vm(&state, arena)
+	captured := string(state.captured_stdout[:])
+	expected := "Name> user=Ada count=+42 rate=3.14 active=true words=token:42\nopt=last-line eof=true done=true\nstdio: verified (007)\n"
+	utils.my_assert(captured == expected, "Captured StdOut output did not match expected stream")
+	delete(state.captured_stdout)
+	state.captured_stdout = {}
+	state.keep_alive_after_halt = false
+	vm.destroy_vm_state(&state)
+	fmt.println("stdio: handles verified")
+}
+
+test_math_module :: proc(arena: mem.Allocator) {
+	math_src := `
+import scala.math.*
+import scala.math as m
+
+val CT_HYPOT = comptime Math.hypot(3.0, 4.0)
+val CT_SIN90 = comptime sin(Pi / 2.0)
+
+@main def runMathTest(): Unit =
+	assert(CT_HYPOT == 5.0, "comptime Math.hypot failed")
+	assert(abs(CT_SIN90 - 1.0) < 1e-12, "comptime sin(Pi/2) failed")
+
+	// Type-preserving Int vs Double primitives
+	val ai: Any = Math.abs(-42)
+	val ad: Any = Math.abs(-42.5)
+	assert((ai match { case _: Int => true; case _ => false }) && ai == 42, "Math.abs(Int) failed")
+	assert((ad match { case _: Double => true; case _ => false }) && ad == 42.5, "Math.abs(Double) failed")
+	assert(min(-5, 3) == -5 && max(-5, 3) == 3, "Int min/max failed")
+	assert(min(2.5, 1.25) == 1.25 && max(2.5, 1.25) == 2.5, "Double min/max failed")
+	assert(clamp(15, 0, 10) == 10 && clamp(-3, 0, 10) == 0, "Int clamp failed")
+	assert(clamp(1.5, 0.0, 1.0) == 1.0, "Double clamp failed")
+	assert(signum(-99) == -1 && signum(0) == 0 && signum(8) == 1, "Int signum failed")
+	assert(signum(-3.5) == -1.0 && signum(3.5) == 1.0, "Double signum failed")
+
+	// Roots, powers, logs, trig, hyperbolics, & angles
+	assert(abs(cbrt(-27.0) - (-3.0)) < 1e-12, "cbrt(-27) failed")
+	assert(pow(2.0, 10.0) == 1024.0 && powInt(3, 5) == 243, "pow/powInt failed")
+	assert(abs(log(E) - 1.0) < 1e-12 && abs(log10(1000.0) - 3.0) < 1e-12 && abs(log2(64.0) - 6.0) < 1e-12, "logs failed")
+	assert(abs(toDegrees(Pi) - 180.0) < 1e-12 && abs(toRadians(180.0) - Pi) < 1e-12, "angle conversion failed")
+	assert(abs(atan2(1.0, 1.0) - (Pi / 4.0)) < 1e-12, "atan2 failed")
+	assert(abs(cosh(0.0) - 1.0) < 1e-12 && abs(sinh(0.0)) < 1e-12 && abs(tanh(0.0)) < 1e-12, "hyperbolics failed")
+
+	// Rounding (including IEEE ties-to-even rint & Java/Scala round) + NaN/Inf predicates
+	assert(floor(3.7) == 3.0 && ceil(3.2) == 4.0 && trunc(-3.7) == -3.0, "floor/ceil/trunc failed")
+	assert(rint(2.5) == 2.0 && rint(3.5) == 4.0, "rint ties-to-even failed")
+	assert(round(2.5) == 3 && round(-0.5) == 0 && round(-2.6) == -3, "round failed")
+	assert(copySign(5.0, -1.0) == -5.0 && fma(3.0, 4.0, 2.0) == 14.0 && lerp(10.0, 20.0, 0.25) == 12.5, "copySign/fma/lerp failed")
+	assert(isNaN(m.NaN) && isInfinite(m.PositiveInfinity) && !isFinite(m.NegativeInfinity) && isFinite(42.0), "NaN/Inf checks failed")
+
+	// Floor division/mod, number theory, & bit intrinsics
+	assert(floorDiv(-7, 3) == -3 && floorMod(-7, 3) == 2, "floorDiv/floorMod failed")
+	assert(gcd(-48, 18) == 6 && lcm(12, 18) == 36, "gcd/lcm failed")
+	assert(bitCount(0b101101) == 4 && trailingZeros(40) == 3 && highestOneBit(19) == 16 && lowestOneBit(12) == 4, "bit helpers failed")
+
+	// Seeded deterministic PRNG
+	Math.setSeed(12345L)
+	val r1 = Math.random()
+	val r2 = Math.randomInt(100)
+	val r3 = Math.randomBetween(10, 20)
+	Math.setSeed(12345L)
+	assert(r1 == Math.random() && r2 == Math.randomInt(100) && r3 == Math.randomBetween(10, 20), "Seeded PRNG determinism failed")
+	assert(r1 >= 0.0 && r1 < 1.0 && r2 >= 0 && r2 < 100 && r3 >= 10 && r3 < 20, "PRNG bounds failed")
+
+	println("math: module verified")
+`
+	m_path := "/tmp/stock_pkg_test/math_test.st"
+	m_star := "/tmp/stock_pkg_test/math_test.star"
+	_ = os.write_entire_file(m_path, transmute([]u8)math_src)
+
+	_ = compile.compile_to_star(m_path, m_star, arena)
+	bundle := compile.load_or_compile_target(m_star, arena)
+	defer delete(bundle.methods)
+
+	state := vm.VM {
+		program    = bundle.bytecode,
+		methods    = bundle.methods,
+		const_pool = bundle.consts,
+	}
+	vm.run_vm(&state, arena)
+}
+
+
+
 

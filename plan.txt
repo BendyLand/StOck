@@ -1,0 +1,54 @@
+Your test suite already exercises roughly **65–70% of everyday, non-magical Scala 3**—specifically almost the entire expression, lexical-scoping, closure, class, singleton, and flat algebraic data type (ADT) core.
+
+## 1. Currently Covered Surface (`example1`–`example22`)
+
+| Area | Proven Working in `StOck` |
+| --- | --- |
+| **Primitives & Literals** | `Int`, `Double`, `Boolean`, `Char` (including Unicode escapes and char arithmetic), `String` (with nested `s"..."` interpolation), `Unit` |
+| **Built-in Containers** | Fixed `Array[T]` (`new Array[T](n)`, `a(i)`, `a(i) = v`), immutable `List[T]` (`Nil`, right-associative `::`, `.head`, `.tail`, `.reverse`) |
+| **Nominal Types** | `class` (promoted `val`/`var` params, plain params, `private` members, overloaded `def this` + `this(...)`), `object` singletons/companions, flat & ADT `enum` |
+| **Functions & Closures** | First-class function types (`A => B`, `(A, B) => C`, `() => R`), currying, local `def` mutual recursion, method-to-function eta conversion (`readWhile(isDigit)`), trailing-lambda blocks (`forEach: v =>`), mutable upvalues |
+| **Control & Scoping** | Indentation and `{...}` blocks, expression-valued `if`/`else`, `while ... do`, `for x <- list do`, single-level `enum` `match`, short-circuit `&&`/` |
+
+---
+
+## 2. Missing Core Syntax & Data Representations
+
+Excluding advanced Scala machinery (`given`/`using`, typeclasses, higher-kinded types, variance annotations, macros), the remaining 30–35% falls into five practical buckets—several of which show up directly as workarounds in your current test files:
+
+### Data Representations & User Generics
+
+* **User-defined type parameters (`[T]`):** `Array[T]` and `List[T]` are built in, but user-defined `class Box[T]`, `enum Option[T]`, and `def identity[T](x: T): T` aren't exercised yet. Without user generics, `Option`, `Result`, and `Map` either have to be compiler intrinsics or monomorphized by hand (`IntBuffer`, `StringIntMap`).
+* **Tuples & destructuring:** `(Int, String)` types, `(a, b)` literals, and `val (x, y) = pair`. Right now, returning two values requires declaring a bespoke wrapper class (`CounterPair`, `PairFn`, `Binding`).
+* **`case class` product semantics:** Regular `class Vec2(val x: Double, val y: Double)` gives field access and constructor synthesis without `new`, but lacks automatic structural `==`, `.toString`, pattern destructuring, and `.copy(x = 1.0)`.
+* **Fixed-width numerics & bitwise ops:** `Long` (`64L`), `Byte`/`UInt`, hex/binary literals (`0xFF`, `0b1010`), and bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`, `>>>`) for binary formats and systems work.
+* **Collection literals / variadic factories:** `List(1, 2, 3)` and `Array(1, 2, 3)` so programs don't need `1 :: 2 :: 3 :: Nil` or manual copy loops like `Programs.buildProgram` in `example8.st`.
+
+### Pattern Matching Depth
+
+Right now `match` handles flat `case Enum.Variant(a, b) =>` and `case _ =>`. Supporting full structural matching eliminates most of the nesting in `example4.st`, `example6.st`, and `example7.st`:
+
+* **Nested patterns:** `case Term.Add(Term.Const(a), Term.Const(b)) => Term.Const(a + b)` (replaces the 3-deep nested `match` blocks in `example6.st`).
+* **Literal & constant patterns:** `case 0 =>`, `case '+' =>`, `case "x" =>` (replaces `if/else if` chains in lexers).
+* **Or-patterns (`|`) & pattern guards (`if`):** `case ' ' | '\t' | '\n' | '\r' =>` and `case Term.Const(a) if a == 0 =>`.
+* **List & tuple patterns:** `case head :: tail =>` and `case (a, b) =>`.
+
+### Polymorphism & Code Organization
+
+* **`trait` interfaces & `extends`:** Right now polymorphism is handled strictly through sum types (`enum`) or function fields (`Int => Int`). Simple vtable/interface `trait` support (without deep class inheritance if you want to avoid OOP bloat) covers open polymorphism.
+* **Methods inside `enum` bodies:** Allowing `def eval(...)` directly inside `enum Expr:` instead of requiring a separate `object Evaluator`.
+* **Unqualified / selective imports:** `import codec.*` or `import codec.{Packet, Processor}` so callers don't have to repeat `codec.` at every call and pattern site as in `example22.st`.
+* **Type aliases:** `type Subst = List[Binding]` or `type Env = String => Int`.
+
+### Loops & Control Flow
+
+* **Range & array iteration + `for` guards:** `for i <- 0 until n do` and `for x <- array if x != 0 do` (eliminates almost all manual `var i = 0; while i ...` boilerplate), plus `for x <- xs yield f(x)` if you want list/array comprehensions.
+* **Early `return` (or `break`):** Every search loop in `Environment` (`example3.st`), `StringIntMap` (`example19.st`), and `Unifier` (`example20.st`) currently allocates a `var found = false` or `var done = false` flag to exit `while`.
+
+### Everyday Expression Ergonomics
+
+* **Default & named arguments:** `def lookup(name: String, fallback: Double = 0.0)` and `lookup(name = "rate")`.
+* **Placeholder lambdas:** `xs.map(_ * 2)` and `xs.fold(0, _ + _)`.
+* **Remaining compound assignments & `null`/`Option` story:** `*=` / `/=` / `%=`, indexed compound assignment (`arr(i) += 1`—only `arr(i) = v` and `obj.field += v` are tested so far), and deciding whether references are nullable (`null`) or strictly non-null behind an `Option[T]` enum.
+
+If your goal is a lean, self-contained Scala 3 dialect without build-tool or JVM baggage, **user generics (`[T]`), tuples, nested/literal/guard `match` patterns, `0 until n` `for` loops, and `import pkg.***` are the five additions that close most of the gap between what `StOck` compiles today and how idiomatic everyday Scala 3 reads.

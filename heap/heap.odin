@@ -40,14 +40,15 @@ Heap :: struct {
 	objects: map[i64]Object,
 }
 
-ConstEntryKind :: enum {
-	Primitive,
-	Array,
-	List,
-	Struct,
-	Variant,
-	Closure,
-	Cell,
+// Wire-stable 1-byte constant entry tags for .star bytecode archives.
+ConstEntryKind :: enum u8 {
+	Primitive = 0,
+	Array     = 1,
+	List      = 2,
+	Struct    = 3,
+	Variant   = 4,
+	Closure   = 5,
+	Cell      = 6,
 }
 
 ConstField :: struct {

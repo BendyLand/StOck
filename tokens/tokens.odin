@@ -45,6 +45,15 @@ TokenKind :: enum {
 	KwTrue,
 	KwFalse,
 	KwNil,
+	KwNull,
+	KwTrait,
+	KwExtends,
+	KwWith,
+	KwOverride,
+	KwType,
+	KwYield,
+	KwBreak,
+	KwContinue,
 
 	// Legacy keywords kept for compatibility if needed
 	KeywordLet,
@@ -75,6 +84,22 @@ TokenKind :: enum {
 	Percent,
 	PlusEq,
 	MinusEq,
+	StarEq,
+	SlashEq,
+	PercentEq,
+	Amp,
+	AmpEq,
+	Pipe,
+	PipeEq,
+	Caret,
+	CaretEq,
+	Tilde,
+	Shl,
+	ShlEq,
+	Shr,
+	ShrEq,
+	UShr,
+	UShrEq,
 	Eq,
 	EqEq,
 	NotEq,
@@ -90,17 +115,18 @@ TokenKind :: enum {
 }
 
 Token :: struct {
-	kind:     TokenKind,
-	lexeme:   string,
-	rune_val: rune,
-	line:     int,
-	col:      int,
+	kind:        TokenKind,
+	lexeme:      string,
+	rune_val:    rune,
+	is_backtick: bool,
+	line:        int,
+	col:         int,
 }
 
 // Caller must free returned slice pointer with free(toks)
 lex :: proc(source: string, arena: mem.Allocator, filepath: string = "<input>") -> ^[]Token {
 	tokens := make([dynamic]Token, 0)
-	lex_into(source, arena, &tokens, false, filepath)
+	lex_into(source, arena, &tokens, true, filepath)
 	append(&allocated_dyn_arrs, tokens)
 	result := new([]Token)
 	result^ = tokens[:]
@@ -119,7 +145,7 @@ lex_file :: proc(filepath: string, arena: mem.Allocator) -> ^[]Token {
 
 is_indent_opener :: proc(kind: TokenKind) -> bool {
 	#partial switch kind {
-	case .Colon, .Eq, .FatArrow, .KwThen, .KwElse, .KwDo, .KwMatch, .KwComptime:
+	case .Colon, .Eq, .FatArrow, .KwThen, .KwElse, .KwDo, .KwYield, .KwFor, .KwMatch, .KwComptime:
 		return true
 	}
 	return false
@@ -128,6 +154,7 @@ is_indent_opener :: proc(kind: TokenKind) -> bool {
 is_line_continuation_end :: proc(kind: TokenKind) -> bool {
 	#partial switch kind {
 	case .ColonColon, .Plus, .Minus, .Star, .Slash, .Percent,
+	     .Amp, .Pipe, .Caret, .Shl, .Shr, .UShr,
 	     .AndAnd, .OrOr, .EqEq, .NotEq, .Lt, .Le, .Gt, .Ge,
 	     .Comma, .Dot:
 		return true
@@ -176,7 +203,42 @@ pop_indented_until_delimiter :: proc(stack: ^[dynamic]Region, tokens: ^[dynamic]
 	}
 }
 
-lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, inline_mode: bool, filepath: string = "<input>") {
+skip_nested_block_comment :: proc(source: string, i: ^int, line: ^int, col: ^int, filepath: string) {
+	start_line := line^
+	depth := 1
+	for i^ < len(source) && depth > 0 {
+		ch := source[i^]
+		if ch == '/' && peek(source, i^ + 1) == '*' {
+			i^ += 2
+			col^ += 2
+			depth += 1
+		} else if ch == '*' && peek(source, i^ + 1) == '/' {
+			i^ += 2
+			col^ += 2
+			depth -= 1
+		} else if ch == '\r' {
+			i^ += 1
+			if i^ < len(source) && source[i^] == '\n' {
+				i^ += 1
+			}
+			line^ += 1
+			col^ = 1
+		} else if ch == '\n' {
+			i^ += 1
+			line^ += 1
+			col^ = 1
+		} else {
+			i^ += 1
+			col^ += 1
+		}
+	}
+	if depth != 0 {
+		fmt.eprintfln("%s:%d: Unterminated block comment", filepath, start_line)
+		os.exit(1)
+	}
+}
+
+lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, emit_eof: bool = true, filepath: string = "<input>") {
 	region_stack := make([dynamic]Region, 0, 16)
 	defer delete(region_stack)
 	append(&region_stack, Region{kind = .Indented, indent = 0})
@@ -185,10 +247,10 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 	line := 1
 	col := 1
 	current_line_indent := 0
-	at_line_start := !inline_mode
+	at_line_start := true
 
 	for i < len(source) {
-		if at_line_start && !inline_mode {
+		if at_line_start {
 			col_indent := 0
 			scan := i
 			for scan < len(source) {
@@ -199,6 +261,12 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				} else if ch == '\t' {
 					col_indent += 4
 					scan += 1
+				} else if ch == '/' && scan + 1 < len(source) && source[scan + 1] == '*' {
+					i = scan + 2
+					col = col_indent + 3
+					skip_nested_block_comment(source, &i, &line, &col, filepath)
+					scan = i
+					col_indent = col - 1
 				} else {
 					break
 				}
@@ -328,25 +396,27 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 			}
 			line += 1
 			col = 1
-			if !inline_mode {
-				at_line_start = true
-			}
+			at_line_start = true
 			continue
 		}
 		if c == '\n' {
 			line += 1
 			col = 1
-			if !inline_mode {
-				at_line_start = true
-			}
+			at_line_start = true
 			continue
 		}
 
-		// Line comments `// ...`
+		// Line comments `// ...` and nested block comments `/* ... */`
 		if c == '/' && peek(source, i) == '/' {
 			for i < len(source) && source[i] != '\n' {
 				i += 1
 			}
+			continue
+		}
+		if c == '/' && peek(source, i) == '*' {
+			i += 1
+			col += 1
+			skip_nested_block_comment(source, &i, &line, &col, filepath)
 			continue
 		}
 
@@ -415,11 +485,31 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				append(tokens, Token{kind = .Minus, lexeme = "-", line = line, col = start_col})
 			}
 		case '*':
-			append(tokens, Token{kind = .Star, lexeme = "*", line = line, col = start_col})
+			if match_char('=', source, &i, &col) {
+				append(tokens, Token{kind = .StarEq, lexeme = "*=", line = line, col = start_col})
+			} else {
+				append(tokens, Token{kind = .Star, lexeme = "*", line = line, col = start_col})
+			}
 		case '/':
-			append(tokens, Token{kind = .Slash, lexeme = "/", line = line, col = start_col})
+			if match_char('=', source, &i, &col) {
+				append(tokens, Token{kind = .SlashEq, lexeme = "/=", line = line, col = start_col})
+			} else {
+				append(tokens, Token{kind = .Slash, lexeme = "/", line = line, col = start_col})
+			}
 		case '%':
-			append(tokens, Token{kind = .Percent, lexeme = "%", line = line, col = start_col})
+			if match_char('=', source, &i, &col) {
+				append(tokens, Token{kind = .PercentEq, lexeme = "%=", line = line, col = start_col})
+			} else {
+				append(tokens, Token{kind = .Percent, lexeme = "%", line = line, col = start_col})
+			}
+		case '^':
+			if match_char('=', source, &i, &col) {
+				append(tokens, Token{kind = .CaretEq, lexeme = "^=", line = line, col = start_col})
+			} else {
+				append(tokens, Token{kind = .Caret, lexeme = "^", line = line, col = start_col})
+			}
+		case '~':
+			append(tokens, Token{kind = .Tilde, lexeme = "~", line = line, col = start_col})
 		case '=':
 			if match_char('=', source, &i, &col) {
 				append(tokens, Token{kind = .EqEq, lexeme = "==", line = line, col = start_col})
@@ -435,7 +525,13 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				append(tokens, Token{kind = .Bang, lexeme = "!", line = line, col = start_col})
 			}
 		case '<':
-			if match_char('=', source, &i, &col) {
+			if match_char('<', source, &i, &col) {
+				if match_char('=', source, &i, &col) {
+					append(tokens, Token{kind = .ShlEq, lexeme = "<<=", line = line, col = start_col})
+				} else {
+					append(tokens, Token{kind = .Shl, lexeme = "<<", line = line, col = start_col})
+				}
+			} else if match_char('=', source, &i, &col) {
 				append(tokens, Token{kind = .Le, lexeme = "<=", line = line, col = start_col})
 			} else if match_char('-', source, &i, &col) {
 				append(tokens, Token{kind = .LeftArrow, lexeme = "<-", line = line, col = start_col})
@@ -443,7 +539,19 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				append(tokens, Token{kind = .Lt, lexeme = "<", line = line, col = start_col})
 			}
 		case '>':
-			if match_char('=', source, &i, &col) {
+			if match_char('>', source, &i, &col) {
+				if match_char('>', source, &i, &col) {
+					if match_char('=', source, &i, &col) {
+						append(tokens, Token{kind = .UShrEq, lexeme = ">>>=", line = line, col = start_col})
+					} else {
+						append(tokens, Token{kind = .UShr, lexeme = ">>>", line = line, col = start_col})
+					}
+				} else if match_char('=', source, &i, &col) {
+					append(tokens, Token{kind = .ShrEq, lexeme = ">>=", line = line, col = start_col})
+				} else {
+					append(tokens, Token{kind = .Shr, lexeme = ">>", line = line, col = start_col})
+				}
+			} else if match_char('=', source, &i, &col) {
 				append(tokens, Token{kind = .Ge, lexeme = ">=", line = line, col = start_col})
 			} else {
 				append(tokens, Token{kind = .Gt, lexeme = ">", line = line, col = start_col})
@@ -451,20 +559,43 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 		case '&':
 			if match_char('&', source, &i, &col) {
 				append(tokens, Token{kind = .AndAnd, lexeme = "&&", line = line, col = start_col})
+			} else if match_char('=', source, &i, &col) {
+				append(tokens, Token{kind = .AmpEq, lexeme = "&=", line = line, col = start_col})
 			} else {
-				fmt.eprintfln("%s:%d:%d: Unexpected '&'", filepath, line, start_col)
-				os.exit(1)
+				append(tokens, Token{kind = .Amp, lexeme = "&", line = line, col = start_col})
 			}
 		case '|':
 			if match_char('|', source, &i, &col) {
 				append(tokens, Token{kind = .OrOr, lexeme = "||", line = line, col = start_col})
+			} else if match_char('=', source, &i, &col) {
+				append(tokens, Token{kind = .PipeEq, lexeme = "|=", line = line, col = start_col})
 			} else {
-				fmt.eprintfln("%s:%d:%d: Unexpected '|'", filepath, line, start_col)
+				append(tokens, Token{kind = .Pipe, lexeme = "|", line = line, col = start_col})
+			}
+		case '`':
+			bt_start := i
+			for i < len(source) && source[i] != '`' && source[i] != '\n' && source[i] != '\r' {
+				i += 1
+				col += 1
+			}
+			if i >= len(source) || source[i] != '`' || i == bt_start {
+				fmt.eprintfln("%s:%d:%d: Unterminated or empty backtick identifier", filepath, line, start_col)
 				os.exit(1)
 			}
+			bt_lex := source[bt_start:i]
+			i += 1
+			col += 1
+			append(tokens, Token{kind = .Ident, lexeme = bt_lex, is_backtick = true, line = line, col = start_col})
 		case '"':
-			str_val := lex_string_literal(source, &i, &line, &col, arena)
-			append(tokens, Token{kind = .StringLit, lexeme = str_val, line = line, col = start_col})
+			if peek(source, i) == '"' && peek(source, i + 1) == '"' {
+				i += 2
+				col += 2
+				str_val := lex_raw_triple_string(source, &i, &line, &col, arena, filepath)
+				append(tokens, Token{kind = .StringLit, lexeme = str_val, line = line, col = start_col})
+			} else {
+				str_val := lex_string_literal(source, &i, &line, &col, arena)
+				append(tokens, Token{kind = .StringLit, lexeme = str_val, line = line, col = start_col})
+			}
 		case '\'':
 			r := lex_char_literal(source, &i, line, &col)
 			append(tokens, Token{kind = .CharLit, rune_val = r, line = line, col = start_col})
@@ -476,11 +607,17 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 					col += 1
 				}
 				lexeme := source[start:i]
-				// Scala `s"..."` string interpolation
+				// Scala `s"..."` and `s"""..."""` string interpolation
 				if lexeme == "s" && peek(source, i) == '"' {
-					i += 1 // consume opening '"'
-					col += 1
-					lex_interpolated_string(source, &i, &line, &col, start_col, arena, tokens, filepath)
+					if peek(source, i + 1) == '"' && peek(source, i + 2) == '"' {
+						i += 3
+						col += 3
+						lex_interpolated_string(source, &i, &line, &col, start_col, arena, tokens, filepath, true)
+					} else {
+						i += 1 // consume opening '"'
+						col += 1
+						lex_interpolated_string(source, &i, &line, &col, start_col, arena, tokens, filepath, false)
+					}
 					continue
 				}
 				kind := keyword_or_ident(lexeme)
@@ -489,16 +626,61 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 			}
 			if is_digit(c) {
 				start := i - 1
-				for is_digit(peek(source, i)) {
-					i += 1
-					col += 1
-				}
 				is_float := false
-				if peek(source, i) == '.' && is_digit(peek(source, i + 1)) {
-					is_float = true
+				if c == '0' && (peek(source, i) == 'x' || peek(source, i) == 'X') {
 					i += 1
 					col += 1
-					for is_digit(peek(source, i)) {
+					for is_hex_digit(peek(source, i)) || peek(source, i) == '_' {
+						i += 1
+						col += 1
+					}
+					if peek(source, i) == 'L' || peek(source, i) == 'l' {
+						i += 1
+						col += 1
+					}
+				} else if c == '0' && (peek(source, i) == 'b' || peek(source, i) == 'B') {
+					i += 1
+					col += 1
+					for peek(source, i) == '0' || peek(source, i) == '1' || peek(source, i) == '_' {
+						i += 1
+						col += 1
+					}
+					if peek(source, i) == 'L' || peek(source, i) == 'l' {
+						i += 1
+						col += 1
+					}
+				} else {
+					for is_digit(peek(source, i)) || peek(source, i) == '_' {
+						i += 1
+						col += 1
+					}
+					if peek(source, i) == '.' && is_digit(peek(source, i + 1)) {
+						is_float = true
+						i += 1
+						col += 1
+						for is_digit(peek(source, i)) || peek(source, i) == '_' {
+							i += 1
+							col += 1
+						}
+					}
+					if peek(source, i) == 'e' || peek(source, i) == 'E' {
+						next_e := peek(source, i + 1)
+						has_exp := is_digit(next_e) || ((next_e == '+' || next_e == '-') && is_digit(peek(source, i + 2)))
+						if has_exp {
+							is_float = true
+							i += 1
+							col += 1
+							if peek(source, i) == '+' || peek(source, i) == '-' {
+								i += 1
+								col += 1
+							}
+							for is_digit(peek(source, i)) || peek(source, i) == '_' {
+								i += 1
+								col += 1
+							}
+						}
+					}
+					if !is_float && (peek(source, i) == 'L' || peek(source, i) == 'l') {
 						i += 1
 						col += 1
 					}
@@ -513,7 +695,7 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 		}
 	}
 
-	if !inline_mode {
+	if emit_eof {
 		if len(tokens) > 0 {
 			last_k := tokens[len(tokens) - 1].kind
 			if last_k != .Newline && last_k != .Indent && last_k != .Dedent {
@@ -578,6 +760,9 @@ lex_string_literal :: proc(source: string, i: ^int, line: ^int, col: ^int, arena
 			r := parse_escape_rune(source, i, col, line^)
 			strings.write_rune(&b, r)
 		} else {
+			if ch == '\r' && peek(source, i^) == '\n' {
+				continue
+			}
 			if ch == '\n' {
 				line^ += 1
 				col^ = 1
@@ -617,6 +802,200 @@ lex_char_literal :: proc(source: string, i: ^int, line: int, col: ^int) -> rune 
 	return r
 }
 
+lex_raw_triple_string :: proc(
+	source: string,
+	i: ^int,
+	line: ^int,
+	col: ^int,
+	arena: mem.Allocator,
+	filepath: string,
+) -> string {
+	start_line := line^
+	b := strings.builder_make(arena)
+	for i^ < len(source) {
+		if source[i^] == '"' && peek(source, i^ + 1) == '"' && peek(source, i^ + 2) == '"' {
+			// In Scala, if >3 consecutive quotes appear (`""""`), leading quotes belong to the string
+			for peek(source, i^ + 3) == '"' {
+				strings.write_byte(&b, '"')
+				i^ += 1
+				col^ += 1
+			}
+			i^ += 3
+			col^ += 3
+			return strings.to_string(b)
+		}
+		ch := source[i^]
+		i^ += 1
+		col^ += 1
+		if ch == '\r' && peek(source, i^) == '\n' {
+			continue
+		}
+		if ch == '\n' {
+			line^ += 1
+			col^ = 1
+		}
+		strings.write_byte(&b, ch)
+	}
+	fmt.eprintfln("%s:%d: Unterminated triple-quoted string literal", filepath, start_line)
+	os.exit(1)
+}
+
+scan_interpolation_expr :: proc(
+	source: string,
+	i: ^int,
+	line: ^int,
+	col: ^int,
+	filepath: string,
+) -> string {
+	start_line := line^
+	expr_start := i^
+	brace_depth := 1
+
+	for i^ < len(source) && brace_depth > 0 {
+		ec := source[i^]
+		if ec == '/' && peek(source, i^ + 1) == '/' {
+			i^ += 2
+			col^ += 2
+			for i^ < len(source) && source[i^] != '\n' {
+				i^ += 1
+				col^ += 1
+			}
+			continue
+		}
+		if ec == '/' && peek(source, i^ + 1) == '*' {
+			i^ += 2
+			col^ += 2
+			skip_nested_block_comment(source, i, line, col, filepath)
+			continue
+		}
+		if ec == '`' {
+			i^ += 1
+			col^ += 1
+			for i^ < len(source) && source[i^] != '`' && source[i^] != '\n' {
+				i^ += 1
+				col^ += 1
+			}
+			if i^ < len(source) && source[i^] == '`' {
+				i^ += 1
+				col^ += 1
+			}
+			continue
+		}
+		if ec == '\'' {
+			i^ += 1
+			col^ += 1
+			if i^ < len(source) && source[i^] == '\\' {
+				i^ += 2
+				col^ += 2
+			} else if i^ < len(source) {
+				i^ += 1
+				col^ += 1
+			}
+			if i^ < len(source) && source[i^] == '\'' {
+				i^ += 1
+				col^ += 1
+			}
+			continue
+		}
+		if ec == '"' {
+			is_interp := i^ > expr_start && source[i^ - 1] == 's' && (i^ - 1 == expr_start || !is_alnum(source[i^ - 2]))
+			if peek(source, i^ + 1) == '"' && peek(source, i^ + 2) == '"' {
+				i^ += 3
+				col^ += 3
+				for i^ < len(source) {
+					if source[i^] == '"' && peek(source, i^ + 1) == '"' && peek(source, i^ + 2) == '"' && peek(source, i^ + 3) != '"' {
+						i^ += 3
+						col^ += 3
+						break
+					}
+					if is_interp && source[i^] == '$' {
+						if peek(source, i^ + 1) == '$' {
+							i^ += 2
+							col^ += 2
+							continue
+						}
+						if peek(source, i^ + 1) == '{' {
+							i^ += 2
+							col^ += 2
+							_ = scan_interpolation_expr(source, i, line, col, filepath)
+							continue
+						}
+					}
+					if source[i^] == '\n' {
+						line^ += 1
+						col^ = 0
+					}
+					i^ += 1
+					col^ += 1
+				}
+				continue
+			}
+			i^ += 1
+			col^ += 1
+			for i^ < len(source) && source[i^] != '"' {
+				if source[i^] == '\\' {
+					i^ += 2
+					col^ += 2
+					continue
+				}
+				if is_interp && source[i^] == '$' {
+					if peek(source, i^ + 1) == '$' {
+						i^ += 2
+						col^ += 2
+						continue
+					}
+					if peek(source, i^ + 1) == '{' {
+						i^ += 2
+						col^ += 2
+						_ = scan_interpolation_expr(source, i, line, col, filepath)
+						continue
+					}
+				}
+				if source[i^] == '\n' {
+					line^ += 1
+					col^ = 0
+				}
+				i^ += 1
+				col^ += 1
+			}
+			if i^ < len(source) && source[i^] == '"' {
+				i^ += 1
+				col^ += 1
+			}
+			continue
+		}
+		if ec == '{' {
+			brace_depth += 1
+			i^ += 1
+			col^ += 1
+			continue
+		}
+		if ec == '}' {
+			brace_depth -= 1
+			if brace_depth == 0 {
+				res := source[expr_start:i^]
+				i^ += 1 // consume closing '}'
+				col^ += 1
+				return res
+			}
+			i^ += 1
+			col^ += 1
+			continue
+		}
+		if ec == '\n' {
+			line^ += 1
+			col^ = 1
+			i^ += 1
+			continue
+		}
+		i^ += 1
+		col^ += 1
+	}
+
+	fmt.eprintfln("%s:%d: Unterminated '${{...}}' in string interpolation", filepath, start_line)
+	os.exit(1)
+}
+
 lex_interpolated_string :: proc(
 	source: string,
 	i: ^int,
@@ -626,7 +1005,9 @@ lex_interpolated_string :: proc(
 	arena: mem.Allocator,
 	tokens: ^[dynamic]Token,
 	filepath: string = "<input>",
+	is_raw_triple: bool = false,
 ) {
+	start_line := line^
 	append(tokens, Token{kind = .LParen, lexeme = "(", line = line^, col = start_col})
 	lit := strings.builder_make(arena)
 	part_count := 0
@@ -651,10 +1032,28 @@ lex_interpolated_string :: proc(
 	}
 
 	for i^ < len(source) {
+		if is_raw_triple {
+			if source[i^] == '"' && peek(source, i^ + 1) == '"' && peek(source, i^ + 2) == '"' {
+				for peek(source, i^ + 3) == '"' {
+					strings.write_byte(&lit, '"')
+					i^ += 1
+					col^ += 1
+				}
+				i^ += 3
+				col^ += 3
+				flush_lit(&lit, &part_count, line^, col^, arena, tokens)
+				if part_count == 0 {
+					append(tokens, Token{kind = .StringLit, lexeme = "", line = line^, col = col^})
+				}
+				append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^})
+				return
+			}
+		}
+
 		ch := source[i^]
 		i^ += 1
 		col^ += 1
-		if ch == '"' {
+		if !is_raw_triple && ch == '"' {
 			flush_lit(&lit, &part_count, line^, col^, arena, tokens)
 			if part_count == 0 {
 				append(tokens, Token{kind = .StringLit, lexeme = "", line = line^, col = col^})
@@ -662,7 +1061,7 @@ lex_interpolated_string :: proc(
 			append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^})
 			return
 		}
-		if ch == '\\' {
+		if !is_raw_triple && ch == '\\' {
 			r := parse_escape_rune(source, i, col, line^)
 			strings.write_rune(&lit, r)
 			continue
@@ -681,40 +1080,17 @@ lex_interpolated_string :: proc(
 				}
 				i^ += 1 // skip '{'
 				col^ += 1
-				expr_start := i^
-				brace_depth := 1
-				for i^ < len(source) && brace_depth > 0 {
-					ec := source[i^]
-					if ec == '{' {
-						brace_depth += 1
-					} else if ec == '}' {
-						brace_depth -= 1
-						if brace_depth == 0 {
-							break
-						}
-					} else if ec == '"' {
-						i^ += 1
-						for i^ < len(source) && source[i^] != '"' {
-							if source[i^] == '\\' {
-								i^ += 1
-							}
-							i^ += 1
-						}
-					}
-					i^ += 1
-					col^ += 1
-				}
-				if brace_depth != 0 {
-					fmt.eprintfln("Unterminated '${...}' in string interpolation at line %d", line^)
-					os.exit(1)
-				}
-				inner_src := source[expr_start:i^]
-				i^ += 1 // skip '}'
-				col^ += 1
+				inner_src := scan_interpolation_expr(source, i, line, col, filepath)
 
 				append(tokens, Token{kind = .Ident, lexeme = "__str", line = line^, col = col^})
 				append(tokens, Token{kind = .LParen, lexeme = "(", line = line^, col = col^})
-				lex_into(inner_src, arena, tokens, true, filepath)
+				wrapped_src := strings.concatenate({"{", inner_src, "}"}, arena)
+				sub_toks := make([dynamic]Token, 0, 16)
+				defer delete(sub_toks)
+				lex_into(wrapped_src, arena, &sub_toks, false, filepath)
+				for st in sub_toks {
+					append(tokens, st)
+				}
 				append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^})
 				part_count += 1
 				continue
@@ -738,9 +1114,16 @@ lex_interpolated_string :: proc(
 				continue
 			}
 		}
+		if ch == '\r' && peek(source, i^) == '\n' {
+			continue
+		}
+		if ch == '\n' {
+			line^ += 1
+			col^ = 1
+		}
 		strings.write_byte(&lit, ch)
 	}
-	fmt.eprintfln("Unterminated interpolated string at line %d", line^)
+	fmt.eprintfln("%s:%d: Unterminated interpolated string", filepath, start_line)
 	os.exit(1)
 }
 
@@ -750,6 +1133,10 @@ is_alpha :: proc(c: u8) -> bool {
 
 is_digit :: proc(c: u8) -> bool {
 	return c >= '0' && c <= '9'
+}
+
+is_hex_digit :: proc(c: u8) -> bool {
+	return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
 is_alnum :: proc(c: u8) -> bool {
@@ -763,29 +1150,38 @@ keyword_or_ident :: proc(s: string) -> TokenKind {
 	case "using":    return .KwUsing
 	case "comptime": return .KwComptime
 	case "class":    return .KwClass
-	case "object":  return .KwObject
-	case "enum":    return .KwEnum
-	case "case":    return .KwCase
-	case "match":   return .KwMatch
-	case "def":     return .KwDef
-	case "val":     return .KwVal
-	case "var":     return .KwVar
-	case "private": return .KwPrivate
-	case "new":     return .KwNew
-	case "if":      return .KwIf
-	case "then":    return .KwThen
-	case "else":    return .KwElse
-	case "while":   return .KwWhile
-	case "do":      return .KwDo
-	case "for":     return .KwFor
-	case "return":  return .KwReturn
-	case "true":    return .KwTrue
-	case "false":   return .KwFalse
-	case "Nil":     return .KwNil
-	case "let":     return .KeywordLet
-	case "elif":    return .KeywordElif
-	case "end":     return .KeywordEnd
-	case:           return .Ident
+	case "object":   return .KwObject
+	case "enum":     return .KwEnum
+	case "trait":    return .KwTrait
+	case "extends":  return .KwExtends
+	case "with":     return .KwWith
+	case "override": return .KwOverride
+	case "type":     return .KwType
+	case "case":     return .KwCase
+	case "match":    return .KwMatch
+	case "def":      return .KwDef
+	case "val":      return .KwVal
+	case "var":      return .KwVar
+	case "private":  return .KwPrivate
+	case "new":      return .KwNew
+	case "if":       return .KwIf
+	case "then":     return .KwThen
+	case "else":     return .KwElse
+	case "while":    return .KwWhile
+	case "do":       return .KwDo
+	case "for":      return .KwFor
+	case "yield":    return .KwYield
+	case "return":   return .KwReturn
+	case "break":    return .KwBreak
+	case "continue": return .KwContinue
+	case "true":     return .KwTrue
+	case "false":    return .KwFalse
+	case "Nil":      return .KwNil
+	case "null":     return .KwNull
+	case "let":      return .KeywordLet
+	case "elif":     return .KeywordElif
+	case "end":      return .KeywordEnd
+	case:            return .Ident
 	}
 }
 
