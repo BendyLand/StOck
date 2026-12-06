@@ -90,3 +90,48 @@ def testMainArgsFromSource(): Unit =
 	val r2 = assertOk(Process.run(List(exe, srcPath, "one", "two", "--", "--emit", "-o")))
 	assertEq(r2.exitCode, 0)
 	assertEq(r2.stdout.trim, "count=4:[one|two|--emit|-o]")
+
+@test("Shebang (#!) scripts execute directly, forward .st file args, and compile to .star")
+def testShebangExecutableScripts(): Unit =
+	val exe = assertOk(Fs.canonicalize(resolveStockExe()))
+	val tmpDir = assertOk(Fs.createTempDir("stock-shebang-"))
+	defer Fs.removeAll(tmpDir)
+
+	val helperSt = Path.join(tmpDir, "helper_input.st")
+	assertOk(Fs.writeString(helperSt, "val placeholder = 1\n"))
+
+	// 1. Extensionless executable script with `#!<stock>` invoked directly via OS kernel
+	val directScript = Path.join(tmpDir, "run-tool")
+	val directSrc =
+		s"#!$exe\n" +
+		"""@main def main(args: List[String]): Unit =
+	println(s"shebang:${args.mkString("|")}")
+"""
+	assertOk(Fs.writeString(directScript, directSrc))
+	val chmodRes = assertOk(Process.run(List("chmod", "+x", directScript)))
+	assertEq(chmodRes.exitCode, 0)
+
+	val execRes = assertOk(Process.run(List(directScript, helperSt, "--flag", "42")))
+	assertEq(execRes.exitCode, 0, s"direct shebang stderr: ${execRes.stderr}")
+	assertEq(execRes.stdout.trim, s"shebang:$helperSt|--flag|42")
+
+	// 2. `.st` source with `#!/usr/bin/env stock` works with `stock <file.st>` and `stock --emit`
+	val envScript = Path.join(tmpDir, "env_script.st")
+	val envStar = Path.join(tmpDir, "env_script.star")
+	val envSrc =
+		"""#!/usr/bin/env stock
+
+def compute(x: Int): Int = x * 6 + 6
+println(s"env=${compute(6)}")
+"""
+	assertOk(Fs.writeString(envScript, envSrc))
+
+	val srcRun = assertOk(Process.run(List(exe, envScript)))
+	assertEq(srcRun.exitCode, 0, s"env shebang run stderr: ${srcRun.stderr}")
+	assertEq(srcRun.stdout.trim, "env=42")
+
+	val emitRun = assertOk(Process.run(List(exe, "--emit", "-o", envStar, envScript)))
+	assertEq(emitRun.exitCode, 0, s"env shebang emit stderr: ${emitRun.stderr}")
+	val starRun = assertOk(Process.run(List(exe, envStar)))
+	assertEq(starRun.exitCode, 0)
+	assertEq(starRun.stdout.trim, "env=42")

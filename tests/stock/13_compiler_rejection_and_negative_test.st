@@ -222,3 +222,22 @@ def action(light: TrafficLight): String =
 """,
 		"cannot destructure non-case class 'PlainBox'"
 	)
+
+	expectCompileFailure(
+		exe, tmpDir, "shebang_not_on_first_line.st",
+		"""val x = 1
+#!/usr/bin/env stock
+println(x)
+""",
+		"2:1: Unexpected character '#'"
+	)
+
+	expectCompileFailure(
+		exe, tmpDir, "hash_comment_rejected_with_shebang_line_numbers.st",
+		"""#!/usr/bin/env stock
+val ok = 10
+# not a valid comment
+println(ok)
+""",
+		"3:1: Unexpected character '#'"
+	)

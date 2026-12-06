@@ -47,6 +47,10 @@ odin build . -o:speed -out:stock
 ./stock path/to/program.st [args...]
 ./stock path/to/program.st -- --raw-flag value
 
+# Or run directly as an executable script with `#!/usr/bin/env stock` at line 1
+chmod +x path/to/script.st
+./path/to/script.st [args...]
+
 # Compile to a standalone .star bytecode archive and run it directly
 ./stock --emit -o app.star path/to/program.st
 ./stock app.star [args...]

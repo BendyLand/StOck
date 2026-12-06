@@ -302,6 +302,15 @@ peek_file_package_name :: proc(filepath: string, arena: mem.Allocator) -> string
 	}
 	src := string(raw)
 	i := 0
+	if len(src) >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF {
+		i = 3
+	}
+	if i + 1 < len(src) && src[i] == '#' && src[i + 1] == '!' {
+		i += 2
+		for i < len(src) && src[i] != '\n' && src[i] != '\r' {
+			i += 1
+		}
+	}
 	for i < len(src) {
 		ch := src[i]
 		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
@@ -311,6 +320,22 @@ peek_file_package_name :: proc(filepath: string, arena: mem.Allocator) -> string
 		if ch == '/' && i + 1 < len(src) && src[i + 1] == '/' {
 			for i < len(src) && src[i] != '\n' {
 				i += 1
+			}
+			continue
+		}
+		if ch == '/' && i + 1 < len(src) && src[i + 1] == '*' {
+			i += 2
+			depth := 1
+			for i < len(src) && depth > 0 {
+				if src[i] == '/' && i + 1 < len(src) && src[i + 1] == '*' {
+					i += 2
+					depth += 1
+				} else if src[i] == '*' && i + 1 < len(src) && src[i + 1] == '/' {
+					i += 2
+					depth -= 1
+				} else {
+					i += 1
+				}
 			}
 			continue
 		}

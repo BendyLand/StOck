@@ -166,7 +166,7 @@ main :: proc() {
 			} else {
 				append(&targets, arg)
 			}
-		} else {
+		} else if disasm_mode {
 			is_target_ext := strings.has_suffix(arg, ".st") || strings.has_suffix(arg, ".star")
 			if is_target_ext && os.exists(arg) {
 				append(&targets, arg)
@@ -174,6 +174,9 @@ main :: proc() {
 				collecting_prog_args = true
 				append(&prog_args, arg)
 			}
+		} else {
+			collecting_prog_args = true
+			append(&prog_args, arg)
 		}
 		i += 1
 	}

@@ -250,6 +250,31 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 	current_line_indent := 0
 	at_line_start := true
 
+	if emit_eof {
+		// Optional UTF-8 BOM at start of file
+		if len(source) >= 3 && source[0] == 0xEF && source[1] == 0xBB && source[2] == 0xBF {
+			i = 3
+		}
+		// Optional Unix shebang (`#!...`) at start of file
+		if i + 1 < len(source) && source[i] == '#' && source[i + 1] == '!' {
+			i += 2
+			for i < len(source) && source[i] != '\n' && source[i] != '\r' {
+				i += 1
+			}
+			if i < len(source) {
+				if source[i] == '\r' {
+					i += 1
+				}
+				if i < len(source) && source[i] == '\n' {
+					i += 1
+				}
+				line += 1
+				col = 1
+				at_line_start = true
+			}
+		}
+	}
+
 	for i < len(source) {
 		if at_line_start {
 			col_indent := 0

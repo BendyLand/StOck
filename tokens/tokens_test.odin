@@ -68,3 +68,39 @@ test_string_escapes_and_raw_literals :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, str_count, 2)
 }
+
+@(test)
+test_shebang_and_utf8_bom_at_file_start :: proc(t: ^testing.T) {
+	arena := utils.make_arena()
+	alloc := virtual.arena_allocator(arena)
+	defer {
+		free_allocated_dyn_arrs()
+		virtual.arena_free_all(arena)
+		virtual.arena_destroy(arena)
+		free(arena)
+	}
+
+	// Standard LF shebang preserves 1-based line numbers on subsequent lines
+	src_lf := "#!/usr/bin/env stock\nval answer = 42\n"
+	toks_lf := lex(src_lf, alloc, "script.st")
+	defer free(toks_lf)
+	testing.expect(t, len(toks_lf^) >= 5, "Expected tokens after LF shebang")
+	testing.expect_value(t, toks_lf[0].kind, TokenKind.KwVal)
+	testing.expect_value(t, toks_lf[0].line, 2)
+	testing.expect_value(t, toks_lf[0].col, 1)
+
+	// UTF-8 BOM + CRLF shebang
+	src_bom_crlf := "\xef\xbb\xbf#!/usr/bin/env stock\r\ndef greet(): Int =\r\n\t7\r\n"
+	toks_crlf := lex(src_bom_crlf, alloc, "bom_script.st")
+	defer free(toks_crlf)
+	testing.expect(t, len(toks_crlf^) >= 7, "Expected tokens after BOM + CRLF shebang")
+	testing.expect_value(t, toks_crlf[0].kind, TokenKind.KwDef)
+	testing.expect_value(t, toks_crlf[0].line, 2)
+	testing.expect_value(t, toks_crlf[0].col, 1)
+
+	// Shebang-only file without trailing newline produces clean Eof
+	toks_only := lex("#!/usr/bin/env stock", alloc, "empty_script.st")
+	defer free(toks_only)
+	testing.expect_value(t, len(toks_only^), 1)
+	testing.expect_value(t, toks_only[0].kind, TokenKind.Eof)
+}
