@@ -53,6 +53,7 @@ VM :: struct {
 	captured_stdout:       [dynamic]u8,
 	in_streams:            [dynamic]InputStream,
 	out_streams:           [dynamic]OutputStream,
+	program_args:          []string,
 	rng_state:             u64,
 	rng_seeded:            bool,
 }
@@ -177,12 +178,28 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		_ = pop(vm, allocator)
 		push(vm, types.data(set_contains(vm, x, el), nil))
 		return false
+	case ^heap.Deque:
+		assert_msg(arity == 1, "Deque indexing expects 1 argument", vm, allocator)
+		idx := int(utils.to_int(pop(vm, allocator).value))
+		_ = pop(vm, allocator)
+		if idx < 0 || idx >= x.count {
+			fmt.eprintfln("Deque index out of bounds: %d", idx)
+			os.exit(1)
+		}
+		push(vm, deque_get(x, idx))
+		return false
 	case ^heap.Variant:
 		if is_bytes_module_tag(x.tag) {
 			return handle_bytes_module_invoke(vm, "of", arity, allocator)
 		}
 		if is_collection_module_tag(x.tag) {
 			return handle_collection_module_invoke(vm, x.tag, "apply", arity, allocator)
+		}
+		if is_utils_module_tag(x.tag) {
+			return handle_utils_module_invoke(vm, x.tag, "apply", arity, allocator)
+		}
+		if x.tag == "DateTime#Module" {
+			return handle_time_or_datetime_invoke(vm, x.tag, "apply", arity, allocator)
 		}
 		fmt.eprintln("CallValue unsupported variant object")
 		os.exit(1)
@@ -1108,6 +1125,12 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 						os.exit(1)
 					}
 					push(vm, x.elems[index])
+				case ^heap.Deque:
+					if index < 0 || index >= x.count {
+						fmt.eprintfln("Deque index out of bounds: %d", index)
+						os.exit(1)
+					}
+					push(vm, deque_get(x, index))
 				case ^heap.Set:
 					set_ensure_dense(vm, x)
 					if index < 0 || index >= len(x.elems) {
@@ -1149,6 +1172,13 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					os.exit(1)
 				}
 				x.elems[index] = value
+			case ^heap.Deque:
+				index := int(utils.to_int(key_or_idx.value))
+				if index < 0 || index >= x.count {
+					fmt.eprintfln("SetIndex Deque out of bounds: %d", index)
+					os.exit(1)
+				}
+				deque_set(x, index, value)
 			case ^heap.Bytes:
 				index := int(utils.to_int(key_or_idx.value))
 				if index < 0 || index >= len(x) {
@@ -1180,6 +1210,12 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					push(vm, types.data(i64(len(x)), nil))
 				case ^heap.ArrayBuffer:
 					push(vm, types.data(i64(len(x.elems)), nil))
+				case ^heap.Deque:
+					push(vm, types.data(i64(x.count), nil))
+				case ^heap.PriorityQueue:
+					push(vm, types.data(i64(len(x.elems)), nil))
+				case ^heap.StringBuilder:
+					push(vm, types.data(i64(len(x.buf)), nil))
 				case ^heap.Map:
 					map_ensure_dense(vm, x)
 					push(vm, types.data(i64(x.live_count), nil))
@@ -1300,6 +1336,18 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 			return expected == "Bytes"
 		case ^heap.ArrayBuffer:
 			return expected == "ArrayBuffer"
+		case ^heap.Deque:
+			return expected == "Deque"
+		case ^heap.PriorityQueue:
+			return expected == "PriorityQueue"
+		case ^heap.StringBuilder:
+			return expected == "StringBuilder"
+		case ^heap.Regex:
+			return expected == "Regex"
+		case ^heap.FileHandle:
+			return expected == "File" || expected == "FileHandle"
+		case ^heap.ChildProcess:
+			return expected == "ChildProcess"
 		case ^heap.Map:
 			if expected == "MutableMap" do return x.is_mutable
 			return expected == "Map"
@@ -1610,6 +1658,58 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			}
 			fmt.eprintfln("Unknown Set member: %s", member)
 			os.exit(1)
+		case ^heap.Deque:
+			if val_dq, ok_dq := eval_deque_property(vm, receiver, x, member, allocator); ok_dq {
+				push(vm, val_dq)
+				return false
+			}
+			snap := deque_to_slice(x, allocator)
+			if val_p, ok_p := handle_seq_property(vm, snap, false, member); ok_p {
+				push(vm, val_p)
+				return false
+			}
+			if val_e, ok_e := invoke_extra_seq_method(vm, snap, .List, member, 0, nil, allocator); ok_e {
+				push(vm, val_e)
+				return false
+			}
+			fmt.eprintfln("Unknown Deque member: %s", member)
+			os.exit(1)
+		case ^heap.PriorityQueue:
+			if val_pq, ok_pq := eval_priority_queue_property(vm, receiver, x, member, allocator); ok_pq {
+				if vm.comptime_aborted do return false
+				push(vm, val_pq)
+				return false
+			}
+			fmt.eprintfln("Unknown PriorityQueue member: %s", member)
+			os.exit(1)
+		case ^heap.StringBuilder:
+			if val_sb, ok_sb := eval_string_builder_property(vm, x, member, allocator); ok_sb {
+				push(vm, val_sb)
+				return false
+			}
+			fmt.eprintfln("Unknown StringBuilder member: %s", member)
+			os.exit(1)
+		case ^heap.Regex:
+			if val_re, ok_re := eval_regex_property(vm, receiver, x, member, allocator); ok_re {
+				push(vm, val_re)
+				return false
+			}
+			fmt.eprintfln("Unknown Regex member: %s", member)
+			os.exit(1)
+		case ^heap.FileHandle:
+			if val_fh, ok_fh := eval_file_property(vm, receiver, x, member, allocator); ok_fh {
+				push(vm, val_fh)
+				return false
+			}
+			fmt.eprintfln("Unknown File member: %s", member)
+			os.exit(1)
+		case ^heap.ChildProcess:
+			if val_cp, ok_cp := eval_child_process_property(vm, receiver, x, member, allocator); ok_cp {
+				push(vm, val_cp)
+				return false
+			}
+			fmt.eprintfln("Unknown ChildProcess member: %s", member)
+			os.exit(1)
 		case ^heap.Struct:
 			if val, has_field := x.fields[member]; has_field {
 				push(vm, val)
@@ -1647,6 +1747,32 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			}
 			if is_collection_module_tag(x.tag) {
 				return handle_collection_module_get_member(vm, x.tag, member)
+			}
+			if is_utils_module_tag(x.tag) {
+				return handle_utils_module_get_member(vm, x.tag, member, allocator)
+			}
+			if is_path_or_fs_module_tag(x.tag) {
+				return handle_path_or_fs_module_get_member(vm, x.tag, member, allocator)
+			}
+			if x.tag == "Sys#Module" {
+				if sval, ok_sys := eval_sys_property(vm, member, allocator); ok_sys {
+					if vm.comptime_aborted do return false
+					push(vm, sval)
+					return false
+				}
+				fmt.eprintfln("Unknown Sys member '%s'", member)
+				os.exit(1)
+			}
+			if x.tag == "Process#Module" {
+				if member == "toString" {
+					push(vm, types.Data{kind = string, value = "Process"})
+					return false
+				}
+				fmt.eprintfln("Unknown Process member '%s'", member)
+				os.exit(1)
+			}
+			if x.tag == "Time#Module" || x.tag == "DateTime#Module" {
+				return handle_time_or_datetime_get_member(vm, x.tag, member, allocator)
 			}
 			if err_prefix, is_emod := is_error_module_tag(x.tag); is_emod {
 				if member == "toString" {
@@ -1985,6 +2111,13 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 					push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 					return false
 				}
+				if x.type_name == "DateTime" || x.type_name == "ProcessResult" || x.type_name == "FileStat" || x.type_name == "DirEntry" || x.type_name == "RegexMatch" {
+					if fval, has_f := x.fields[method_name]; has_f {
+						_ = pop(vm, allocator)
+						push(vm, fval)
+						return false
+					}
+				}
 			}
 			if fn_val, has_field := x.fields[method_name]; has_field {
 				vm.stack[rec_idx] = fn_val
@@ -2005,6 +2138,24 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			}
 			if is_collection_module_tag(x.tag) {
 				return handle_collection_module_invoke(vm, x.tag, method_name, arity, allocator)
+			}
+			if is_utils_module_tag(x.tag) {
+				return handle_utils_module_invoke(vm, x.tag, method_name, arity, allocator)
+			}
+			if x.tag == "Path#Module" {
+				return handle_path_module_invoke(vm, method_name, arity, allocator)
+			}
+			if x.tag == "Fs#Module" {
+				return handle_fs_module_invoke(vm, method_name, arity, allocator)
+			}
+			if x.tag == "Sys#Module" {
+				return handle_sys_module_invoke(vm, method_name, arity, allocator)
+			}
+			if x.tag == "Process#Module" {
+				return handle_process_module_invoke(vm, method_name, arity, allocator)
+			}
+			if x.tag == "Time#Module" || x.tag == "DateTime#Module" {
+				return handle_time_or_datetime_invoke(vm, x.tag, method_name, arity, allocator)
 			}
 			if err_prefix, is_emod := is_error_module_tag(x.tag); is_emod {
 				args := make([]types.Data, arity, allocator)
@@ -2178,6 +2329,24 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 
 		case ^heap.Set:
 			return handle_set_invoke_method(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.Deque:
+			return handle_deque_invoke_method(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.PriorityQueue:
+			return handle_priority_queue_invoke(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.StringBuilder:
+			return handle_string_builder_invoke(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.Regex:
+			return handle_regex_invoke_method(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.FileHandle:
+			return handle_file_invoke_method(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.ChildProcess:
+			return handle_child_process_invoke(vm, receiver, x, method_name, arity, allocator)
 		}
 	}
 
@@ -2378,6 +2547,16 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 		if is_sta && is_stb {
 			return sets_equal(vm, sta, stb)
 		}
+		dqa, is_dqa := obj_a.(^heap.Deque)
+		dqb, is_dqb := obj_b.(^heap.Deque)
+		if is_dqa && is_dqb {
+			return deques_equal(vm, dqa, dqb)
+		}
+		rea, is_rea := obj_a.(^heap.Regex)
+		reb, is_reb := obj_b.(^heap.Regex)
+		if is_rea && is_reb {
+			return rea.pattern == reb.pattern && rea.flags == reb.flags
+		}
 		return false
 	}
 	return false
@@ -2427,7 +2606,7 @@ format_data :: proc(vm: ^VM, val: types.Data, allocator: mem.Allocator) -> strin
 			if is_bytes_module_tag(x.tag) {
 				return strings.clone("Bytes", allocator)
 			}
-			if is_collection_module_tag(x.tag) {
+			if is_collection_module_tag(x.tag) || is_utils_module_tag(x.tag) || is_path_or_fs_module_tag(x.tag) || is_sys_process_time_module_tag(x.tag) {
 				return strings.clone(x.tag[:strings.index_byte(x.tag, '#')], allocator)
 			}
 			if err_prefix, is_emod := is_error_module_tag(x.tag); is_emod {
@@ -2553,6 +2732,37 @@ format_data :: proc(vm: ^VM, val: types.Data, allocator: mem.Allocator) -> strin
 			return format_map(vm, x, allocator)
 		case ^heap.Set:
 			return format_set(vm, x, allocator)
+		case ^heap.Deque:
+			b := strings.builder_make(allocator)
+			fmt.sbprint(&b, "Deque(")
+			for i in 0 ..< x.count {
+				if i > 0 {
+					fmt.sbprint(&b, ", ")
+				}
+				fmt.sbprint(&b, format_data(vm, deque_get(x, i), allocator))
+			}
+			fmt.sbprint(&b, ")")
+			return strings.to_string(b)
+		case ^heap.PriorityQueue:
+			b := strings.builder_make(allocator)
+			fmt.sbprint(&b, "PriorityQueue(")
+			for i in 0 ..< len(x.elems) {
+				if i > 0 {
+					fmt.sbprint(&b, ", ")
+				}
+				fmt.sbprint(&b, format_data(vm, x.elems[i], allocator))
+			}
+			fmt.sbprint(&b, ")")
+			return strings.to_string(b)
+		case ^heap.StringBuilder:
+			return strings.clone_from_bytes(x.buf[:], allocator)
+		case ^heap.Regex:
+			return fmt.aprintf("Regex(/%s/%s)", x.pattern, x.flags, allocator = allocator)
+		case ^heap.FileHandle:
+			state_s := "closed" if x.closed else "open"
+			return fmt.aprintf("File(%s, %s)", x.path, state_s, allocator = allocator)
+		case ^heap.ChildProcess:
+			return fmt.aprintf("ChildProcess(pid=%d)", x.pid, allocator = allocator)
 		case ^heap.Closure:
 			return strings.clone("<closure>", allocator)
 		case ^heap.Cell:
@@ -2788,6 +2998,13 @@ materialize_const_rec :: proc(
 			_ = set_add_internal(vm, s, ev)
 		}
 		return r
+
+	case .Regex:
+		fl_str := utils.to_string(e.prim.value) if e.prim.kind == string else ""
+		re_ref, err_msg, ok_re := compile_regex_obj(vm, e.str_name, fl_str, allocator)
+		assert_msg(ok_re, err_msg, vm, allocator)
+		materialized[const_idx] = i64(re_ref.value.(types.ref))
+		return re_ref
 	}
 	return types.Data{}
 }
@@ -2953,7 +3170,15 @@ serialize_value_rec :: proc(
 		pool[my_idx] = heap.ConstEntry{kind = .Set, elems = elems[:]}
 		return my_idx, true
 
-	case ^heap.ArrayBuffer:
+	case ^heap.Regex:
+		pool[my_idx] = heap.ConstEntry{
+			kind     = .Regex,
+			prim     = types.Data{kind = string, value = strings.clone(x.flags, arena)},
+			str_name = strings.clone(x.pattern, arena),
+		}
+		return my_idx, true
+
+	case ^heap.ArrayBuffer, ^heap.Deque, ^heap.PriorityQueue, ^heap.StringBuilder, ^heap.FileHandle, ^heap.ChildProcess:
 		return -1, false
 	}
 	return -1, false

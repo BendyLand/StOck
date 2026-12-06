@@ -93,6 +93,8 @@ FuncScope :: struct {
 	captured_vars:        map[string]bool,
 	loop_break_labels:    [dynamic]string,
 	loop_continue_labels: [dynamic]string,
+	defer_scopes:         [dynamic][dynamic]^ast.StExpr,
+	loop_defer_depths:    [dynamic]int,
 }
 
 pkg_qual :: proc(pkg_id: string, name: string, arena: mem.Allocator) -> string {
@@ -589,6 +591,11 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 
 	// 5c. Invoke root package's `@main` entrypoint if present
 	if c.main_func_key != "" {
+		if md, has_md := c.top_funcs[c.main_func_key]; has_md && len(md.Params) == 1 {
+			st_emit(&c, .Push, types.data(i64(0), nil))
+			st_emit(&c, .MakeVariant, types.data("Sys#Module", arena))
+			st_emit(&c, .InvokeMethod, types.data("args:0", arena))
+		}
 		main_lbl := fmt.aprintf("top$%s", c.main_func_key, allocator = arena)
 		st_emit_jump(&c, .Call, main_lbl)
 		st_emit(&c, .Pop, nil)
@@ -665,6 +672,8 @@ make_func_scope :: proc(
 		captured_vars        = make(map[string]bool, allocator = arena),
 		loop_break_labels    = make([dynamic]string, 0, arena),
 		loop_continue_labels = make([dynamic]string, 0, arena),
+		defer_scopes         = make([dynamic][dynamic]^ast.StExpr, 0, arena),
+		loop_defer_depths    = make([dynamic]int, 0, arena),
 	}
 	push_block_scope(&fs, arena)
 	return fs
@@ -674,6 +683,7 @@ push_block_scope :: proc(fs: ^FuncScope, arena: mem.Allocator) {
 	append(&fs.scopes, make(map[string]LocalBinding, allocator = arena))
 	append(&fs.local_defs, make(map[string]ast.StMethodDecl, allocator = arena))
 	append(&fs.comptime_locals, make(map[string]int, allocator = arena))
+	append(&fs.defer_scopes, make([dynamic]^ast.StExpr, 0, arena))
 }
 
 pop_block_scope :: proc(fs: ^FuncScope) {
@@ -685,6 +695,54 @@ pop_block_scope :: proc(fs: ^FuncScope) {
 	}
 	if len(fs.comptime_locals) > 0 {
 		_ = builtin.pop(&fs.comptime_locals)
+	}
+	if len(fs.defer_scopes) > 0 {
+		_ = builtin.pop(&fs.defer_scopes)
+	}
+}
+
+has_active_defers :: proc(fs: ^FuncScope, from_depth: int) -> bool {
+	for i := len(fs.defer_scopes) - 1; i >= from_depth && i >= 0; i -= 1 {
+		if len(fs.defer_scopes[i]) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+emit_unwind_defers :: proc(c: ^StCompiler, fs: ^FuncScope, from_depth: int) {
+	if !has_active_defers(fs, from_depth) {
+		return
+	}
+	orig_outer := make([][]^ast.StExpr, len(fs.defer_scopes), c.arena)
+	for sc, idx in fs.defer_scopes {
+		snap := make([]^ast.StExpr, len(sc), c.arena)
+		copy(snap, sc[:])
+		orig_outer[idx] = snap
+	}
+
+	for sc_idx := len(orig_outer) - 1; sc_idx >= from_depth && sc_idx >= 0; sc_idx -= 1 {
+		snap := orig_outer[sc_idx]
+		for d_idx := len(snap) - 1; d_idx >= 0; d_idx -= 1 {
+			clear(&fs.defer_scopes)
+			for k in 0 ..= sc_idx {
+				sub := make([dynamic]^ast.StExpr, 0, c.arena)
+				limit := d_idx if k == sc_idx else len(orig_outer[k])
+				for m in 0 ..< limit {
+					append(&sub, orig_outer[k][m])
+				}
+				append(&fs.defer_scopes, sub)
+			}
+			emit_st_expr(c, fs, snap[d_idx])
+			st_emit(c, .Pop, nil)
+		}
+	}
+
+	clear(&fs.defer_scopes)
+	for snap in orig_outer {
+		restored := make([dynamic]^ast.StExpr, len(snap), c.arena)
+		copy(restored[:], snap)
+		append(&fs.defer_scopes, restored)
 	}
 }
 
@@ -1012,9 +1070,72 @@ is_known_io_member :: proc(io_tag: string, name: string) -> bool {
 		case "empty", "alloc", "of", "fromString", "fromSeq", "fromList", "fromArray", "fromHex":
 			return true
 		}
-	case "Map#Module", "MutableMap#Module", "Set#Module", "MutableSet#Module", "ArrayBuffer#Module":
+	case "Map#Module", "MutableMap#Module", "Set#Module", "MutableSet#Module", "ArrayBuffer#Module", "Deque#Module":
 		switch name {
 		case "empty", "of", "apply", "fromList", "fromSeq", "fill":
+			return true
+		}
+	case "PriorityQueue#Module":
+		switch name {
+		case "empty", "of", "apply", "min", "max", "by", "withComparator", "fromList", "fromSeq":
+			return true
+		}
+	case "StringBuilder#Module":
+		switch name {
+		case "empty", "of", "apply", "new", "withCapacity":
+			return true
+		}
+	case "Regex#Module":
+		switch name {
+		case "compile", "of", "apply", "mustCompile", "escape":
+			return true
+		}
+	case "Path#Module":
+		switch name {
+		case "separator", "separatorStr", "listSeparator", "join", "clean", "normalize",
+		     "dir", "parent", "base", "fileName", "stem", "ext", "extension",
+		     "withExt", "split", "isAbsolute", "isAbs", "rel", "relative", "match":
+			return true
+		}
+	case "Fs#Module":
+		switch name {
+		case "readString", "readBytes", "readLines", "writeString", "writeBytes",
+		     "appendString", "appendBytes", "open", "withFile",
+		     "exists", "isFile", "isDir", "isDirectory", "isSymlink",
+		     "stat", "lstat", "listDir", "readDir", "walkDir", "glob",
+		     "mkdir", "mkdirAll", "remove", "removeAll", "rename", "move", "copy", "copyFile",
+		     "canonicalize", "absPath", "symlink", "readLink",
+		     "createTempFile", "openTempFile", "createTempDir":
+			return true
+		}
+	case "SeekFrom#Module":
+		switch name {
+		case "Start", "Current", "End":
+			return true
+		}
+	case "Sys#Module":
+		switch name {
+		case "args", "exit", "env", "envOrElse", "envMap", "setEnv", "unsetEnv",
+		     "cwd", "chdir", "homeDir", "tempDir", "exePath",
+		     "os", "arch", "cpuCount", "pid", "ppid":
+			return true
+		}
+	case "Process#Module":
+		switch name {
+		case "run", "spawn", "shell":
+			return true
+		}
+	case "Time#Module":
+		switch name {
+		case "monoNanos", "monoMillis", "measure",
+		     "unixSeconds", "unixMillis", "unixNanos",
+		     "nowUtc", "nowLocal", "fromUnixMillis", "fromUnixSeconds", "parseIso8601",
+		     "sleepMs", "sleep", "sleepNanos":
+			return true
+		}
+	case "DateTime#Module":
+		switch name {
+		case "of", "apply", "fromUnixMillis", "fromUnixSeconds", "parseIso8601":
 			return true
 		}
 	case "IoError#Module", "NetError#Module":
@@ -1031,19 +1152,30 @@ resolve_builtin_io_handle :: proc(fs: ^FuncScope, name: string) -> (string, bool
 		}
 	}
 	switch target {
-	case "StdIn":       return "IO#StdIn", true
-	case "StdOut":      return "IO#StdOut", true
-	case "StdErr":      return "IO#StdErr", true
-	case "Console":     return "IO#Console", true
-	case "Math":        return "Math#Module", true
-	case "Bytes":       return "Bytes#Module", true
-	case "Map":         return "Map#Module", true
-	case "MutableMap":  return "MutableMap#Module", true
-	case "Set":         return "Set#Module", true
-	case "MutableSet":  return "MutableSet#Module", true
-	case "ArrayBuffer": return "ArrayBuffer#Module", true
-	case "IoError":     return "IoError#Module", true
-	case "NetError":    return "NetError#Module", true
+	case "StdIn":         return "IO#StdIn", true
+	case "StdOut":        return "IO#StdOut", true
+	case "StdErr":        return "IO#StdErr", true
+	case "Console":       return "IO#Console", true
+	case "Math":          return "Math#Module", true
+	case "Bytes":         return "Bytes#Module", true
+	case "Map":           return "Map#Module", true
+	case "MutableMap":    return "MutableMap#Module", true
+	case "Set":           return "Set#Module", true
+	case "MutableSet":    return "MutableSet#Module", true
+	case "ArrayBuffer":   return "ArrayBuffer#Module", true
+	case "Deque":         return "Deque#Module", true
+	case "PriorityQueue": return "PriorityQueue#Module", true
+	case "StringBuilder": return "StringBuilder#Module", true
+	case "Regex":         return "Regex#Module", true
+	case "Path":          return "Path#Module", true
+	case "Fs":            return "Fs#Module", true
+	case "SeekFrom":      return "SeekFrom#Module", true
+	case "Sys":           return "Sys#Module", true
+	case "Process":       return "Process#Module", true
+	case "Time":          return "Time#Module", true
+	case "DateTime":      return "DateTime#Module", true
+	case "IoError":       return "IoError#Module", true
+	case "NetError":      return "NetError#Module", true
 	}
 	return "", false
 }
@@ -2178,12 +2310,28 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt) {
 				st_emit(c, .Push, types.data(nil, nil))
 			}
 
+		case ast.StDeferStmt:
+			if len(fs.defer_scopes) > 0 {
+				append(&fs.defer_scopes[len(fs.defer_scopes) - 1], s.Body)
+			}
+			if is_last {
+				st_emit(c, .Push, types.data(nil, nil))
+			}
+
 		case ast.StExprStmt:
 			emit_st_expr(c, fs, s.Expr)
 			if !is_last {
 				st_emit(c, .Pop, nil)
 			}
 		}
+	}
+
+	cur_depth := len(fs.defer_scopes) - 1
+	if cur_depth >= 0 && len(fs.defer_scopes[cur_depth]) > 0 {
+		res_slot := alloc_slot(fs)
+		st_emit(c, .StoreLocal, types.data(i64(res_slot), nil))
+		emit_unwind_defers(c, fs, cur_depth)
+		st_emit(c, .LoadLocal, types.data(i64(res_slot), nil))
 	}
 }
 
@@ -2266,7 +2414,9 @@ emit_for_clauses :: proc(
 	if clause_idx >= len(clauses) {
 		append(&fs.loop_break_labels, outer_break_lbl)
 		append(&fs.loop_continue_labels, current_continue_lbl)
+		append(&fs.loop_defer_depths, len(fs.defer_scopes))
 		emit_st_expr(c, fs, body)
+		_ = builtin.pop(&fs.loop_defer_depths)
 		_ = builtin.pop(&fs.loop_break_labels)
 		_ = builtin.pop(&fs.loop_continue_labels)
 
@@ -2578,7 +2728,9 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		st_emit_jump(c, .JumpIfNot, end_lbl)
 		append(&fs.loop_break_labels, end_lbl)
 		append(&fs.loop_continue_labels, start_lbl)
+		append(&fs.loop_defer_depths, len(fs.defer_scopes))
 		emit_st_expr(c, fs, e.Body)
+		_ = builtin.pop(&fs.loop_defer_depths)
 		_ = builtin.pop(&fs.loop_break_labels)
 		_ = builtin.pop(&fs.loop_continue_labels)
 		st_emit(c, .Pop, nil)
@@ -2619,11 +2771,20 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		} else {
 			st_emit(c, .Push, types.data(nil, nil))
 		}
+		if has_active_defers(fs, 0) {
+			ret_slot := alloc_slot(fs)
+			st_emit(c, .StoreLocal, types.data(i64(ret_slot), nil))
+			emit_unwind_defers(c, fs, 0)
+			st_emit(c, .LoadLocal, types.data(i64(ret_slot), nil))
+		}
 		st_emit(c, .Return, nil)
 	case ast.StBreak:
 		if len(fs.loop_break_labels) == 0 {
 			fmt.eprintfln("%s: Compile error: 'break' outside of a loop", fs.filepath)
 			os.exit(1)
+		}
+		if len(fs.loop_defer_depths) > 0 {
+			emit_unwind_defers(c, fs, fs.loop_defer_depths[len(fs.loop_defer_depths) - 1])
 		}
 		st_emit_jump(c, .Jump, fs.loop_break_labels[len(fs.loop_break_labels) - 1])
 		st_emit(c, .Push, types.data(nil, nil))
@@ -2631,6 +2792,9 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		if len(fs.loop_continue_labels) == 0 {
 			fmt.eprintfln("%s: Compile error: 'continue' outside of a loop", fs.filepath)
 			os.exit(1)
+		}
+		if len(fs.loop_defer_depths) > 0 {
+			emit_unwind_defers(c, fs, fs.loop_defer_depths[len(fs.loop_defer_depths) - 1])
 		}
 		st_emit_jump(c, .Jump, fs.loop_continue_labels[len(fs.loop_continue_labels) - 1])
 		st_emit(c, .Push, types.data(nil, nil))
@@ -3092,7 +3256,9 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		}
 		if btag, is_bh := resolve_builtin_io_handle(fs, name); is_bh &&
 		   (btag == "Bytes#Module" || btag == "Map#Module" || btag == "MutableMap#Module" ||
-		    btag == "Set#Module" || btag == "MutableSet#Module" || btag == "ArrayBuffer#Module") {
+		    btag == "Set#Module" || btag == "MutableSet#Module" || btag == "ArrayBuffer#Module" ||
+		    btag == "Deque#Module" || btag == "PriorityQueue#Module" || btag == "StringBuilder#Module" ||
+		    btag == "Regex#Module" || btag == "DateTime#Module") {
 			st_emit(c, .Push, types.data(i64(0), nil))
 			st_emit(c, .MakeVariant, types.data(btag, c.arena))
 			for arg in call.Args {
@@ -3291,7 +3457,12 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		if mem_callee.Member == "copy" {
 			rec_qtype := infer_static_type_qkey(c, fs, nil, mem_callee.Object)
 			has_user_copy := false
-			if rec_qtype != "" {
+			if obj_id, is_oid := mem_callee.Object^.(ast.StIdent); is_oid && !is_shadowed(c, fs, obj_id.Name) {
+				if _, is_bh := resolve_builtin_io_handle(fs, obj_id.Name); is_bh {
+					has_user_copy = true
+				}
+			}
+			if rec_qtype != "" && !has_user_copy {
 				_, _, has_user_copy = find_method_on_qtype(c, rec_qtype, "copy")
 			}
 			if !has_user_copy {
@@ -3599,7 +3770,7 @@ resolve_variant_pattern_target :: proc(
 		if pat.EnumName == "Result" && (pat.TagName == "Ok" || pat.TagName == "Err") {
 			return fmt.aprintf("Result#%s", pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
 		}
-		if pat.EnumName == "IoError" || pat.EnumName == "NetError" {
+		if pat.EnumName == "IoError" || pat.EnumName == "NetError" || pat.EnumName == "SeekFrom" {
 			return fmt.aprintf("%s#%s", pat.EnumName, pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
 		}
 		if !pat.HasParens {
@@ -4035,6 +4206,8 @@ collect_free_mentions :: proc(
 				}
 				collect_free_mentions(s.Method.Body, def_inner, out, arena)
 			case ast.StTypeAliasStmt:
+			case ast.StDeferStmt:
+				collect_free_mentions(s.Body, inner, out, arena)
 			case ast.StExprStmt:
 				collect_free_mentions(s.Expr, inner, out, arena)
 			}
@@ -4114,6 +4287,8 @@ scan_captured_vars_in_expr :: proc(expr: ^ast.StExpr, captured: ^map[string]bool
 				collect_free_mentions(s.Method.Body, bound, captured, arena)
 				scan_captured_vars_in_expr(s.Method.Body, captured, arena)
 			case ast.StTypeAliasStmt:
+			case ast.StDeferStmt:
+				scan_captured_vars_in_expr(s.Body, captured, arena)
 			case ast.StExprStmt:
 				scan_captured_vars_in_expr(s.Expr, captured, arena)
 			}

@@ -46,7 +46,7 @@ is_const_deeply_immutable_rec :: proc(c: ^StCompiler, const_idx: int, seen: ^map
 
 	e := c.consts[const_idx]
 	switch e.kind {
-	case .Primitive:
+	case .Primitive, .Regex:
 		return true
 	case .Array, .Cell, .Bytes:
 		return false
@@ -77,7 +77,7 @@ is_const_deeply_immutable_rec :: proc(c: ^StCompiler, const_idx: int, seen: ^map
 				for f in cls_decl.Fields {
 					if f.IsVar || f.Init == nil do return false
 				}
-			} else {
+			} else if tname != "DateTime" && tname != "RegexMatch" {
 				return false
 			}
 		}
@@ -191,6 +191,8 @@ has_external_mutation :: proc(expr: ^ast.StExpr, local_bound: map[string]bool, a
 				if has_external_mutation(s.Method.Body, def_inner, arena) do return true
 			case ast.StTypeAliasStmt:
 				// compile-time type alias only
+			case ast.StDeferStmt:
+				if has_external_mutation(s.Body, inner, arena) do return true
 			case ast.StExprStmt:
 				if has_external_mutation(s.Expr, inner, arena) do return true
 			}
@@ -276,6 +278,8 @@ uses_mutable_pkg_var :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) 
 			case ast.StLocalDefStmt:
 				if uses_mutable_pkg_var(c, fs, s.Method.Body) do return true
 			case ast.StTypeAliasStmt:
+			case ast.StDeferStmt:
+				if uses_mutable_pkg_var(c, fs, s.Body) do return true
 			case ast.StExprStmt:
 				if uses_mutable_pkg_var(c, fs, s.Expr) do return true
 			}
@@ -300,12 +304,15 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 
 	for name in mentions {
 		switch name {
-		case "println", "print", "printf", "eprintln", "eprint", "eprintf", "readLine", "StdIn", "StdOut", "StdErr", "Console":
+		case "println", "print", "printf", "eprintln", "eprint", "eprintf", "readLine",
+		     "StdIn", "StdOut", "StdErr", "Console", "Fs", "Process":
 			return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), false
 		}
 		if name == "__str" || name == "Math" || name == "List" || name == "Array" || name == "Some" || name == "None" ||
 		   name == "Ok" || name == "Err" || name == "Result" || name == "IoError" || name == "NetError" ||
-		   name == "Bytes" || name == "Map" || name == "MutableMap" || name == "Set" || name == "MutableSet" || name == "ArrayBuffer" {
+		   name == "Bytes" || name == "Map" || name == "MutableMap" || name == "Set" || name == "MutableSet" ||
+		   name == "ArrayBuffer" || name == "Deque" || name == "PriorityQueue" || name == "StringBuilder" ||
+		   name == "Regex" || name == "Path" || name == "DateTime" || name == "Time" || name == "Sys" || name == "SeekFrom" {
 			continue
 		}
 		if btag, is_bh := resolve_builtin_io_handle(fs, name); is_bh && !strings.has_prefix(btag, "IO#") {

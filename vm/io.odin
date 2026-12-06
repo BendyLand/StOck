@@ -807,6 +807,8 @@ extract_seq_slice :: proc(vm: ^VM, d: types.Data, allocator: mem.Allocator) -> [
 		return x[:]
 	case ^heap.ArrayBuffer:
 		return x.elems[:]
+	case ^heap.Deque:
+		return deque_to_slice(x, allocator)
 	}
 	assert_msg(false, "Expected List or Array argument", vm, allocator)
 	return nil

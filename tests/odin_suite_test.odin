@@ -1,0 +1,683 @@
+package tests
+
+import "core:mem"
+import "core:mem/virtual"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:testing"
+
+import "../ast"
+import "../compile"
+import inst "../instructions"
+import "../parser"
+import "../tokens"
+import "../types"
+import "../utils"
+import "../vm"
+
+// ============================================================================
+// Isolated, Thread-Safe, Leak-Clean Test Harness for `odin test`
+// ============================================================================
+
+TestHarness :: struct {
+	arena:   ^virtual.Arena,
+	alloc:   mem.Allocator,
+	tmp_dir: string,
+}
+
+init_test_harness :: proc(t: ^testing.T) -> TestHarness {
+	arena := utils.make_arena()
+	alloc := virtual.arena_allocator(arena)
+	tmp_dir, err := os.make_directory_temp("", "stock-odin-suite-", alloc)
+	testing.expectf(t, err == nil, "Failed to create isolated test directory: %v", err)
+	return TestHarness{
+		arena   = arena,
+		alloc   = alloc,
+		tmp_dir = tmp_dir,
+	}
+}
+
+destroy_test_harness :: proc(h: ^TestHarness) {
+	if h.tmp_dir != "" {
+		_ = os.remove_all(h.tmp_dir)
+	}
+	ast.free_allocated_dyn_arrs()
+	compile.free_allocated_dyn_arrs()
+	inst.free_allocated_dyn_arrs()
+	vm.free_allocated_dyn_arrs()
+	parser.free_allocated_dyn_arrs()
+	tokens.free_allocated_dyn_arrs()
+	virtual.arena_free_all(h.arena)
+	virtual.arena_destroy(h.arena)
+	free(h.arena)
+}
+
+run_stock_snippet :: proc(
+	t: ^testing.T,
+	h: ^TestHarness,
+	filename: string,
+	source: string,
+	stdin_str: Maybe(string) = nil,
+	cli_args: []string = nil,
+	via_star: bool = false,
+) -> string {
+	src_path, _ := filepath.join({h.tmp_dir, filename}, h.alloc)
+	werr := os.write_entire_file_from_string(src_path, source)
+	testing.expectf(t, werr == nil, "Failed to write snippet '%s': %v", src_path, werr)
+
+	target_path := src_path
+	if via_star {
+		star_path, _ := filepath.join({h.tmp_dir, strings.concatenate({filename, ".star"}, h.alloc)}, h.alloc)
+		target_path = compile.compile_to_star(src_path, star_path, h.alloc)
+	}
+
+	bundle := compile.load_or_compile_target(target_path, h.alloc)
+	defer delete(bundle.methods)
+
+	state := vm.VM{
+		program               = bundle.bytecode,
+		methods               = bundle.methods,
+		const_pool            = bundle.consts,
+		stdin_override        = stdin_str,
+		capture_stdout        = true,
+		keep_alive_after_halt = true,
+		program_args          = cli_args,
+	}
+	vm.run_vm(&state, h.alloc)
+	out := strings.clone(string(state.captured_stdout[:]), h.alloc)
+	state.keep_alive_after_halt = false
+	vm.destroy_vm_state(&state)
+	return out
+}
+
+// ============================================================================
+// 1. Lexer & Indentation Suite
+// ============================================================================
+
+@(test)
+test_suite_lexer_and_indentation :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `package demo
+
+/* outer /* nested */ comment */
+def compute(` + "`type`" + `: Int): Long =
+	defer cleanup()
+	val hex = 0xFF_00L
+	val bin = 0b1010_0101
+	hex + bin
+`
+	toks := tokens.lex(src, h.alloc, "lex_check.st")
+	defer free(toks)
+
+	testing.expect(t, len(toks^) > 15, "Expected non-trivial token stream")
+	testing.expect_value(t, toks[0].kind, tokens.TokenKind.KwPackage)
+	testing.expect_value(t, toks[1].lexeme, "demo")
+
+	saw_backtick := false
+	saw_defer := false
+	saw_indent := false
+	saw_dedent := false
+	for tk in toks^ {
+		if tk.is_backtick && tk.lexeme == "type" do saw_backtick = true
+		if tk.kind == .KwDefer do saw_defer = true
+		if tk.kind == .Indent do saw_indent = true
+		if tk.kind == .Dedent do saw_dedent = true
+	}
+	testing.expect(t, saw_backtick, "Expected backtick-escaped identifier token")
+	testing.expect(t, saw_defer, "Expected KwDefer token")
+	testing.expect(t, saw_indent && saw_dedent, "Expected Indent and Dedent tokens")
+}
+
+// ============================================================================
+// 2. Parser & AST Construction Suite
+// ============================================================================
+
+@(test)
+test_suite_parser_and_ast :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `package demo
+import std.fs.{Fs, SeekFrom}
+
+enum Expr:
+	case Lit(v: Int)
+	case Add(a: Expr, b: Expr)
+
+@main def run(args: List[String]): Unit =
+	defer println("done")
+	val xs = List(1, 2, 3).map(_ * 2)
+`
+	p_file, _ := filepath.join({h.tmp_dir, "ast_test.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(p_file, src)
+
+	prog := parser.parse_file(p_file, h.alloc)
+	testing.expect_value(t, prog.PackageName, "demo")
+	testing.expect_value(t, len(prog.Imports), 1)
+	testing.expect_value(t, len(prog.Decls), 2)
+
+	ed, is_enum := prog.Decls[0].(ast.StEnumDecl)
+	testing.expect(t, is_enum, "First top-level declaration should be StEnumDecl")
+	testing.expect_value(t, ed.Name, "Expr")
+	testing.expect_value(t, len(ed.Cases), 2)
+
+	md, is_meth := prog.Decls[1].(ast.StMethodDecl)
+	testing.expect(t, is_meth && md.IsMain, "Second top-level declaration should be @main StMethodDecl")
+	testing.expect_value(t, len(md.Params), 1)
+	blk, is_blk := md.Body^.(ast.StBlock)
+	testing.expect(t, is_blk && len(blk.Stmts) == 2, "Expected 2 statements in @main body")
+	_, is_defer := blk.Stmts[0].(ast.StDeferStmt)
+	testing.expect(t, is_defer, "First statement in @main body should be StDeferStmt")
+}
+
+// ============================================================================
+// 3. Stack VM Opcode & Frame Dispatch Suite
+// ============================================================================
+
+@(test)
+test_suite_vm_opcodes_and_frames :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	// Verify stack manipulation, arithmetic, call/return, and stdout capture
+	a := types.data(i64(15), nil)
+	b := types.data(i64(27), nil)
+	labeled := []^inst.LabeledInstruction{
+		inst.instruction(.Push, a, h.alloc),
+		inst.instruction(.Push, b, h.alloc),
+		inst.str_to_labeled_inst("entry", h.alloc),
+		inst.instruction(.Call, types.data("add_fn", h.alloc), h.alloc),
+		inst.instruction(.Halt, nil, h.alloc),
+		inst.str_to_labeled_inst("add_fn", h.alloc),
+		inst.instruction(.Add, nil, h.alloc),
+		inst.instruction(.Return, nil, h.alloc),
+	}
+	bc := inst.resolve_labels(labeled, h.alloc)
+	state := vm.VM{
+		program               = bc,
+		keep_alive_after_halt = true,
+	}
+	vm.run_vm(&state, h.alloc)
+	testing.expect_value(t, state.sp, 1)
+	testing.expect_value(t, state.stack[0].value.(i64), i64(42))
+	state.keep_alive_after_halt = false
+	vm.destroy_vm_state(&state)
+}
+
+// ============================================================================
+// 4. Classes, Case Classes, Traits, Enums & Pattern Matching Suite
+// ============================================================================
+
+@(test)
+test_suite_oop_traits_and_pattern_matching :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `
+trait Measurable:
+	def scale: Int = 2
+	def metric(): Int
+
+case class Vec2(x: Int, y: Int) extends Measurable:
+	override def metric(): Int = (x + y) * scale
+
+enum Tree:
+	case Leaf(v: Int)
+	case Node(left: Tree, right: Tree)
+
+	def sum: Int = this match
+		case Tree.Leaf(v)    => v
+		case Tree.Node(l, r) => l.sum + r.sum
+
+@main def run(): Unit =
+	val v1 = Vec2(3, 4)
+	val v2 = v1.copy(y = 10)
+	val t = Tree.Node(Tree.Leaf(5), Tree.Node(Tree.Leaf(7), Tree.Leaf(8)))
+	println(s"${v1.metric()}:${v2.metric()}:${v1 == Vec2(3, 4)}:${t.sum}")
+`
+	out := run_stock_snippet(t, &h, "oop.st", src, via_star = true)
+	testing.expect_value(t, strings.trim_space(out), "14:26:true:20")
+}
+
+// ============================================================================
+// 5. Closures, Upvalue Cells, Loops, & Block-Scoped `defer` Suite
+// ============================================================================
+
+@(test)
+test_suite_closures_loops_and_defer :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `
+def makeCounter(start: Int): () => Int =
+	var n = start
+	() =>
+		n += 1
+		n
+
+def traceDefer(early: Boolean): String =
+	val log = ArrayBuffer.empty[String]
+	def inner(): Int =
+		defer log.append("fn")
+		val v = {
+			defer log.append("b1")
+			defer log.append("b2")
+			if early then return 99
+			10
+		}
+		for i <- 0 until 3 do
+			defer log.append(s"L$i")
+			if i == 1 then break
+		v + 1
+	val res = inner()
+	s"$res:${log.mkString(",")}"
+
+@main def run(): Unit =
+	val c = makeCounter(10)
+	val cVals = List(c(), c(), c()).mkString("-")
+	val sq = for x <- 1 to 5 if x % 2 == 1 yield x * x
+	println(s"$cVals|${sq.mkString(",")}|${traceDefer(false)}|${traceDefer(true)}")
+`
+	out := run_stock_snippet(t, &h, "closures_defer.st", src, via_star = true)
+	testing.expect_value(
+		t,
+		strings.trim_space(out),
+		"11-12-13|1,9,25|11:b2,b1,L0,L1,fn|99:b2,b1,fn",
+	)
+}
+
+// ============================================================================
+// 6. Multi-Package Resolution & `.star` Archive Wire Format Suite
+// ============================================================================
+
+@(test)
+test_suite_packages_and_star_archive :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	math_dir, _ := filepath.join({h.tmp_dir, "geom"}, h.alloc)
+	app_dir, _ := filepath.join({h.tmp_dir, "app"}, h.alloc)
+	_ = os.make_directory_all(math_dir)
+	_ = os.make_directory_all(app_dir)
+
+	geom_file, _ := filepath.join({math_dir, "rect.st"}, h.alloc)
+	app_file, _ := filepath.join({app_dir, "main.st"}, h.alloc)
+
+	_ = os.write_entire_file_from_string(geom_file, `package geom
+private def bonus(): Int = 5
+case class Rect(w: Int, h: Int):
+	def area(): Int = w * h + bonus()
+`)
+	_ = os.write_entire_file_from_string(app_file, `package main
+import g "../geom"
+@main def run(): Unit =
+	println(g.Rect(4, 6).area())
+`)
+
+	star_out, _ := filepath.join({h.tmp_dir, "app_bundle.star"}, h.alloc)
+	written := compile.compile_to_star(app_dir, star_out, h.alloc)
+	testing.expect_value(t, written, star_out)
+
+	raw_star, rerr := os.read_entire_file_from_path(star_out, h.alloc)
+	testing.expectf(t, rerr == nil && len(raw_star) >= 8, "Failed reading .star output: %v", rerr)
+	testing.expect(t, inst.has_star_magic(raw_star), "Missing STAR header magic")
+	testing.expect_value(t, raw_star[4], u8(1))
+
+	bundle := compile.load_or_compile_target(star_out, h.alloc)
+	defer delete(bundle.methods)
+	state := vm.VM{
+		program               = bundle.bytecode,
+		methods               = bundle.methods,
+		const_pool            = bundle.consts,
+		capture_stdout        = true,
+		keep_alive_after_halt = true,
+	}
+	vm.run_vm(&state, h.alloc)
+	testing.expect_value(t, strings.trim_space(string(state.captured_stdout[:])), "29")
+	state.keep_alive_after_halt = false
+	vm.destroy_vm_state(&state)
+}
+
+// ============================================================================
+// 7. Compile-Time (`comptime`) Folding & Constant Pool Serialization Suite
+// ============================================================================
+
+@(test)
+test_suite_comptime_folding :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `
+val CT_FIB = comptime:
+	var a = 0
+	var b = 1
+	for _ <- 0 until 10 do
+		val next = a + b
+		a = b
+		b = next
+	a
+
+val CT_BYTES = comptime Bytes.fromHex("DEADBEEF").unwrap
+val CT_MAP = Map(("k1", 100), ("k2", 200))
+val CT_SET = Set("x", "y")
+val CT_RE = comptime Regex.compile("^item-([0-9]+)$").unwrap
+val CT_PATH = comptime Path.join("dir", "sub", "../file.st")
+val CT_DT = comptime DateTime.parseIso8601("2026-05-01T12:30:00.000Z").unwrap
+
+@main def run(): Unit =
+	println(s"$CT_FIB|${CT_BYTES.toHex}|${CT_MAP("k2")}|${CT_SET("x")}|${CT_RE.isMatch("item-42")}|$CT_PATH|${CT_DT.year}-${CT_DT.month}")
+`
+	src_path, _ := filepath.join({h.tmp_dir, "ct.st"}, h.alloc)
+	star_path, _ := filepath.join({h.tmp_dir, "ct.star"}, h.alloc)
+	_ = os.write_entire_file_from_string(src_path, src)
+	_ = compile.compile_to_star(src_path, star_path, h.alloc)
+
+	bc, methods, consts := inst.read_star_file(star_path, h.alloc)
+	defer delete(methods)
+
+	saw_bytes := false
+	saw_map := false
+	saw_set := false
+	saw_regex := false
+	for ce in consts {
+		#partial switch ce.kind {
+		case .Bytes: saw_bytes = true
+		case .Map:   saw_map = true
+		case .Set:   saw_set = true
+		case .Regex: saw_regex = true
+		}
+	}
+	testing.expect(t, saw_bytes && saw_map && saw_set && saw_regex, "Expected Bytes, Map, Set, and Regex entries in .star constant pool")
+
+	state := vm.VM{
+		program               = bc,
+		methods               = methods,
+		const_pool            = consts,
+		capture_stdout        = true,
+		keep_alive_after_halt = true,
+	}
+	vm.run_vm(&state, h.alloc)
+	testing.expect_value(t, strings.trim_space(string(state.captured_stdout[:])), "55|deadbeef|200|true|true|dir/file.st|2026-5")
+	state.keep_alive_after_halt = false
+	vm.destroy_vm_state(&state)
+}
+
+// ============================================================================
+// 8. Standard Stream I/O & Printf Formatting Suite
+// ============================================================================
+
+@(test)
+test_suite_stdio_and_formatting :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `
+@main def run(): Unit =
+	val name = StdIn.readLine()
+	val count = StdIn.readInt()
+	val price = StdIn.readDouble()
+	val buf = StdOut.buffer()
+	buf.printf("%-5s|%04d|%+07.2f|%x|%o|%b|%c|%t|100%%", name, count, price, 254, 63, 13, 'Z', true)
+	StdOut.writeBytes(Bytes.fromString("RAW:"))
+	println(buf.output)
+`
+	out := run_stock_snippet(t, &h, "stdio_fmt.st", src, stdin_str = "item\n7\n12.5\n")
+	testing.expect_value(t, strings.trim_space(out), "RAW:item |0007|+012.50|fe|77|1101|Z|true|100%")
+}
+
+// ============================================================================
+// 9. Math Built-in Module Suite
+// ============================================================================
+
+@(test)
+test_suite_math_module :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `
+import std.math.*
+
+@main def run(): Unit =
+	assert(abs(-9) == 9 && abs(-2.5) == 2.5, "abs")
+	assert(clamp(15, 0, 10) == 10 && signum(-8) == -1, "clamp/signum")
+	assert(hypot(3.0, 4.0) == 5.0 && powInt(2, 10) == 1024, "hypot/powInt")
+	assert(rint(2.5) == 2.0 && rint(3.5) == 4.0 && round(2.5) == 3, "rint/round")
+	assert(floorDiv(-7, 3) == -3 && floorMod(-7, 3) == 2, "floorDiv/floorMod")
+	assert(gcd(48, 18) == 6 && lcm(12, 18) == 36, "gcd/lcm")
+	assert(bitCount(0b101101) == 4 && trailingZeros(40) == 3, "bits")
+	Math.setSeed(99L)
+	val a = Math.randomInt(1000)
+	Math.setSeed(99L)
+	assert(a == Math.randomInt(1000), "seeded PRNG")
+	println("math-ok")
+`
+	out := run_stock_snippet(t, &h, "math.st", src)
+	testing.expect_value(t, strings.trim_space(out), "math-ok")
+}
+
+// ============================================================================
+// 10. Result, Error ADTs, Safe Parsers, & Native Bytes Suite
+// ============================================================================
+
+@(test)
+test_suite_result_errors_and_bytes :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `
+import std.errors.{IoError, NetError}
+
+@main def run(): Unit =
+	val r1: Result[Int, String] = Ok(21)
+	val r2: Result[Int, String] = Err("bad")
+	assert(r1.map(_ * 2).unwrap == 42 && r2.getOrElse(9) == 9, "Result combinators")
+	assert(IoError.NotFound("x").kind == "NotFound" && NetError.TimedOut("t").message == "t", "Error ADTs")
+	assert(" -42 ".toIntOpt == Some(-42) && "nan".toIntOpt == None && "true".toBooleanOpt == Some(true), "Safe parsers")
+
+	val b = Bytes.alloc(16)
+	b.writeU16BE(0, 0xABCD)
+	b.writeI32LE(2, -98765)
+	b.writeF64BE(6, 3.125)
+	assert(b.readU16BE(0) == 0xABCD && b.readI32LE(2) == -98765 && b.readF64BE(6) == 3.125, "Bytes endian R/W")
+	assert(Bytes(0xFF).decodeUtf8.isErr && Bytes.fromString("ok").toHex == "6f6b", "Bytes UTF-8/hex")
+	println("bytes-ok")
+`
+	out := run_stock_snippet(t, &h, "bytes_res.st", src)
+	testing.expect_value(t, strings.trim_space(out), "bytes-ok")
+}
+
+// ============================================================================
+// 11. Collections, Deque, PriorityQueue, StringBuilder, Text Ops, & GC Suite
+// ============================================================================
+
+@(test)
+test_suite_collections_text_and_gc :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `
+case class Key(a: Int, b: String)
+
+@main def run(): Unit =
+	val mm = MutableMap.empty[Key, Int]
+	mm(Key(1, "x")) = 10
+	mm(Key(1, "x")) += 5
+	assert(mm(Key(1, "x")) == 15, "MutableMap case-class key")
+
+	val s = Set(1, 2, 3).union(Set(3, 4)).intersect(Set(2, 4, 8))
+	assert(s == Set(4, 2), "Set ops")
+
+	val dq = Deque(2, 3)
+	dq.pushFront(1).pushBack(4)
+	assert(dq.popFront() == 1 && dq.popBack() == 4 && dq.toList == List(2, 3), "Deque")
+
+	val pq = PriorityQueue(9, 1, 5, 3)
+	assert(pq.drainToList() == List(1, 3, 5, 9), "PriorityQueue")
+
+	val sb = StringBuilder()
+	sb.append("ab").appendChar('c').reverse()
+	assert(sb.toString == "cba", "StringBuilder")
+
+	assert("  a,b,c  ".trim.split(",").map(_.toUpperCase) == List("A", "B", "C"), "String/Seq ops")
+
+	// Trigger mark-and-sweep GC cycles while holding live collection roots
+	var acc = 0
+	for i <- 0 until 5500 do
+		val transient = List(i, i + 1).map(_ + 1)
+		acc += transient.head - 1
+	assert(acc == (5499 * 5500) / 2 && mm(Key(1, "x")) == 15, "GC root preservation")
+	println("collections-gc-ok")
+`
+	out := run_stock_snippet(t, &h, "col_gc.st", src)
+	testing.expect_value(t, strings.trim_space(out), "collections-gc-ok")
+}
+
+// ============================================================================
+// 12. Regex Module Suite
+// ============================================================================
+
+@(test)
+test_suite_regex_module :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `
+import std.regex.{Regex}
+
+@main def run(): Unit =
+	assert(Regex.compile("[bad").isErr, "Invalid regex")
+	val re = Regex.compile("([a-z]+)-([0-9]+)", "i").unwrap
+	assert(re.isMatch("item AB-99!") && re.isFullMatch("AB-99"), "isMatch/isFullMatch")
+	val hits = re.findAll("x=a-1 y=BB-22")
+	assert(hits.length == 2 && hits.head.groups == List("a", "1"), "findAll/groups")
+	assert(re.replaceAll("a-1 and b-2", "$2:$1") == "1:a and 2:b", "replaceAll")
+	val lit = Regex.escape("a+b.c?")
+	assert(Regex.compile(lit).unwrap.isFullMatch("a+b.c?"), "escape")
+	println("regex-ok")
+`
+	out := run_stock_snippet(t, &h, "regex.st", src)
+	testing.expect_value(t, strings.trim_space(out), "regex-ok")
+}
+
+// ============================================================================
+// 13. Path & Filesystem + Streaming File Handles Suite
+// ============================================================================
+
+@(test)
+test_suite_path_and_filesystem :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `
+import std.path.{Path}
+import std.fs.{Fs, SeekFrom}
+
+@main def run(): Unit =
+	assert(Path.join("x", "y", "../z/doc.md") == "x/z/doc.md", "Path.join")
+	assert(Path.withExt("x/doc.md", ".html") == "x/doc.html", "Path.withExt")
+
+	val root = Fs.createTempDir("stock-fs-suite-").unwrap
+	defer { val _ = Fs.removeAll(root) }
+
+	val sub = Path.join(root, "sub")
+	assert(Fs.mkdirAll(sub).isOk, "mkdirAll")
+	val fpath = Path.join(sub, "data.txt")
+	assert(Fs.writeString(fpath, "alpha\nbeta\n").isOk, "writeString")
+
+	val line1 = Fs.withFile(fpath, "r", f => f.readLineOpt().unwrap.getOrElse("")).unwrap
+	assert(line1 == "alpha", "Fs.withFile")
+
+	val rw = Fs.open(fpath, "r+").unwrap
+	defer { val _ = rw.close() }
+	val _ = rw.seek(0, SeekFrom.End)
+	val _ = rw.writeLine("gamma")
+	val _ = rw.seek(0, SeekFrom.Start)
+	assert(rw.readLines().unwrap == List("alpha", "beta", "gamma"), "seek/writeLine/readLines")
+
+	val copied = Path.join(root, "copy.txt")
+	assert(Fs.copy(fpath, copied).isOk && Fs.stat(copied).unwrap.isFile, "copy/stat")
+	assert(Fs.listDir(sub).unwrap.length == 1 && Fs.glob(Path.join(sub, "*.txt")).unwrap.length == 1, "listDir/glob")
+	assert(Fs.readString(Path.join(root, "nope.txt")).unwrapErr.kind == "NotFound", "NotFound")
+	println("fs-ok")
+`
+	out := run_stock_snippet(t, &h, "fs.st", src)
+	testing.expect_value(t, strings.trim_space(out), "fs-ok")
+}
+
+// ============================================================================
+// 14. Sys, Process, & Time / DateTime Suite
+// ============================================================================
+
+@(test)
+test_suite_sys_process_and_time :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `
+import std.os.{Sys}
+import std.process.{Process}
+import std.time.{Time, DateTime}
+
+@main def run(args: List[String]): Unit =
+	assert(args == List("one", "two") && Sys.args == args, "CLI args")
+	assert(Sys.cpuCount >= 1 && Sys.pid > 0 && Sys.cwd().isOk, "Sys props")
+
+	val res = Process.run(List("sh", "-c", "tr a-z A-Z"), None, Map.empty, "hello").unwrap
+	assert(res.exitCode == 0 && res.stdout == "HELLO", "Process.run")
+
+	val child = Process.spawn(List("sh", "-c", "read x; printf 'ok:%s' \"$x\"")).unwrap
+	val _ = child.stdin.writeLine("42")
+	val _ = child.stdin.close()
+	val out = child.stdout.readString().unwrap
+	val _ = child.stdout.close()
+	val _ = child.stderr.close()
+	assert(child.wait() == Ok(0) && out == "ok:42", "Process.spawn")
+
+	val dt = DateTime.parseIso8601("2026-12-06T15:30:00.500-05:00").unwrap
+	assert(dt.year == 2026 && dt.offsetMinutes == -300 && dt.toIso8601 == "2026-12-06T15:30:00.500-05:00", "DateTime")
+	val (v, ms) = Time.measure(() => 7 * 6)
+	assert(v == 42 && ms >= 0.0 && Time.monoNanos() >= 0L, "Time.measure")
+	println("sys-proc-time-ok")
+`
+	cli := []string{"one", "two"}
+	out := run_stock_snippet(t, &h, "sys_time.st", src, cli_args = cli)
+	testing.expect_value(t, strings.trim_space(out), "sys-proc-time-ok")
+}
+
+// ============================================================================
+// 15. Examples Regression Suite (examples/example1.st .. example4.st)
+// ============================================================================
+
+@(test)
+test_suite_examples_regression :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	example_files := []string{
+		"examples/example1.st",
+		"examples/example2.st",
+		"examples/example3.st",
+		"examples/example4.st",
+	}
+	for ex in example_files {
+		if !os.exists(ex) {
+			continue
+		}
+		bundle := compile.load_or_compile_target(ex, h.alloc)
+		state := vm.VM{
+			program               = bundle.bytecode,
+			methods               = bundle.methods,
+			const_pool            = bundle.consts,
+			capture_stdout        = true,
+			keep_alive_after_halt = true,
+		}
+		vm.run_vm(&state, h.alloc)
+		testing.expectf(t, len(state.captured_stdout) > 0, "Expected non-empty output from %s", ex)
+		state.keep_alive_after_halt = false
+		vm.destroy_vm_state(&state)
+		delete(bundle.methods)
+	}
+}

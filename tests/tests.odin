@@ -1351,6 +1351,9 @@ using import graph
 
 	// 10. Test Result, IoError/NetError, Bytes, Map/Set/ArrayBuffer, String/Char/Seq ops, & VM GC
 	test_stdlib_foundations_and_collections(arena)
+
+	// 11. Test defer, Deque, PriorityQueue, StringBuilder, Regex, Path, Fs/File, Sys, Process, & Time
+	test_stdlib_utils_fs_sys_time(arena)
 }
 
 test_star_archive_roundtrip :: proc(arena: mem.Allocator) {
@@ -1956,6 +1959,182 @@ def parsePort(raw: String): Result[Int, IoError] =
 		program    = bundle.bytecode,
 		methods    = bundle.methods,
 		const_pool = bundle.consts,
+	}
+	vm.run_vm(&state, arena)
+}
+
+test_stdlib_utils_fs_sys_time :: proc(arena: mem.Allocator) {
+	p2_src := `
+import std.collections.{Deque, PriorityQueue, Map, ArrayBuffer}
+import std.text.{StringBuilder}
+import std.regex.{Regex}
+import std.path.{Path}
+import std.fs.{Fs, SeekFrom}
+import std.os.{Sys}
+import std.process.{Process}
+import std.time.{Time, DateTime}
+
+val CT_KV_RE = comptime Regex.compile("([a-z]+)=([0-9]+)", "i").unwrap
+val CT_NORM_PATH = comptime Path.join("alpha", "beta", "../gamma/archive.tar.gz")
+val CT_DT = comptime DateTime.parseIso8601("2026-12-06T15:02:44.250-05:00").unwrap
+
+def testDeferEarlyReturn(log: ArrayBuffer[String], triggerEarly: Boolean): Int =
+	defer log.append("fn-exit")
+	val blockVal = {
+		defer log.append("inner-1")
+		defer log.append("inner-2")
+		if triggerEarly then
+			return 77
+		10
+	}
+	log.append("after-block")
+	blockVal + 5
+
+@main def runPhase2Test(cliArgs: List[String]): Unit =
+	// 1. CLI args & @main(args)
+	assert(cliArgs == List("--mode=fast", "target.txt") && Sys.args == cliArgs, "CLI args mismatch")
+
+	// 2. Block-scoped defer (normal exit, early return, break, continue)
+	val log1 = ArrayBuffer.empty[String]
+	val rNorm = testDeferEarlyReturn(log1, false)
+	assert(rNorm == 15 && log1.toList == List("inner-2", "inner-1", "after-block", "fn-exit"), "defer normal flow failed")
+
+	val log2 = ArrayBuffer.empty[String]
+	val rEarly = testDeferEarlyReturn(log2, true)
+	assert(rEarly == 77 && log2.toList == List("inner-2", "inner-1", "fn-exit"), "defer early return failed")
+
+	val loopLog = ArrayBuffer.empty[String]
+	for i <- 0 until 4 do
+		defer loopLog.append("iter-" + i.toString)
+		if i == 1 then continue
+		if i == 2 then break
+		loopLog.append("body-" + i.toString)
+	assert(loopLog.toList == List("body-0", "iter-0", "iter-1", "iter-2"), "defer loop break/continue failed")
+
+	// 3. Deque, PriorityQueue, & StringBuilder
+	val dq = Deque(20, 30)
+	dq.pushFront(10).pushBack(40)
+	assert(dq.size == 4 && dq.peekFront == 10 && dq.peekBack == 40, "Deque push/peek failed")
+	assert(dq.popFront() == 10 && dq.popBack() == 40 && dq.toList == List(20, 30), "Deque pop failed")
+	for k <- 0 until 20 do dq.pushBack(k * 10)
+	dq(0) = 999
+	assert(dq(0) == 999 && dq.size == 22, "Deque ring-buffer growth / indexing failed")
+
+	val minPq = PriorityQueue(40, 10, 30, 20)
+	minPq.push(5)
+	assert(minPq.peek == 5 && minPq.toList == List(5, 10, 20, 30, 40) && minPq.size == 5, "Min PriorityQueue failed")
+	assert(minPq.pop() == 5 && minPq.drainToList() == List(10, 20, 30, 40) && minPq.isEmpty, "PriorityQueue drain failed")
+
+	val maxPq = PriorityQueue.max(3, 9, 1, 7)
+	assert(maxPq.drainToList() == List(9, 7, 3, 1), "Max PriorityQueue failed")
+
+	val customPq = PriorityQueue.withComparator((a: (String, Int), b: (String, Int)) => a._2 - b._2)
+	customPq.push(("low", 50)).push(("urgent", 1)).push(("mid", 10))
+	assert(customPq.pop()._1 == "urgent" && customPq.pop()._1 == "mid", "Custom comparator PriorityQueue failed")
+
+	val sb = StringBuilder("Hi")
+	sb.append(", ").append("StOck").appendChar('!').appendLine().append(2026)
+	assert(sb.toString == "Hi, StOck!\n2026" && sb.length == 15, "StringBuilder failed")
+
+	// 4. Regex (including comptime .star serialization)
+	assert(Regex.compile("[unclosed").isErr, "Invalid Regex should return Err")
+	assert(CT_KV_RE.isMatch("ID=42") && !CT_KV_RE.isFullMatch("prefix ID=42"), "Comptime Regex match failed")
+	CT_KV_RE.findFirst("user Name=99!") match
+		case Some(RegexMatch(m, st, en, gs)) =>
+			assert(m == "Name=99" && st == 5 && en == 12 && gs == List("Name", "99"), "RegexMatch fields failed")
+		case None =>
+			assert(false, "Regex findFirst expected match")
+	assert(CT_KV_RE.replaceAll("a=1, b=22", "$1:$2") == "a:1, b:22", "Regex replaceAll capture expansion failed")
+	val wsRe = Regex.compile("[ ,;]+").unwrap
+	assert(wsRe.split("one, two;three four") == List("one", "two", "three", "four"), "Regex split failed")
+
+	// 5. Path & Fs + streaming File handles
+	assert(CT_NORM_PATH == "alpha/gamma/archive.tar.gz", "Comptime Path.join failed")
+	assert(Path.stem(CT_NORM_PATH) == "archive.tar" && Path.ext(CT_NORM_PATH) == ".gz", "Path stem/ext failed")
+	assert(Path.withExt("src/main.st", "star") == "src/main.star", "Path.withExt failed")
+	assert(Path.rel("/a/b", "/a/b/c/d.txt") == Ok("c/d.txt"), "Path.rel failed")
+
+	val tmpDir = Fs.createTempDir("stock-test-").unwrap
+	defer { val _ = Fs.removeAll(tmpDir) }
+
+	val subDir = Path.join(tmpDir, "nested")
+	assert(Fs.mkdirAll(subDir).isOk && Fs.isDir(subDir), "Fs.mkdirAll/isDir failed")
+
+	val txtFile = Path.join(subDir, "notes.txt")
+	assert(Fs.writeString(txtFile, "line1\nline2\n").isOk, "Fs.writeString failed")
+	assert(Fs.appendString(txtFile, "line3\n").isOk, "Fs.appendString failed")
+	assert(Fs.readLines(txtFile) == Ok(List("line1", "line2", "line3")), "Fs.readLines failed")
+
+	val binPath = Path.join(subDir, "stream.dat")
+	{
+		val f = Fs.open(binPath, "w+").unwrap
+		defer { val _ = f.close() }
+		val _ = f.printf("hdr:%04d\n", 42)
+		val _ = f.write("payload\n")
+		val _ = f.flush()
+		assert(f.seek(0, SeekFrom.Start) == Ok(0L), "File.seek Start failed")
+		assert(f.readLineOpt() == Ok(Some("hdr:0042")), "File.readLineOpt 1 failed")
+		assert(f.readLineOpt() == Ok(Some("payload")), "File.readLineOpt 2 failed")
+		assert(f.readLineOpt() == Ok(None), "File.readLineOpt EOF failed")
+	}
+
+	Fs.stat(txtFile) match
+		case Ok(FileStat(name, _, sz, _, isD, isF, _, _)) =>
+			assert(name == "notes.txt" && sz == 18L && !isD && isF, "Fs.stat mismatch")
+		case Err(e) =>
+			assert(false, e.message)
+
+	val copyPath = Path.join(tmpDir, "copied.txt")
+	assert(Fs.copy(txtFile, copyPath).isOk && Fs.readString(copyPath) == Ok("line1\nline2\nline3\n"), "Fs.copy failed")
+	assert(Fs.walkDir(tmpDir).unwrap.length >= 3, "Fs.walkDir failed")
+	assert(Fs.glob(Path.join(subDir, "*.txt")).unwrap.length == 1, "Fs.glob failed")
+	assert(Fs.readString(Path.join(tmpDir, "missing.nope")).unwrapErr.kind == "NotFound", "IoError.NotFound failed")
+
+	// 6. Sys, Process, & Time / DateTime
+	assert(Sys.os.length > 0 && Sys.arch.length > 0 && Sys.cpuCount >= 1 && Sys.pid > 0, "Sys host props failed")
+	val _ = Sys.setEnv("STOCK_TEST_ENV", "hello_env")
+	assert(Sys.env("STOCK_TEST_ENV") == Some("hello_env"), "Sys.setEnv/env failed")
+	val _ = Sys.unsetEnv("STOCK_TEST_ENV")
+	assert(Sys.envOrElse("STOCK_TEST_ENV", "fallback") == "fallback", "Sys.unsetEnv/envOrElse failed")
+
+	Process.run(List("sh", "-c", "tr a-z A-Z"), None, Map(("STOCK_SUB", "1")), "stock pipe") match
+		case Ok(ProcessResult(code, outStr, _)) =>
+			assert(code == 0 && outStr == "STOCK PIPE", "Process.run stdin/stdout failed")
+		case Err(e) =>
+			assert(false, e.message)
+
+	val child = Process.spawn(List("sh", "-c", "read msg; printf 'ack:%s' \"$msg\"")).unwrap
+	val _ = child.stdin.writeLine("ping")
+	val _ = child.stdin.close()
+	val childOut = child.stdout.readString().unwrap
+	val _ = child.stdout.close()
+	val _ = child.stderr.close()
+	assert(child.wait() == Ok(0) && childOut == "ack:ping", "Process.spawn piped IPC failed")
+
+	assert(CT_DT.year == 2026 && CT_DT.month == 12 && CT_DT.offsetMinutes == -300, "Comptime DateTime parse failed")
+	assert(CT_DT.toIso8601 == "2026-12-06T15:02:44.250-05:00", "DateTime.toIso8601 round-trip failed")
+	val (measuredVal, elapsedMs) = Time.measure(() => {
+		Time.sleepMs(2)
+		1234
+	})
+	assert(measuredVal == 1234 && elapsedMs >= 1.0 && Time.unixMillis > 1700000000000L, "Time.measure/sleepMs failed")
+
+	println("phase2: utils, defer, fs, sys, process, & time verified")
+`
+	p2_path := "/tmp/stock_pkg_test/phase2_test.st"
+	p2_star := "/tmp/stock_pkg_test/phase2_test.star"
+	_ = os.write_entire_file(p2_path, transmute([]u8)p2_src)
+
+	_ = compile.compile_to_star(p2_path, p2_star, arena)
+	bundle := compile.load_or_compile_target(p2_star, arena)
+	defer delete(bundle.methods)
+
+	cli_args := []string{"--mode=fast", "target.txt"}
+	state := vm.VM {
+		program      = bundle.bytecode,
+		methods      = bundle.methods,
+		const_pool   = bundle.consts,
+		program_args = cli_args,
 	}
 	vm.run_vm(&state, arena)
 }

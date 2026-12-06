@@ -3,9 +3,9 @@
 ## 0. Current Baseline (Completed)
 
 ### Core Language & VM
-Classes, `case class` synthesis, `trait` inheritance, ADTs (`enum`), deep pattern matching, closures, packages/imports, `for`/`yield` comprehensions, `.star` portable bytecode archives, sandboxed `comptime` evaluation, and **per-VM mark-and-sweep garbage collection** (`vm/gc.odin`) are implemented and tested.
+Classes, `case class` synthesis, `trait` inheritance, ADTs (`enum`), deep pattern matching, closures, packages/imports, `for`/`yield` comprehensions, **block-scoped `defer`** (unwinding LIFO across normal block exit, `return`, `break`, and `continue`), `@main def run(args: List[String])`, `.star` portable bytecode archives, sandboxed `comptime` evaluation, and **per-VM mark-and-sweep garbage collection** (`vm/gc.odin`) are implemented and tested.
 
-### Completed Standard Library & Built-in Modules (Phase 1 Done)
+### Completed Standard Library & Built-in Modules (Phases 1 & 2 Done)
 - **Prelude & Recoverable Errors (`std.errors` / Global)**:
   - `Option[T]` (`Some` / `None`), `Result[T, E]` (`Ok` / `Err` with `.isOk`, `.isErr`, `.unwrap`, `.unwrapErr`, `.getOrElse`, `.unwrapOrElse`, `.orElse`, `.map`, `.mapErr`, `.flatMap`, `.fold`, `.toOption`, `.errOption`, `.contains`, `.exists`).
   - Structured `IoError` and `NetError` variants (`.kind`, `.message`).
@@ -15,69 +15,36 @@ Classes, `case class` synthesis, `trait` inheritance, ADTs (`enum`), deep patter
   - Factories (`Bytes(...)`, `.empty`, `.alloc`, `.fromString`, `.fromSeq`, `.fromHex`), hex/UTF-8 conversion (`.toHex`, `.decodeUtf8`, `.asString`), slicing/mutation (`.slice`, `.concat`, `.append`, `.appendBytes`, `.resize`, `.fill`, `.clear`), and full big/little-endian binary readers & writers (`readU8`/`I8`, `readU16LE`/`BE`, `readI16LE`/`BE`, `readU32LE`/`BE`, `readI32LE`/`BE`, `readI64LE`/`BE`, `readF64LE`/`BE`, `write*`).
 - **Core Collections (`std.collections` / Global)**:
   - General structural value hashing (`hash_data`) across primitives, strings, bytes, lists, tuples, `Option`, `Result`, `case class` structs, and `enum` variants.
-  - `Map[K, V]` & `MutableMap[K, V]` (including `.star` `comptime` serialization for immutable `Map`), `Set[T]` & `MutableSet[T]` (including `.star` `comptime` serialization for immutable `Set`), and growable `ArrayBuffer[T]`.
-  - Extended `List[T]` / `Array[T]` / `ArrayBuffer[T]` combinators: `concat`, `slice`, `takeWhile`, `dropWhile`, `zip`, `zipWithIndex`, `partition`, `groupBy`, `distinct`, `flatten`, `sorted`, `sortBy`, `sortWith`, `indexOf`, `sum`, `minOpt`, `maxOpt`, `mkString(start, sep, end)`.
-- **Rich `String` & `Char` Operations**:
+  - `Map[K, V]` & `MutableMap[K, V]` (including `.star` `comptime` serialization for immutable `Map`), `Set[T]` & `MutableSet[T]` (including `.star` `comptime` serialization for immutable `Set`), growable `ArrayBuffer[T]`, ring-buffer `Deque[T]`, and binary-heap `PriorityQueue[T]` (min-heap, `.max`, and `.withComparator`).
+  - Extended `List[T]` / `Array[T]` / `ArrayBuffer[T]` / `Deque[T]` combinators: `concat`, `slice`, `takeWhile`, `dropWhile`, `zip`, `zipWithIndex`, `partition`, `groupBy`, `distinct`, `flatten`, `sorted`, `sortBy`, `sortWith`, `indexOf`, `sum`, `minOpt`, `maxOpt`, `mkString(start, sep, end)`, `toSet`, `toArrayBuffer`, `toDeque`.
+- **Rich `String`, `Char`, `StringBuilder`, & `Regex` (`std.text`, `std.regex`)**:
   - `String`: `split`, `lines`, `indexOf`, `lastIndexOf`, `replace`, `replaceFirst`, `toLowerCase`, `toUpperCase`, `trimStart`, `trimEnd`, `stripPrefix`, `stripSuffix`, `padLeft`, `padRight`, `repeat`, `bytes`, `runes`, `runeCount`.
   - `Char`: `isDigit`, `isHexDigit`, `isLetter`, `isAlphaNumeric`, `isWhitespace`, `isUpper`, `isLower`, `isAscii`, `toUpper`, `toLower`, `asDigit`.
+  - `StringBuilder`: `.append`, `.appendChar`, `.appendByte`, `.appendBytes`, `.appendLine`, `.clear`, `.reverse`, `.length`, `.runeCount`, `.toBytes`, `.toString`.
+  - `Regex` (`core:text/regex`, including `.star` `ConstEntryKind.Regex` `comptime` compilation): `Regex.compile(pattern[, flags])`, `Regex.escape`, `.isMatch`, `.isFullMatch`, `.findFirst` / `.findAll` returning `RegexMatch(matched, start, end, groups)`, `.replaceFirst` / `.replaceAll` (with `$0`..`$9` group expansion), `.split`.
+- **Paths & Filesystem (`Path` / `std.path`, `Fs` & `File` / `std.fs`)**:
+  - Pure `comptime`-safe `Path`: `separator`, `listSeparator`, `join`, `clean`/`normalize`, `dir`/`parent`, `base`/`fileName`, `stem`, `ext`, `withExt`, `split`, `isAbsolute`, `rel`, `match`.
+  - `Fs`: `readString`, `readBytes`, `readLines`, `writeString`, `writeBytes`, `appendString`, `appendBytes`, `open`, `withFile`, `exists`, `isFile`, `isDir`, `isSymlink`, `stat`/`lstat` (`FileStat`), `listDir` (`DirEntry`), `walkDir`, `glob`, `mkdir`/`mkdirAll`, `remove`/`removeAll`, `rename`, `copy`, `canonicalize`/`absPath`, `symlink`/`readLink`, `createTempFile`/`openTempFile`/`createTempDir`.
+  - Streaming `File` handles: `.read`, `.readAll`, `.readString`, `.readLineOpt`, `.readLines`, `.write`, `.writeLine`, `.printf`, `.seek` (`SeekFrom`), `.tell`, `.size`, `.truncate`, `.flush`, `.sync`, `.close`.
+- **OS, CLI Arguments, Subprocesses, & Time (`Sys` / `std.os`, `Process` / `std.process`, `Time` & `DateTime` / `std.time`)**:
+  - `Sys`: `args` (plus CLI forwarding via `stock script.st arg1 ...` and `--`), `exit`, `env`, `envOrElse`, `envMap`, `setEnv`, `unsetEnv`, `cwd`, `chdir`, `homeDir`, `tempDir`, `exePath`, `os`, `arch`, `cpuCount`, `pid`, `ppid`.
+  - `Process`: `Process.run(cmd[, cwd, env, stdin])` returning `ProcessResult(exitCode, stdout, stderr)`, `Process.shell`, and piped `Process.spawn` returning `ChildProcess` (`.pid`, `.stdin`, `.stdout`, `.stderr`, `.wait`, `.tryWait`, `.kill`).
+  - `Time` & `DateTime`: `monoNanos`, `monoMillis`, `measure`, `unixSeconds`, `unixMillis`, `unixNanos`, `sleepMs`, `sleepNanos`, `nowUtc`, `nowLocal`, `DateTime.of`, `DateTime.fromUnixMillis`, `DateTime.parseIso8601` (`comptime`-safe), and `.toIso8601`.
 - **Standard Stream I/O (`StdIn`, `StdOut`, `StdErr`, `Console` / `std.io`)** and **Scalar Math (`Math` / `std.math`)**.
 
 ---
 
 ## Remaining Stdlib Roadmap
 
-## 1. Remaining Collection & Text Utilities (`Deque`, `PriorityQueue`, `StringBuilder`, `Regex`)
-
-- **`Deque[T]`**: Ring-buffer double-ended queue with $O(1)$ `.pushFront`, `.pushBack`, `.popFront`, `.popBack`, `.peekFront`, `.peekBack`.
-- **`PriorityQueue[T]`**: Binary heap parameterized by comparator `(T, T) => Int` (or natural ordering on primitives/tuples).
-- **`StringBuilder`**: Dedicated mutable UTF-8 builder (`.append`, `.appendChar`, `.appendLine`, `.clear`, `.length`, `.toString`) without allocating a stream handle.
-- **`Regex` (`std.regex`)**:
-  - `Regex.compile(pattern): Result[Regex, String]`
-  - `.isMatch(s)`, `.findFirst(s): Option[RegexMatch]` (`.matched`, `.start`, `.end`, `.groups: List[Option[String]]`), `.findAll(s): List[RegexMatch]`, `.replaceAll(s, repl)`, `.split(s)`.
-- **Block-scoped `defer`**: Deterministic cleanup syntax for OS file/socket handles even on early `return`.
-
----
-
-## 2. Filesystem & Paths (`std.fs` / `Fs`, `std.path` / `Path`)
-
-Backed by Odin's `core:os` and `core:path/filepath` (all `Fs` operations disabled in `comptime_mode`, while pure `Path` string operations remain `comptime`-safe):
-
-### 2.1 `Path` (`std.path`)
-- `Path.join(parts: String*): String`
-- `Path.dir(p)` / `Path.parent(p): String`, `Path.base(p)` / `Path.fileName(p): String`, `Path.stem(p): String`, `Path.ext(p): String`, `Path.withExt(p, ext): String`
-- `Path.clean(p)` / `Path.normalize(p): String`, `Path.isAbsolute(p): Boolean`, `Path.rel(base, target): Result[String, String]`
-- `Path.separator: Char` (`'/'` or `'\\'`)
-
-### 2.2 `Fs` (`std.fs`) & Streaming `File` Handles
-- **One-shot File Read/Write**:
-  - `Fs.readString(path): Result[String, IoError]`
-  - `Fs.readBytes(path): Result[Bytes, IoError]`
-  - `Fs.readLines(path): Result[List[String], IoError]`
-  - `Fs.writeString(path, content): Result[Unit, IoError]`
-  - `Fs.writeBytes(path, bytes): Result[Unit, IoError]`
-  - `Fs.appendString(path, content)` / `Fs.appendBytes(path, bytes): Result[Unit, IoError]`
-- **Streaming `File` Handle**:
-  - `Fs.open(path, mode = "r"): Result[File, IoError]` (`"r"`, `"w"`, `"a"`, `"r+"`, `"w+"`)
-  - `Fs.withFile(path, mode, fn: File => T): Result[T, IoError]` (auto-closes on return)
-  - `File` methods: `.read(maxBytes: Int): Result[Bytes, IoError]`, `.readAll(): Result[Bytes, IoError]`, `.readLineOpt(): Result[Option[String], IoError]`, `.write(data: Bytes | String): Result[Int, IoError]`, `.printf(fmt, args*)`, `.seek(offset: Long, whence: SeekFrom): Result[Long, IoError]`, `.tell(): Result[Long, IoError]`, `.flush()`, `.sync()`, `.close()`.
-- **Directories, Metadata, & Manipulation**:
-  - `Fs.exists(path): Boolean`, `Fs.isFile(path): Boolean`, `Fs.isDir(path): Boolean`, `Fs.isSymlink(path): Boolean`
-  - `Fs.stat(path): Result[FileStat, IoError]` (`size: Long`, `modifiedUnixMs: Long`, `isDir: Boolean`, `isFile: Boolean`, `mode: Int`)
-  - `Fs.listDir(path): Result[List[DirEntry], IoError]` (`name`, `path`, `isDir`, `isFile`), `Fs.walkDir(path): Result[List[String], IoError]`, `Fs.glob(pattern): Result[List[String], IoError]`
-  - `Fs.mkdir(path)` / `Fs.mkdirAll(path)`, `Fs.remove(path)` / `Fs.removeAll(path)`, `Fs.rename(src, dst)`, `Fs.copy(src, dst)`
-  - `Fs.canonicalize(path)` / `Fs.absPath(path)`, `Fs.createTempFile(prefix)` / `Fs.createTempDir(prefix)`
-
----
-
-## 3. Networking, URLs & HTTP (`std.net`, `std.url`, `std.http`)
+## 1. Networking, URLs & HTTP (`std.net`, `std.url`, `std.http`)
 
 Backed by Odin's `core:net` (and optional TLS wrapper for HTTPS):
 
-### 3.1 Addresses & DNS (`std.net` / `Net`)
+### 1.1 Addresses & DNS (`std.net` / `Net`)
 - `IpAddr` (`Ipv4(a, b, c, d)` / `Ipv6(...)`), `SocketAddr(ip: IpAddr, port: Int)` with `SocketAddr.parse("127.0.0.1:8080")`.
 - `Net.resolve(host: String, port: Int): Result[List[SocketAddr], NetError]` / `Net.lookupHost(host: String): Result[List[IpAddr], NetError]`.
 
-### 3.2 TCP & UDP Sockets (`TcpStream`, `TcpListener`, `UdpSocket`)
+### 1.2 TCP & UDP Sockets (`TcpStream`, `TcpListener`, `UdpSocket`)
 - **`TcpListener`**:
   - `Net.listenTcp(addr: String): Result[TcpListener, NetError]`
   - `.accept(): Result[TcpStream, NetError]`, `.localAddr: SocketAddr`, `.setNonBlocking(en: Boolean)`, `.close(): Unit`
@@ -93,7 +60,7 @@ Backed by Odin's `core:net` (and optional TLS wrapper for HTTPS):
   - `.recvFrom(maxBytes: Int): Result[(Bytes, SocketAddr), NetError]`
   - `.setReadTimeout(ms: Int)`, `.localAddr`, `.close()`
 
-### 3.3 URLs & HTTP (`std.url` / `Url`, `std.http` / `Http`)
+### 1.3 URLs & HTTP (`std.url` / `Url`, `std.http` / `Http`)
 - **`Url`**:
   - `Url.parse(raw: String): Result[Url, String]` (`scheme`, `host`, `port: Option[Int]`, `path`, `query: Option[String]`, `queryParams: Map[String, String]`, `fragment: Option[String]`)
   - `Url.encodeComponent(s: String): String`, `Url.decodeComponent(s: String): Result[String, String]`, `Url.encodeQuery(params: Map[String, String]): String`
@@ -105,48 +72,15 @@ Backed by Odin's `core:net` (and optional TLS wrapper for HTTPS):
 
 ---
 
-## 4. OS, Environment, CLI Args & Subprocesses (`std.os` / `Sys`, `std.process` / `Process`)
-
-### 4.1 CLI Arguments & Process Lifecycle (`main.odin` + `Sys`)
-- Update `main.odin` CLI parsing so arguments after `--` (or arguments following a single target file, e.g. `stock script.st arg1 arg2`) are stored on `vm.program_args: []string`.
-- Expose `Sys.args(): List[String]` (and optionally `@main def run(args: List[String]): Unit`).
-- `Sys.exit(code: Int): Nothing` (flushes all buffered `vm.out_streams` before exiting).
-
-### 4.2 Environment & Host Info (`Sys` / `std.os`)
-- `Sys.env(key: String): Option[String]`, `Sys.envOrElse(key, default): String`, `Sys.envMap(): Map[String, String]`, `Sys.setEnv(key, val)`, `Sys.unsetEnv(key)`
-- `Sys.cwd(): Result[String, IoError]`, `Sys.chdir(path: String): Result[Unit, IoError]`
-- `Sys.homeDir(): Option[String]`, `Sys.tempDir(): String`
-- `Sys.os: String` (`"linux"`, `"macos"`, `"windows"`), `Sys.arch: String` (`"x86_64"`, `"arm64"`), `Sys.cpuCount: Int`, `Sys.pid: Int`
-
-### 4.3 Subprocesses (`Process` / `std.process`)
-- **Blocking execution**: `Process.run(cmd: List[String], cwd: Option[String] = None, env: Map[String, String] = Map.empty, stdin: String = ""): Result[ProcessResult, IoError]` returning `case class ProcessResult(exitCode: Int, stdout: String, stderr: String)`.
-- **Spawned / Piped processes**: `Process.spawn(cmd: List[String], ...): Result[ChildProcess, IoError]` exposing `.pid: Int`, `.stdin: StdOut`, `.stdout: StdIn`, `.stderr: StdIn`, `.wait(): Result[Int, IoError]`, `.tryWait(): Result[Option[Int], IoError]`, `.kill(): Result[Unit, IoError]`.
-
----
-
-## 5. Time, Clocks, Durations & Sleep (`std.time` / `Time`)
-
-Backed by Odin's `core:time`:
-- **Monotonic Clock & Benchmarking**:
-  - `Time.monoNanos(): Long`, `Time.monoMillis(): Double`
-  - `Time.measure(fn: () => T): (T, Double)`
-- **Wall Clock & Timestamps**:
-  - `Time.unixSeconds(): Long`, `Time.unixMillis(): Long`, `Time.unixNanos(): Long`
-  - `DateTime` (`year`, `month`, `day`, `hour`, `minute`, `second`, `millis`, `offsetMinutes`) with `Time.nowUtc(): DateTime`, `Time.nowLocal(): DateTime`, `DateTime.fromUnixMillis(ms)`, `.toIso8601: String`, `DateTime.parseIso8601(s): Result[DateTime, String]`.
-- **Sleeping**:
-  - `Time.sleepMs(ms: Int): Unit`, `Time.sleepNanos(ns: Long): Unit` (runtime-only).
-
----
-
-## 6. Serialization, Encoding, Hashing & Crypto (`std.json`, `std.encoding`, `std.crypto`)
+## 2. Serialization, Encoding, Hashing & Crypto (`std.json`, `std.encoding`, `std.crypto`)
 
 - **JSON (`std.json` / `Json`)**: Built-in `JsonValue` ADT (`Null`, `Bool`, `Num`, `Str`, `Arr`, `Obj`) with `Json.parse(src): Result[JsonValue, String]` and `Json.stringify(val, indent = 0): String` via `core:encoding/json`.
-- **Encodings (`std.encoding`)**: `Base64.encode` / `Base64.decode` / `Base64.urlEncode` / `Base64.urlDecode` (note: hex encoding/decoding is already available via `Bytes.toHex` and `Bytes.fromHex`), plus `Csv.parse` / `Csv.format`.
+- **Encodings (`std.encoding`)**: `Base64.encode` / `Base64.decode` / `Base64.urlEncode` / `Base64.urlDecode`, plus `Csv.parse` / `Csv.format`.
 - **Hashing & CSPRNG (`std.crypto` / `Crypto`, `Hash`)**: `Crypto.randomBytes(count)`, `Crypto.uuidV4()`, `Crypto.sha256`, `Crypto.sha512`, `Crypto.blake2b`, `Crypto.hmacSha256`, `Crypto.constantTimeEq`, `Hash.crc32`, `Hash.fnv1a64`.
 
 ---
 
-## 7. Math & Random Refinements (`std.random`, `BigInt`)
+## 3. Math & Random Refinements (`std.random`, `BigInt`)
 
 - **First-class `Random` Instances (`std.random` / `Random(seed: Long)`)**: Isolated deterministic PRNG streams usable inside `comptime` blocks, with `.nextInt`, `.nextDouble`, `.nextBoolean`, `.nextGaussian`, `.nextBytes`, `.shuffle`, `.choice`.
 - **Checked & Unsigned 64-bit Arithmetic on `Math`**: `addExact`, `subExact`, `mulExact` (`Option[Long]`), `rotateLeft`, `rotateRight`, `bitReverse`, `divideUnsigned`, `remainderUnsigned`.
@@ -154,17 +88,17 @@ Backed by Odin's `core:time`:
 
 ---
 
-## 8. Concurrency, Diagnostics & Testing (`std.concurrent`, `std.test`)
+## 4. Concurrency, Diagnostics & Testing (`std.concurrent`, `std.test`)
 
 - **Message-Passing Concurrency (`Task` & `Channel[T]`)**: Isolated worker VMs on OS threads (`core:thread`) sharing immutable `.star` bytecode/constant pools and communicating via deep-copying `Channel[T]`.
 - **Source-Mapped Stack Traces & `@test` Runner**: `.star` debug line tables `(pc_start -> file, line, col, func)` for readable stack traces, plus `@test` discovery and `std.test` assertions.
 
 ---
 
-## 9. Remaining Implementation Phases
+## 5. Implementation Phases
 
 - [x] **Phase 1 — Error Model, `Bytes`, Core Collections, String/Char/Seq Ops, & VM GC** *(Completed)*
-- [ ] **Phase 2 — OS, CLI Args, Time, & Filesystem** (`Sys`, `Time`, `Path`, `Fs` + `File` handles, `Process`)
-- [ ] **Phase 3 — Data Formats, Encodings, Regex, & Crypto** (`Json`, `Base64`/`Csv`, `Regex`, `Crypto`, `Random(seed)`)
-- [ ] **Phase 4 — Networking & HTTP** (`Net` TCP/UDP/DNS, `Url`, `Http` client & server)
+- [x] **Phase 2 — `defer`, `Deque`, `PriorityQueue`, `StringBuilder`, `Regex`, `Path`, `Fs`/`File`, `Sys`, `Process`, & `Time`** *(Completed)*
+- [ ] **Phase 3 — Networking, URLs, & HTTP** (`Net` TCP/UDP/DNS, `Url`, `Http` client & server)
+- [ ] **Phase 4 — Data Formats, Encodings, Crypto, & Seeded `Random`** (`Json`, `Base64`/`Csv`, `Crypto`/`Hash`, `Random(seed)`, checked `Math` / `BigInt`)
 - [ ] **Phase 5 — Diagnostics, Testing, & Concurrency** (`.star` debug line tables, `@test`, `Task` & `Channel`)

@@ -8,7 +8,7 @@ import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
-allocated_dyn_arrs: [dynamic][dynamic]Token
+@(thread_local) allocated_dyn_arrs: [dynamic][dynamic]Token
 
 TokenKind :: enum {
 	Ident,
@@ -54,6 +54,7 @@ TokenKind :: enum {
 	KwYield,
 	KwBreak,
 	KwContinue,
+	KwDefer,
 
 	// Legacy keywords kept for compatibility if needed
 	KeywordLet,
@@ -145,7 +146,7 @@ lex_file :: proc(filepath: string, arena: mem.Allocator) -> ^[]Token {
 
 is_indent_opener :: proc(kind: TokenKind) -> bool {
 	#partial switch kind {
-	case .Colon, .Eq, .FatArrow, .KwThen, .KwElse, .KwDo, .KwYield, .KwFor, .KwMatch, .KwComptime:
+	case .Colon, .Eq, .FatArrow, .KwThen, .KwElse, .KwDo, .KwYield, .KwFor, .KwMatch, .KwComptime, .KwDefer:
 		return true
 	}
 	return false
@@ -1174,6 +1175,7 @@ keyword_or_ident :: proc(s: string) -> TokenKind {
 	case "return":   return .KwReturn
 	case "break":    return .KwBreak
 	case "continue": return .KwContinue
+	case "defer":    return .KwDefer
 	case "true":     return .KwTrue
 	case "false":    return .KwFalse
 	case "Nil":      return .KwNil

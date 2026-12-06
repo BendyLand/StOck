@@ -12,15 +12,15 @@ import inst "../instructions"
 import "../ops"
 import "../types"
 
-allocated_str_arrs: [dynamic]^[dynamic]string
-allocated_labeled_inst_arrs: [dynamic]^[dynamic]^inst.LabeledInstruction
+@(thread_local) allocated_str_arrs: [dynamic]^[dynamic]string
+@(thread_local) allocated_labeled_inst_arrs: [dynamic]^[dynamic]^inst.LabeledInstruction
 
 BytecodeEmitter :: struct {
 	code:   [dynamic]^inst.LabeledInstruction,
 	consts: [dynamic]heap.ConstEntry,
 }
 
-label_counter: int = 0
+@(thread_local) label_counter: int
 new_label :: proc(arena: mem.Allocator) -> string {
 	builder := strings.builder_make(arena)
 	label := fmt.sbprintf(&builder, "L%d", label_counter)
@@ -177,7 +177,7 @@ emit_if_expr :: proc(b: ^BytecodeEmitter, t: ast.IfExpr, arena: mem.Allocator) {
 	emit_label(b, end_label, arena)
 }
 
-loop_stack: [dynamic]^ast.LoopContext
+@(thread_local) loop_stack: [dynamic]^ast.LoopContext
 emit_loop_expr :: proc(b: ^BytecodeEmitter, t: ast.LoopExpr, arena: mem.Allocator) {
 	start_label := new_label(arena)
 	continue_label := new_label(arena)

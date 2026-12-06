@@ -144,6 +144,7 @@ StStmt :: union {
 	StValVarStmt,
 	StLocalDefStmt,
 	StTypeAliasStmt,
+	StDeferStmt,
 	StExprStmt,
 }
 
@@ -165,6 +166,10 @@ StTypeAliasStmt :: struct {
 
 StExprStmt :: struct {
 	Expr: ^StExpr,
+}
+
+StDeferStmt :: struct {
+	Body: ^StExpr,
 }
 
 StPattern :: union {

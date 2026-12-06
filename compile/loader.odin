@@ -557,13 +557,71 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 	for &lf in unit.files {
 		fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
 		for imp in lf.prog.Imports {
-			// 0. Built-in virtual stdlib imports (`std.io`, `std.math`, `std.bytes`, `std.collections`, `std.errors`)
-			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/errors" || imp.Path == "std/result" {
+			// 0. Built-in virtual stdlib imports
+			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/errors" || imp.Path == "std/result" || imp.Path == "std/text" {
 				for sel in imp.Selectors {
 					if !sel.IsWildcard && sel.LocalName != "_" {
 						lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
 							pkg_id    = "$builtin$",
 							orig_name = sel.OrigName,
+						}
+					}
+				}
+				continue
+			}
+			if imp.Path == "Path" || imp.Path == "std/path" ||
+			   imp.Path == "Fs" || imp.Path == "std/fs" ||
+			   imp.Path == "Regex" || imp.Path == "std/regex" ||
+			   imp.Path == "Sys" || imp.Path == "std/os" || imp.Path == "std/sys" ||
+			   imp.Path == "Process" || imp.Path == "std/process" ||
+			   imp.Path == "Time" || imp.Path == "std/time" {
+				canon_mod := "Path"
+				default_alias := "Path"
+				switch imp.Path {
+				case "Path":        canon_mod = "Path";    default_alias = "Path"
+				case "std/path":    canon_mod = "Path";    default_alias = "path"
+				case "Fs":          canon_mod = "Fs";      default_alias = "Fs"
+				case "std/fs":      canon_mod = "Fs";      default_alias = "fs"
+				case "Regex":       canon_mod = "Regex";   default_alias = "Regex"
+				case "std/regex":   canon_mod = "Regex";   default_alias = "regex"
+				case "Sys":         canon_mod = "Sys";     default_alias = "Sys"
+				case "std/os":      canon_mod = "Sys";     default_alias = "os"
+				case "std/sys":     canon_mod = "Sys";     default_alias = "sys"
+				case "Process":     canon_mod = "Process"; default_alias = "Process"
+				case "std/process": canon_mod = "Process"; default_alias = "process"
+				case "Time":        canon_mod = "Time";    default_alias = "Time"
+				case "std/time":    canon_mod = "Time";    default_alias = "time"
+				}
+				owner_tag := fmt.aprintf("%s#Module", canon_mod, allocator = arena)
+				if imp.IsUsing || len(imp.Selectors) > 0 {
+					if imp.IsUsing && !slice.contains(lf.imports.using_owners[:], owner_tag) {
+						append(&lf.imports.using_owners, owner_tag)
+					}
+					for sel in imp.Selectors {
+						if sel.IsWildcard {
+							if !slice.contains(lf.imports.using_owners[:], owner_tag) {
+								append(&lf.imports.using_owners, owner_tag)
+							}
+						} else if sel.LocalName != "_" {
+							if sel.OrigName == canon_mod || sel.OrigName == "SeekFrom" || sel.OrigName == "DateTime" {
+								lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
+									pkg_id    = "$builtin$",
+									orig_name = sel.OrigName,
+								}
+							} else {
+								lf.imports.selective_members[sel.LocalName] = SelectiveMember {
+									owner_qkey = owner_tag,
+									orig_name  = sel.OrigName,
+								}
+							}
+						}
+					}
+				} else {
+					local_alias := imp.Alias if imp.Alias != "" else default_alias
+					if local_alias != "_" {
+						lf.imports.selective_syms[local_alias] = SelectiveSym {
+							pkg_id    = "$builtin$",
+							orig_name = canon_mod,
 						}
 					}
 				}
@@ -608,6 +666,11 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			   imp.Path == "Set" || imp.Path == "std/collections/Set" ||
 			   imp.Path == "MutableSet" || imp.Path == "std/collections/MutableSet" ||
 			   imp.Path == "ArrayBuffer" || imp.Path == "std/collections/ArrayBuffer" ||
+			   imp.Path == "Deque" || imp.Path == "std/collections/Deque" ||
+			   imp.Path == "PriorityQueue" || imp.Path == "std/collections/PriorityQueue" ||
+			   imp.Path == "StringBuilder" || imp.Path == "std/text/StringBuilder" ||
+			   imp.Path == "DateTime" || imp.Path == "std/time/DateTime" ||
+			   imp.Path == "SeekFrom" || imp.Path == "std/fs/SeekFrom" ||
 			   imp.Path == "IoError" || imp.Path == "std/errors/IoError" ||
 			   imp.Path == "NetError" || imp.Path == "std/errors/NetError" {
 				short_m := imp.Path

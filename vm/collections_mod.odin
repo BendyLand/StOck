@@ -115,7 +115,9 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 				return acc
 			}
 			return mix_u64(transmute(u64)id)
-		case ^heap.Array, ^heap.ArrayBuffer, ^heap.Closure, ^heap.Cell:
+		case ^heap.Array, ^heap.ArrayBuffer, ^heap.Deque, ^heap.PriorityQueue,
+		     ^heap.StringBuilder, ^heap.Regex, ^heap.FileHandle, ^heap.ChildProcess,
+		     ^heap.Closure, ^heap.Cell:
 			return mix_u64(transmute(u64)id)
 		}
 	}
@@ -1060,6 +1062,10 @@ invoke_extra_seq_method :: proc(
 		switch method_name {
 		case "toArrayBuffer":
 			return make_array_buffer_from_slice(vm, elems), true
+		case "toDeque":
+			dq, r := alloc_deque_obj(vm, len(elems))
+			for el in elems do deque_push_back(dq, el)
+			return r, true
 		case "toSet":
 			s, r := alloc_set_obj(vm, false)
 			for el in elems do _ = set_add_internal(vm, s, el)
@@ -1091,6 +1097,8 @@ invoke_extra_seq_method :: proc(
 							for item in sx do append(&out, item)
 						case ^heap.ArrayBuffer:
 							for item in sx.elems do append(&out, item)
+						case ^heap.Deque:
+							for di in 0 ..< sx.count do append(&out, deque_get(sx, di))
 						case ^heap.Variant:
 							if variant_short_tag(sx.tag) == "Some" && len(sx.fields) == 1 {
 								append(&out, sx.fields[0])

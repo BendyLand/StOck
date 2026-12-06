@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
+import "core:strings"
 
 import "ast"
 import "compile"
@@ -38,6 +39,8 @@ show_const_pool :: proc(consts: []heap.ConstEntry) {
 			fmt.printfln("  [%d] Map (%d entries)", idx, len(e.elems) / 2)
 		case .Set:
 			fmt.printfln("  [%d] Set (%d elems)", idx, len(e.elems))
+		case .Regex:
+			fmt.printfln("  [%d] Regex (/%s/)", idx, e.str_name)
 		}
 	}
 	fmt.println("=== Bytecode ===")
@@ -58,7 +61,7 @@ emit_star_target :: proc(filepath: string, out_path: string, disasm: bool) {
 	}
 }
 
-run_target :: proc(filepath: string, disasm: bool) {
+run_target :: proc(filepath: string, disasm: bool, program_args: []string = nil) {
 	arena := utils.make_arena()
 	defer free(arena)
 	alloc := virtual.arena_allocator(arena)
@@ -73,15 +76,17 @@ run_target :: proc(filepath: string, disasm: bool) {
 	}
 
 	state := vm.VM {
-		program    = bundle.bytecode,
-		methods    = bundle.methods,
-		const_pool = bundle.consts,
+		program      = bundle.bytecode,
+		methods      = bundle.methods,
+		const_pool   = bundle.consts,
+		program_args = program_args,
 	}
 	vm.run_vm(&state, alloc)
 }
 
 print_usage :: proc() {
-	fmt.eprintln("Usage: stock <filepath.st | filepath.star | pkg_dir> [...]")
+	fmt.eprintln("Usage: stock <filepath.st | filepath.star | pkg_dir> [args...]")
+	fmt.eprintln("       stock <filepath.st | filepath.star | pkg_dir> -- [args...]")
 	fmt.eprintln("       stock --emit [-o <out.star>] <filepath.st | pkg_dir>")
 	fmt.eprintln("       stock --disasm <filepath.st | filepath.star>")
 	fmt.eprintln("       stock --test")
@@ -103,26 +108,62 @@ main :: proc() {
 	out_path := ""
 	targets := make([dynamic]string, 0, len(os.args))
 	defer delete(targets)
+	prog_args := make([dynamic]string, 0, len(os.args))
+	defer delete(prog_args)
 
+	collecting_prog_args := false
 	i := 1
 	for i < len(os.args) {
 		arg := os.args[i]
-		if arg == "--emit" {
-			emit_mode = true
-		} else if arg == "--disasm" {
-			disasm_mode = true
-		} else if arg == "-o" {
-			if i + 1 >= len(os.args) {
-				fmt.eprintln("Missing output path after '-o'")
-				os.exit(1)
-			}
+		if collecting_prog_args {
+			append(&prog_args, arg)
 			i += 1
-			out_path = os.args[i]
-		} else if arg == "-h" || arg == "--help" {
-			print_usage()
-			return
+			continue
+		}
+		if arg == "--" {
+			collecting_prog_args = true
+			i += 1
+			continue
+		}
+		if len(targets) == 0 {
+			if arg == "--emit" {
+				emit_mode = true
+			} else if arg == "--disasm" {
+				disasm_mode = true
+			} else if arg == "-o" {
+				if i + 1 >= len(os.args) {
+					fmt.eprintln("Missing output path after '-o'")
+					os.exit(1)
+				}
+				i += 1
+				out_path = os.args[i]
+			} else if arg == "-h" || arg == "--help" {
+				print_usage()
+				return
+			} else {
+				append(&targets, arg)
+			}
+		} else if emit_mode {
+			if arg == "-o" {
+				if i + 1 >= len(os.args) {
+					fmt.eprintln("Missing output path after '-o'")
+					os.exit(1)
+				}
+				i += 1
+				out_path = os.args[i]
+			} else if arg == "--disasm" {
+				disasm_mode = true
+			} else {
+				append(&targets, arg)
+			}
 		} else {
-			append(&targets, arg)
+			is_target_ext := strings.has_suffix(arg, ".st") || strings.has_suffix(arg, ".star")
+			if is_target_ext && os.exists(arg) {
+				append(&targets, arg)
+			} else {
+				collecting_prog_args = true
+				append(&prog_args, arg)
+			}
 		}
 		i += 1
 	}
@@ -141,7 +182,7 @@ main :: proc() {
 		if emit_mode {
 			emit_star_target(target, out_path, disasm_mode)
 		} else {
-			run_target(target, disasm_mode)
+			run_target(target, disasm_mode, prog_args[:])
 		}
 	}
 }

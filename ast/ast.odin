@@ -6,8 +6,8 @@ import "core:slice"
 
 import "../types"
 
-allocated_expr_arrs: [dynamic]^[dynamic]^Expr
-allocated_str_arrs: [dynamic]^[dynamic]string
+@(thread_local) allocated_expr_arrs: [dynamic]^[dynamic]^Expr
+@(thread_local) allocated_str_arrs: [dynamic]^[dynamic]string
 
 Expr :: union {
 	Number,

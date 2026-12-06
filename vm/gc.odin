@@ -1,6 +1,8 @@
 package vm
 
 import "base:builtin"
+import "core:os"
+import "core:text/regex"
 
 import "../heap"
 import "../types"
@@ -20,6 +22,37 @@ free_heap_object :: proc(obj: heap.Object) {
 		free(x)
 	case ^heap.ArrayBuffer:
 		delete(x.elems)
+		free(x)
+	case ^heap.Deque:
+		delete(x.buf)
+		free(x)
+	case ^heap.PriorityQueue:
+		delete(x.elems)
+		free(x)
+	case ^heap.StringBuilder:
+		delete(x.buf)
+		free(x)
+	case ^heap.Regex:
+		regex.destroy(x.compiled)
+		delete(x.pattern)
+		delete(x.flags)
+		free(x)
+	case ^heap.FileHandle:
+		if !x.closed && x.file != nil {
+			_ = os.close(x.file)
+			x.closed = true
+		}
+		delete(x.path)
+		delete(x.mode)
+		delete(x.buf)
+		free(x)
+	case ^heap.ChildProcess:
+		if !x.exited {
+			if st, err := os.process_wait(x.proc_handle, 0); err == nil && st.exited {
+				x.exited = true
+				x.exit_code = st.exit_code
+			}
+		}
 		free(x)
 	case ^heap.Map:
 		for _, bucket in x.buckets {
@@ -134,6 +167,26 @@ collect_garbage :: proc(vm: ^VM) {
 			for el in x.elems {
 				mark_data(vm, el, &marked, &worklist)
 			}
+		case ^heap.Deque:
+			cap_len := len(x.buf)
+			if cap_len > 0 {
+				for i in 0 ..< x.count {
+					mark_data(vm, x.buf[(x.head + i) % cap_len], &marked, &worklist)
+				}
+			}
+		case ^heap.PriorityQueue:
+			if x.has_comparator {
+				mark_data(vm, x.comparator, &marked, &worklist)
+			}
+			for el in x.elems {
+				mark_data(vm, el, &marked, &worklist)
+			}
+		case ^heap.StringBuilder, ^heap.Regex, ^heap.FileHandle:
+			// Leaf native buffers / handles
+		case ^heap.ChildProcess:
+			mark_data(vm, x.stdin_ref, &marked, &worklist)
+			mark_data(vm, x.stdout_ref, &marked, &worklist)
+			mark_data(vm, x.stderr_ref, &marked, &worklist)
 		case ^heap.Map:
 			for entry in x.entries {
 				if entry.active {

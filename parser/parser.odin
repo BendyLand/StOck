@@ -9,7 +9,7 @@ import "core:strings"
 import "../ast"
 import tok "../tokens"
 
-allocated_dyn_arrs: [dynamic]^[dynamic]^ast.Expr
+@(thread_local) allocated_dyn_arrs: [dynamic]^[dynamic]^ast.Expr
 
 Parser :: struct {
 	tokens:           ^[]tok.Token,
@@ -892,6 +892,10 @@ parse_st_stmt :: proc(p: ^Parser) -> ast.StStmt {
 	if check(p, .KwType) {
 		ta := parse_type_alias_decl(p, is_private)
 		return ast.StTypeAliasStmt{Alias = ta}
+	}
+	if match(p, .KwDefer) {
+		_ = match(p, .Colon)
+		return ast.StDeferStmt{Body = parse_suite_or_expr(p)}
 	}
 	return ast.StExprStmt{Expr = parse_expr_with_placeholders(p)}
 }

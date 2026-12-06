@@ -1,5 +1,8 @@
 package heap
 
+import "core:os"
+import "core:text/regex"
+
 import "../types"
 
 Bytes :: distinct [dynamic]u8
@@ -8,6 +11,49 @@ List :: distinct [dynamic]types.Data
 
 ArrayBuffer :: struct {
 	elems: [dynamic]types.Data,
+}
+
+Deque :: struct {
+	buf:   [dynamic]types.Data,
+	head:  int,
+	count: int,
+}
+
+PriorityQueue :: struct {
+	elems:          [dynamic]types.Data,
+	comparator:     types.Data,
+	has_comparator: bool,
+	reverse_ord:    bool,
+}
+
+StringBuilder :: struct {
+	buf: [dynamic]u8,
+}
+
+Regex :: struct {
+	pattern:      string,
+	flags:        string,
+	parsed_flags: regex.Flags,
+	compiled:     regex.Regular_Expression,
+}
+
+FileHandle :: struct {
+	file:    ^os.File,
+	path:    string,
+	mode:    string,
+	closed:  bool,
+	buf:     [dynamic]u8,
+	buf_pos: int,
+}
+
+ChildProcess :: struct {
+	proc_handle: os.Process,
+	pid:         int,
+	stdin_ref:   types.Data,
+	stdout_ref:  types.Data,
+	stderr_ref:  types.Data,
+	exited:      bool,
+	exit_code:   int,
 }
 
 MapEntry :: struct {
@@ -65,6 +111,12 @@ Object :: union {
 	^Bytes,
 	^ArrayBuffer,
 	^Set,
+	^Deque,
+	^PriorityQueue,
+	^StringBuilder,
+	^Regex,
+	^FileHandle,
+	^ChildProcess,
 }
 
 Heap :: struct {
@@ -84,6 +136,7 @@ ConstEntryKind :: enum u8 {
 	Bytes     = 7,
 	Map       = 8,
 	Set       = 9,
+	Regex     = 10,
 }
 
 ConstField :: struct {
