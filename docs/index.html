@@ -893,11 +893,13 @@
           <li><a href="#primitives">Primitives &amp; Conversions <span class="nav-count">9</span></a></li>
           <li class="sub"><a href="#ranges">Ranges (<code>until</code> / <code>to</code>)</a></li>
           <li class="sub"><a href="#type-checks">Runtime Type Checks</a></li>
-          <li><a href="#string"><code>String</code> API <span class="nav-count">11</span></a></li>
-          <li><a href="#collections"><code>List[T]</code> &amp; <code>Array[T]</code> <span class="nav-count">26</span></a></li>
+          <li><a href="#string"><code>String</code> &amp; <code>Char</code> <span class="nav-count">20</span></a></li>
+          <li><a href="#collections"><code>List</code>, <code>Array</code>, &amp; <code>ArrayBuffer</code> <span class="nav-count">38</span></a></li>
           <li class="sub"><a href="#seq-props">Properties &amp; Slicing</a></li>
           <li class="sub"><a href="#seq-hof">Higher-Order Transforms</a></li>
-          <li><a href="#option"><code>Option[T]</code> (<code>Some</code> / <code>None</code>) <span class="nav-count">9</span></a></li>
+          <li><a href="#maps-sets"><code>Map</code> &amp; <code>Set</code> <span class="nav-count">16</span></a></li>
+          <li><a href="#option"><code>Option[T]</code> &amp; <code>Result[T, E]</code> <span class="nav-count">18</span></a></li>
+          <li><a href="#bytes"><code>Bytes</code> Buffer <span class="nav-count">18</span></a></li>
           <li><a href="#tuples-case"><code>Tuple</code> &amp; <code>case class</code> <span class="nav-count">6</span></a></li>
         </ul>
       </div>
@@ -937,9 +939,11 @@
         </p>
         <div class="quick-pills">
           <a class="pill" href="#prelude"><code>Predef</code> Globals</a>
-          <a class="pill" href="#string"><code>String</code></a>
-          <a class="pill" href="#collections"><code>List</code> &amp; <code>Array</code></a>
-          <a class="pill" href="#option"><code>Option</code></a>
+          <a class="pill" href="#string"><code>String</code> &amp; <code>Char</code></a>
+          <a class="pill" href="#collections"><code>List</code> / <code>Array</code> / <code>ArrayBuffer</code></a>
+          <a class="pill" href="#maps-sets"><code>Map</code> &amp; <code>Set</code></a>
+          <a class="pill" href="#option"><code>Option</code> &amp; <code>Result</code></a>
+          <a class="pill" href="#bytes"><code>Bytes.*</code></a>
           <a class="pill" href="#math"><code>Math.*</code></a>
           <a class="pill" href="#stdin"><code>StdIn.*</code></a>
           <a class="pill" href="#stdout-stderr"><code>StdOut.*</code> / <code>StdErr.*</code></a>
@@ -1210,6 +1214,30 @@
             </div>
             <p class="api-desc">Tests whether <code>s</code> contains substring <code>sub</code>, starts with <code>pre</code>, or ends with <code>suf</code>.</p>
           </article>
+
+          <article class="api-card" id="str-opt-parsers" data-name="String.toIntOpt / toLongOpt / toDoubleOpt / toBooleanOpt" data-module="String" data-aliases="toIntOpt toLongOpt toDoubleOpt toBooleanOpt parse">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">toIntOpt</span> / <span class="fn-name">toLongOpt</span>: <span class="fn-ret">Option[Int]</span> &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">toDoubleOpt</span>: <span class="fn-ret">Option[Double]</span> &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">toBooleanOpt</span>: <span class="fn-ret">Option[Boolean]</span></div>
+              <div class="badges"><span class="badge badge-prop">Property / 0-arg</span><span class="badge badge-comptime">Comptime-safe</span></div>
+            </div>
+            <p class="api-desc">Non-panicking parsers returning <code>Some(parsed)</code> or <code>None</code> on malformed input.</p>
+          </article>
+
+          <article class="api-card" id="str-transforms" data-name="String.split / lines / replace / toLowerCase / toUpperCase / padLeft / repeat" data-module="String" data-aliases="replaceFirst indexOf lastIndexOf stripPrefix stripSuffix trimStart trimEnd padRight runes bytes runeCount">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">split</span>(delim) &nbsp;|&nbsp; <span class="fn-name">lines</span> &nbsp;|&nbsp; <span class="fn-name">replace</span>(old, new) &nbsp;|&nbsp; <span class="fn-name">indexOf</span>(sub) / <span class="fn-name">lastIndexOf</span>(sub) &nbsp;|&nbsp; <span class="fn-name">toLowerCase</span> / <span class="fn-name">toUpperCase</span> &nbsp;|&nbsp; <span class="fn-name">stripPrefix</span> / <span class="fn-name">stripSuffix</span> &nbsp;|&nbsp; <span class="fn-name">padLeft</span> / <span class="fn-name">padRight</span>(len, ch) &nbsp;|&nbsp; <span class="fn-name">repeat</span>(n) &nbsp;|&nbsp; <span class="fn-name">bytes</span>: <span class="fn-ret">Bytes</span> &nbsp;|&nbsp; <span class="fn-name">runes</span>: <span class="fn-ret">List[Char]</span></div>
+              <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
+            </div>
+            <p class="api-desc">Full string splitting, searching, case conversion, prefix/suffix stripping, padding, repetition, UTF-8 rune extraction (<code>runes</code>, <code>runeCount</code>), and byte conversion (<code>bytes</code>).</p>
+          </article>
+
+          <article class="api-card" id="char-helpers" data-name="Char.isDigit / isHexDigit / isLetter / isAlphaNumeric / isWhitespace / toUpper / toLower / asDigit" data-module="Char" data-aliases="isUpper isLower isAscii isSpace isLetterOrDigit">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">ch.</span><span class="fn-name">isDigit</span> / <span class="fn-name">isHexDigit</span> / <span class="fn-name">isLetter</span> / <span class="fn-name">isAlphaNumeric</span> / <span class="fn-name">isWhitespace</span> / <span class="fn-name">isUpper</span> / <span class="fn-name">isLower</span> / <span class="fn-name">isAscii</span>: <span class="fn-ret">Boolean</span> &nbsp;|&nbsp; <span class="fn-name">toUpper</span> / <span class="fn-name">toLower</span>: <span class="fn-ret">Char</span> &nbsp;|&nbsp; <span class="fn-name">asDigit</span>: <span class="fn-ret">Option[Int]</span></div>
+              <div class="badges"><span class="badge badge-prop">Property / 0-arg</span><span class="badge badge-comptime">Comptime-safe</span></div>
+            </div>
+            <p class="api-desc">Unicode character classification, case folding, and hexadecimal digit value extraction (<code>'0'..'9'</code> &rarr; <code>0..9</code>, <code>'a'..'f'</code>/<code>'A'..'F'</code> &rarr; <code>10..15</code>).</p>
+          </article>
         </div>
       </section>
 
@@ -1326,6 +1354,58 @@
             </div>
             <p class="api-desc"><code>exists</code> short-circuits on the first matching element; <code>forall</code> short-circuits on the first non-matching element; <code>count</code> tallies all matches; <code>find</code> returns <code>Some(firstMatch)</code> or <code>None</code>.</p>
           </article>
+
+          <article class="api-card" id="seq-advanced" data-name="Seq.concat / slice / zip / zipWithIndex / partition / groupBy / distinct / flatten / sorted / sortBy / sortWith / sum" data-module="List & Array" data-aliases="takeWhile dropWhile indexOf minOpt maxOpt toSet toArrayBuffer">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">concat</span>(other) &nbsp;|&nbsp; <span class="fn-name">slice</span>(from, until) &nbsp;|&nbsp; <span class="fn-name">takeWhile</span> / <span class="fn-name">dropWhile</span>(p) &nbsp;|&nbsp; <span class="fn-name">zip</span>(other) / <span class="fn-name">zipWithIndex</span> &nbsp;|&nbsp; <span class="fn-name">partition</span>(p) &nbsp;|&nbsp; <span class="fn-name">groupBy</span>(keyFn) &nbsp;|&nbsp; <span class="fn-name">distinct</span> &nbsp;|&nbsp; <span class="fn-name">flatten</span> &nbsp;|&nbsp; <span class="fn-name">sorted</span> / <span class="fn-name">sortBy</span>(fn) / <span class="fn-name">sortWith</span>(lt) &nbsp;|&nbsp; <span class="fn-name">sum</span> / <span class="fn-name">minOpt</span> / <span class="fn-name">maxOpt</span> &nbsp;|&nbsp; <span class="fn-name">mkString</span>(start, sep, end)</div>
+              <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
+            </div>
+            <p class="api-desc">Extended sequence combinators shared across <code>List</code>, <code>Array</code>, and <code>ArrayBuffer</code>.</p>
+          </article>
+
+          <article class="api-card" id="arraybuffer-api" data-name="ArrayBuffer" data-module="List & Array" data-aliases="ArrayBuffer.empty ArrayBuffer.fill append appendAll insert removeAt pop clear">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-name">ArrayBuffer</span>(elems*) &nbsp;|&nbsp; <span class="fn-owner">ab.</span><span class="fn-name">append</span>(x) / <span class="fn-name">appendAll</span>(seq) &nbsp;|&nbsp; <span class="fn-name">insert</span>(idx, x) &nbsp;|&nbsp; <span class="fn-name">removeAt</span>(idx): <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="fn-name">pop</span>(): <span class="fn-ret">Option[T]</span> &nbsp;|&nbsp; <span class="fn-name">clear</span>()</div>
+              <div class="badges"><span class="badge badge-mut">Growable Mutable</span></div>
+            </div>
+            <p class="api-desc">Amortized O(1) dynamic array supporting indexed reads/writes (<code>ab(i) = v</code>) plus all shared sequence combinators.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="doc-section" id="maps-sets">
+        <div class="section-header">
+          <h2><code>Map[K, V]</code>, <code>MutableMap</code>, <code>Set[T]</code>, &amp; <code>MutableSet</code> <a class="anchor-link" href="#maps-sets">#</a></h2>
+          <span class="badges"><span class="badge badge-alias">Global &amp; std.collections</span></span>
+        </div>
+        <p class="section-desc">
+          Hash-indexed associative maps and sets supporting arbitrary structural StOck keys (primitives, <code>String</code>, <code>Bytes</code>, <code>Tuple</code>, <code>Option</code>, <code>Result</code>, <code>List</code>, <code>case class</code>, and <code>enum</code> variants), order-independent <code>==</code> equality, and <code>for</code> comprehension iteration.
+        </p>
+
+        <div class="api-grid">
+          <article class="api-card" id="map-immutable" data-name="Map / Map.empty / get / getOrElse / updated / removed / mapValues" data-module="Map & Set" data-aliases="Map.fromList keys values entries merge contains">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-name">Map</span>((k, v), ...) &nbsp;|&nbsp; <span class="fn-owner">m</span>(k): <span class="fn-ret">V</span> &nbsp;|&nbsp; <span class="fn-owner">m.</span><span class="fn-name">get</span>(k): <span class="fn-ret">Option[V]</span> &nbsp;|&nbsp; <span class="fn-name">getOrElse</span>(k, def) &nbsp;|&nbsp; <span class="fn-name">updated</span>(k, v) &nbsp;|&nbsp; <span class="fn-name">removed</span>(k) &nbsp;|&nbsp; <span class="fn-name">merge</span>(other) &nbsp;|&nbsp; <span class="fn-name">keys</span> / <span class="fn-name">values</span> / <span class="fn-name">entries</span> &nbsp;|&nbsp; <span class="fn-name">mapValues</span>(fn)</div>
+              <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
+            </div>
+            <p class="api-desc">Immutable insertion-ordered hash map. Supports destructuring iteration via <code>for (k, v) &lt;- m do</code> and serializes directly into <code>.star</code> constant pools at compile time.</p>
+          </article>
+
+          <article class="api-card" id="map-mutable" data-name="MutableMap / put / remove / getOrUpdate / m(k) = v" data-module="Map & Set" data-aliases="MutableMap.empty MutableMap.fromList clear toMap">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-name">MutableMap</span>((k, v), ...) &nbsp;|&nbsp; <span class="fn-owner">m</span>(k) = v &nbsp;|&nbsp; <span class="fn-owner">m.</span><span class="fn-name">put</span>(k, v): <span class="fn-ret">Option[V]</span> &nbsp;|&nbsp; <span class="fn-name">remove</span>(k): <span class="fn-ret">Option[V]</span> &nbsp;|&nbsp; <span class="fn-name">getOrUpdate</span>(k, () =&gt; def): <span class="fn-ret">V</span> &nbsp;|&nbsp; <span class="fn-name">clear</span>()</div>
+              <div class="badges"><span class="badge badge-mut">Mutable</span></div>
+            </div>
+            <p class="api-desc">In-place hash table supporting indexed assignment (<code>m(k) = v</code>, <code>m(k) += delta</code>) and freezing via <code>.toMap</code>.</p>
+          </article>
+
+          <article class="api-card" id="set-api" data-name="Set & MutableSet" data-module="Map & Set" data-aliases="Set.empty MutableSet.empty incl excl union intersect diff subsetOf add remove">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-name">Set</span>(elems*) / <span class="fn-name">MutableSet</span>(elems*) &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">contains</span>(x) &nbsp;|&nbsp; <span class="fn-name">incl</span>(x) / <span class="fn-name">excl</span>(x) &nbsp;|&nbsp; <span class="fn-name">union</span> / <span class="fn-name">intersect</span> / <span class="fn-name">diff</span> / <span class="fn-name">subsetOf</span>(other) &nbsp;|&nbsp; <span class="fn-owner">ms.</span><span class="fn-name">add</span>(x) / <span class="fn-name">remove</span>(x): <span class="fn-ret">Boolean</span></div>
+              <div class="badges"><span class="badge badge-comptime">Set is Comptime-safe</span></div>
+            </div>
+            <p class="api-desc">Immutable and mutable hash sets supporting set algebra, <code>map</code>/<code>filter</code>/<code>foreach</code>, and <code>for x &lt;- s do</code> iteration.</p>
+          </article>
         </div>
       </section>
 
@@ -1364,6 +1444,42 @@
               <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
             </div>
             <p class="api-desc">Transforms or filters the wrapped value when <code>Some</code>, propagating <code>None</code> unchanged.</p>
+          </article>
+
+          <article class="api-card" id="result-api" data-name="Result[T, E] (Ok / Err) & IoError / NetError" data-module="Result & Errors" data-aliases="Ok Err Result.Ok Result.Err isOk isErr unwrap unwrapErr unwrapOrElse orElse mapErr fold toOption errOption IoError NetError">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-name">Ok</span>(v) / <span class="fn-name">Err</span>(e) &nbsp;|&nbsp; <span class="fn-owner">res.</span><span class="fn-name">isOk</span> / <span class="fn-name">isErr</span> &nbsp;|&nbsp; <span class="fn-name">unwrap</span> / <span class="fn-name">unwrapErr</span> &nbsp;|&nbsp; <span class="fn-name">getOrElse</span>(def) / <span class="fn-name">unwrapOrElse</span>(fn) / <span class="fn-name">orElse</span>(alt) &nbsp;|&nbsp; <span class="fn-name">map</span> / <span class="fn-name">mapErr</span> / <span class="fn-name">flatMap</span> / <span class="fn-name">fold</span>(onErr, onOk) &nbsp;|&nbsp; <span class="fn-name">toOption</span> / <span class="fn-name">errOption</span></div>
+              <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
+            </div>
+            <p class="api-desc">Built-in recoverable error type, paired with structured <code>IoError</code> and <code>NetError</code> variants (providing <code>.kind: String</code> and <code>.message: String</code>).</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="doc-section" id="bytes">
+        <div class="section-header">
+          <h2><code>Bytes</code> Binary Buffer Module <a class="anchor-link" href="#bytes">#</a></h2>
+          <span class="badges"><span class="badge badge-alias">Global: Bytes / std.bytes</span></span>
+        </div>
+        <p class="section-desc">
+          Compact <code>[dynamic]u8</code> byte buffer supporting hex &amp; UTF-8 codecs, slicing, and little/big-endian binary integer and float readers/writers.
+        </p>
+
+        <div class="api-grid">
+          <article class="api-card" id="bytes-factories" data-name="Bytes / Bytes.alloc / fromString / fromHex / toHex / decodeUtf8" data-module="Bytes" data-aliases="Bytes.empty Bytes.of Bytes.fromSeq slice concat append appendBytes resize fill clear asString">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-name">Bytes</span>(b*) &nbsp;|&nbsp; <span class="fn-owner">Bytes.</span><span class="fn-name">alloc</span>(size[, fill]) &nbsp;|&nbsp; <span class="fn-name">fromString</span>(s) &nbsp;|&nbsp; <span class="fn-name">fromHex</span>(hex): <span class="fn-ret">Result[Bytes, String]</span> &nbsp;|&nbsp; <span class="fn-owner">b.</span><span class="fn-name">toHex</span>: <span class="fn-ret">String</span> &nbsp;|&nbsp; <span class="fn-name">decodeUtf8</span>: <span class="fn-ret">Result[String, String]</span> &nbsp;|&nbsp; <span class="fn-name">slice</span>(s, e) / <span class="fn-name">concat</span>(other) / <span class="fn-name">append</span>(byte) / <span class="fn-name">appendBytes</span>(other)</div>
+              <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
+            </div>
+            <p class="api-desc">Constructs, converts, slices, and mutates dense byte buffers with 0-based byte indexing (<code>b(i): Int</code>, <code>b(i) = v</code>) and <code>for byte &lt;- b do</code> iteration.</p>
+          </article>
+
+          <article class="api-card" id="bytes-endian" data-name="Bytes.readU16LE / readU16BE / readI32LE / readI64BE / readF64LE / write*" data-module="Bytes" data-aliases="readU8 readI8 readI16LE readI16BE readU32LE readU32BE readI32BE readI64LE readF64BE writeU8 writeU16LE writeU16BE writeI32LE writeI32BE writeU32LE writeU32BE writeI64LE writeI64BE writeF64LE writeF64BE">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">b.</span><span class="fn-name">readU8</span> / <span class="fn-name">readI8</span> / <span class="fn-name">readU16LE</span> / <span class="fn-name">readU16BE</span> / <span class="fn-name">readI16LE</span> / <span class="fn-name">readI16BE</span> / <span class="fn-name">readU32LE</span> / <span class="fn-name">readU32BE</span> / <span class="fn-name">readI32LE</span> / <span class="fn-name">readI32BE</span> / <span class="fn-name">readI64LE</span> / <span class="fn-name">readI64BE</span> / <span class="fn-name">readF64LE</span> / <span class="fn-name">readF64BE</span>(offset) &nbsp;&amp;&nbsp; <span class="fn-name">write*</span>(offset, val)</div>
+              <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
+            </div>
+            <p class="api-desc">Bounds-checked little-endian and big-endian fixed-width binary readers and writers at byte <code>offset</code>.</p>
           </article>
         </div>
       </section>

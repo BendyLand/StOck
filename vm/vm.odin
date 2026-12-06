@@ -16,14 +16,6 @@ import "../ops"
 import "../types"
 import "../utils"
 
-allocated_dyn_arrs: [dynamic]^heap.Array
-allocated_lists: [dynamic]^heap.List
-allocated_maps: [dynamic]^heap.Map
-allocated_structs: [dynamic]^heap.Struct
-allocated_variants: [dynamic]^heap.Variant
-allocated_closures: [dynamic]^heap.Closure
-allocated_cells: [dynamic]^heap.Cell
-
 MAX_STACK_SIZE :: 4096
 CALL_STACK_LIMIT :: 1024
 STACK_LIMIT :: 4096
@@ -33,6 +25,7 @@ CallFrame :: struct {
 	ret_sp:    int,
 	slots:     [dynamic]types.Data,
 	env:       ^heap.Closure,
+	env_ref:   i64,
 }
 
 VM :: struct {
@@ -51,6 +44,8 @@ VM :: struct {
 	frames:                [dynamic]CallFrame,
 	memory:                [dynamic]types.Data,
 	heap:                  heap.Heap,
+	gc_threshold:          int,
+	gc_inhibit:            int,
 	symbols:               map[string]int,
 	next_slot:             int,
 	stdin_override:        Maybe(string),
@@ -82,6 +77,9 @@ pop :: proc(vm: ^VM, arena: mem.Allocator) -> types.Data {
 }
 
 alloc_heap_obj :: proc(vm: ^VM, obj: heap.Object) -> i64 {
+	if vm.heap.next_id <= 0 {
+		vm.heap.next_id = 1
+	}
 	id := vm.heap.next_id
 	vm.heap.next_id += 1
 	vm.heap.objects[id] = obj
@@ -107,6 +105,7 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 			ret_sp    = -1,
 			slots     = make([dynamic]types.Data, 0),
 			env       = x,
+			env_ref   = ref,
 		})
 		vm.pc = int(x.func_pc)
 		return true
@@ -144,6 +143,49 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		}
 		push(vm, x[idx])
 		return false
+	case ^heap.Bytes:
+		assert_msg(arity == 1, "Bytes indexing expects 1 argument", vm, allocator)
+		idx := int(utils.to_int(pop(vm, allocator).value))
+		_ = pop(vm, allocator)
+		if idx < 0 || idx >= len(x) {
+			fmt.eprintfln("Bytes index out of bounds: %d", idx)
+			os.exit(1)
+		}
+		push(vm, types.data(i64(x[idx]), nil))
+		return false
+	case ^heap.ArrayBuffer:
+		assert_msg(arity == 1, "ArrayBuffer indexing expects 1 argument", vm, allocator)
+		idx := int(utils.to_int(pop(vm, allocator).value))
+		_ = pop(vm, allocator)
+		if idx < 0 || idx >= len(x.elems) {
+			fmt.eprintfln("ArrayBuffer index out of bounds: %d", idx)
+			os.exit(1)
+		}
+		push(vm, x.elems[idx])
+		return false
+	case ^heap.Map:
+		assert_msg(arity == 1, "Map lookup expects 1 key argument", vm, allocator)
+		k := pop(vm, allocator)
+		_ = pop(vm, allocator)
+		val, found := map_get_opt(vm, x, k)
+		assert_msg(found, "Map key not found", vm, allocator)
+		push(vm, val)
+		return false
+	case ^heap.Set:
+		assert_msg(arity == 1, "Set lookup expects 1 element argument", vm, allocator)
+		el := pop(vm, allocator)
+		_ = pop(vm, allocator)
+		push(vm, types.data(set_contains(vm, x, el), nil))
+		return false
+	case ^heap.Variant:
+		if is_bytes_module_tag(x.tag) {
+			return handle_bytes_module_invoke(vm, "of", arity, allocator)
+		}
+		if is_collection_module_tag(x.tag) {
+			return handle_collection_module_invoke(vm, x.tag, "apply", arity, allocator)
+		}
+		fmt.eprintln("CallValue unsupported variant object")
+		os.exit(1)
 	case:
 		fmt.eprintln("CallValue unsupported heap object")
 		os.exit(1)
@@ -162,6 +204,7 @@ destroy_vm_state :: proc(vm: ^VM) {
 	}
 	delete(vm.frames)
 	delete(vm.symbols)
+	free_all_vm_heap_objects(vm)
 	delete(vm.heap.objects)
 	delete(vm.memory)
 	delete(vm.stack)
@@ -204,7 +247,6 @@ alloc_some_variant :: proc(vm: ^VM, inner: types.Data) -> types.Data {
 	v.tag = "Option#Some"
 	v.fields = make([dynamic]types.Data, 1)
 	v.fields[0] = inner
-	append(&allocated_variants, v)
 	id := alloc_heap_obj(vm, v)
 	return types.data(types.ref(id), nil)
 }
@@ -213,7 +255,6 @@ alloc_none_variant :: proc(vm: ^VM) -> types.Data {
 	v := new(heap.Variant)
 	v.tag = "Option#None"
 	v.fields = make([dynamic]types.Data, 0)
-	append(&allocated_variants, v)
 	id := alloc_heap_obj(vm, v)
 	return types.data(types.ref(id), nil)
 }
@@ -231,6 +272,9 @@ eval_callable_sync :: proc(
 	closure, is_cl := obj.(^heap.Closure)
 	assert_msg(is_cl && closure != nil, "Higher-order function argument is not a closure", vm, allocator)
 
+	vm.gc_inhibit += 1
+	defer vm.gc_inhibit -= 1
+
 	saved_pc := vm.pc
 	target_depth := len(vm.frames)
 	sentinel_pc := len(vm.program)
@@ -243,6 +287,7 @@ eval_callable_sync :: proc(
 		ret_sp    = -1,
 		slots     = make([dynamic]types.Data, 0),
 		env       = closure,
+		env_ref   = ref,
 	})
 	vm.pc = int(closure.func_pc)
 
@@ -268,6 +313,9 @@ eval_method_sync :: proc(
 	receiver: types.Data,
 	allocator: mem.Allocator,
 ) -> (types.Data, bool) {
+	vm.gc_inhibit += 1
+	defer vm.gc_inhibit -= 1
+
 	saved_pc := vm.pc
 	target_depth := len(vm.frames)
 	sentinel_pc := len(vm.program)
@@ -300,7 +348,9 @@ run_vm :: proc(vm: ^VM, allocator: mem.Allocator) {
 	vm.stack = make([dynamic]types.Data, 0, 64)
 	vm.memory = make([dynamic]types.Data, 0, 64)
 	vm.symbols = make(map[string]int)
+	vm.heap.next_id = 1
 	vm.heap.objects = make(map[i64]heap.Object)
+	vm.gc_threshold = INITIAL_GC_THRESHOLD
 	vm.frames = make([dynamic]CallFrame, 0)
 	append(&vm.frames, CallFrame{return_pc = -1, ret_sp = -1, slots = make([dynamic]types.Data, 0)})
 	init_vm_io(vm)
@@ -320,6 +370,9 @@ run_vm :: proc(vm: ^VM, allocator: mem.Allocator) {
 }
 
 step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
+	if vm.gc_inhibit == 0 && len(vm.heap.objects) >= vm.gc_threshold {
+		collect_garbage(vm)
+	}
 	if vm.comptime_mode {
 		vm.executed_steps += 1
 		if vm.executed_steps > vm.effective_step_limit {
@@ -591,6 +644,7 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				ret_sp    = -1,
 				slots     = make([dynamic]types.Data, 0),
 				env       = closure,
+				env_ref   = ref,
 			})
 			vm.pc = int(closure.func_pc)
 			return false
@@ -666,7 +720,6 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			for i := cap_count - 1; i >= 0; i -= 1 {
 				c.captures[i] = pop(vm, allocator)
 			}
-			append(&allocated_closures, c)
 			id := alloc_heap_obj(vm, c)
 			push(vm, types.data(types.ref(id), nil))
 		case .LoadUpvalue:
@@ -679,7 +732,6 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			val := pop(vm, allocator)
 			cell := new(heap.Cell)
 			cell.value = val
-			append(&allocated_cells, cell)
 			id := alloc_heap_obj(vm, cell)
 			push(vm, types.data(types.ref(id), nil))
 		case .GetCell:
@@ -701,7 +753,6 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			count := int(utils.to_int(pop(vm, allocator).value))
 			elems := new(heap.Array)
 			elems^ = make(heap.Array, count)
-			append(&allocated_dyn_arrs, elems)
 			for i := count - 1; i >= 0; i -= 1 {
 				elems[i] = pop(vm, allocator)
 			}
@@ -713,18 +764,14 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			assert_msg(count >= 0, "Negative array size", vm, allocator)
 			elems := new(heap.Array)
 			elems^ = make(heap.Array, count)
-			append(&allocated_dyn_arrs, elems)
 			for i in 0 ..< count {
 				elems[i] = default_val
 			}
 			id := alloc_heap_obj(vm, elems)
 			push(vm, types.data(types.ref(id), nil))
 		case .MakeMap:
-			m := new(heap.Map)
-			m^ = make(heap.Map)
-			append(&allocated_maps, m)
-			id := alloc_heap_obj(vm, m)
-			push(vm, types.data(types.ref(id), nil))
+			_, m_ref := alloc_map_obj(vm, true)
+			push(vm, m_ref)
 		case .MakeStruct:
 			type_name := ""
 			if instr.operand != nil {
@@ -733,7 +780,6 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			s := new(heap.Struct)
 			s.type_name = type_name
 			s.fields = make(map[string]types.Data)
-			append(&allocated_structs, s)
 			id := alloc_heap_obj(vm, s)
 			push(vm, types.data(types.ref(id), nil))
 		case .MakeVariant:
@@ -746,7 +792,6 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			for i := arity - 1; i >= 0; i -= 1 {
 				v.fields[i] = pop(vm, allocator)
 			}
-			append(&allocated_variants, v)
 			id := alloc_heap_obj(vm, v)
 			push(vm, types.data(types.ref(id), nil))
 		case .CopyStruct:
@@ -798,7 +843,6 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					}
 				}
 			}
-			append(&allocated_structs, new_s)
 			id := alloc_heap_obj(vm, new_s)
 			push(vm, types.data(types.ref(id), nil))
 		case .MatchTag:
@@ -813,7 +857,8 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					case ^heap.Variant:
 						if strings.contains_rune(expected, '#') {
 							matched = x.tag == expected ||
-							          (strings.has_prefix(expected, "Option#") && variant_short_tag(x.tag) == variant_short_tag(expected))
+							          ((strings.has_prefix(expected, "Option#") || strings.has_prefix(expected, "Result#")) &&
+							           variant_short_tag(x.tag) == variant_short_tag(expected))
 						} else {
 							matched = variant_short_tag(x.tag) == expected
 						}
@@ -894,7 +939,6 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			count := int(utils.to_int(pop(vm, allocator).value))
 			lst := new(heap.List)
 			lst^ = make(heap.List, count)
-			append(&allocated_lists, lst)
 			for i := count - 1; i >= 0; i -= 1 {
 				lst[i] = pop(vm, allocator)
 			}
@@ -910,7 +954,6 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			tail_lst := obj.(^heap.List)
 			new_lst := new(heap.List)
 			new_lst^ = make(heap.List, len(tail_lst) + 1)
-			append(&allocated_lists, new_lst)
 			new_lst[0] = head_data
 			for i in 0 ..< len(tail_lst) {
 				new_lst[i + 1] = tail_lst[i]
@@ -926,7 +969,6 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			n := len(lst)
 			rev := new(heap.List)
 			rev^ = make(heap.List, n)
-			append(&allocated_lists, rev)
 			for i in 0 ..< n {
 				rev[i] = lst[n - 1 - i]
 			}
@@ -940,9 +982,9 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			assert_msg(exists, "GetField invalid heap reference", vm, allocator)
 			#partial switch x in obj {
 			case ^heap.Map:
-				key := utils.to_string(head)
-				val := x[key] or_else types.data(nil, nil)
-				push(vm, val)
+				k := types.Data{kind = string, value = utils.to_string(head)}
+				val, found := map_get_opt(vm, x, k)
+				push(vm, val if found else types.data(nil, nil))
 			case ^heap.Struct:
 				key := utils.to_string(head)
 				val := x.fields[key] or_else types.data(nil, nil)
@@ -977,8 +1019,9 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			}
 			#partial switch x in obj {
 			case ^heap.Map:
-				key := utils.to_string(key_data.value)
-				x[key] = value
+				assert_msg(x.is_mutable, "Cannot mutate immutable Map", vm, allocator)
+				k := types.Data{kind = string, value = utils.to_string(key_data.value)}
+				_, _ = map_put_internal(vm, x, k, value)
 			case ^heap.Struct:
 				key := utils.to_string(key_data.value)
 				x.fields[key] = value
@@ -1053,6 +1096,32 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 						os.exit(1)
 					}
 					push(vm, x[index])
+				case ^heap.Bytes:
+					if index < 0 || index >= len(x) {
+						fmt.eprintfln("Bytes index out of bounds: %d", index)
+						os.exit(1)
+					}
+					push(vm, types.data(i64(x[index]), nil))
+				case ^heap.ArrayBuffer:
+					if index < 0 || index >= len(x.elems) {
+						fmt.eprintfln("ArrayBuffer index out of bounds: %d", index)
+						os.exit(1)
+					}
+					push(vm, x.elems[index])
+				case ^heap.Set:
+					set_ensure_dense(vm, x)
+					if index < 0 || index >= len(x.elems) {
+						fmt.eprintfln("Set index out of bounds: %d", index)
+						os.exit(1)
+					}
+					push(vm, x.elems[index].elem)
+				case ^heap.Map:
+					map_ensure_dense(vm, x)
+					if index < 0 || index >= len(x.entries) {
+						fmt.eprintfln("Map index out of bounds: %d", index)
+						os.exit(1)
+					}
+					push(vm, alloc_tuple2(vm, x.entries[index].key, x.entries[index].value))
 				case:
 					fmt.eprintln("GetIndex unsupported heap object")
 					os.exit(1)
@@ -1060,17 +1129,40 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			}
 		case .SetIndex:
 			value := pop(vm, allocator)
-			index := int(utils.to_int(pop(vm, allocator).value))
+			key_or_idx := pop(vm, allocator)
 			ref, ok := utils.to_ref(pop(vm, allocator).value)
-			assert_msg(ok, "SetIndex target is not an array reference", vm, allocator)
+			assert_msg(ok, "SetIndex target is not an indexable reference", vm, allocator)
 			obj, exists := vm.heap.objects[ref]
 			assert_msg(exists, "SetIndex invalid heap reference", vm, allocator)
-			arr, is_arr := obj.(^heap.Array)
-			if !is_arr || index < 0 || index >= len(arr) {
-				fmt.eprintfln("SetIndex invalid array or out of bounds: %d", index)
+			#partial switch x in obj {
+			case ^heap.Array:
+				index := int(utils.to_int(key_or_idx.value))
+				if index < 0 || index >= len(x) {
+					fmt.eprintfln("SetIndex array out of bounds: %d", index)
+					os.exit(1)
+				}
+				x[index] = value
+			case ^heap.ArrayBuffer:
+				index := int(utils.to_int(key_or_idx.value))
+				if index < 0 || index >= len(x.elems) {
+					fmt.eprintfln("SetIndex ArrayBuffer out of bounds: %d", index)
+					os.exit(1)
+				}
+				x.elems[index] = value
+			case ^heap.Bytes:
+				index := int(utils.to_int(key_or_idx.value))
+				if index < 0 || index >= len(x) {
+					fmt.eprintfln("SetIndex Bytes out of bounds: %d", index)
+					os.exit(1)
+				}
+				x[index] = coerce_byte_val(value)
+			case ^heap.Map:
+				assert_msg(x.is_mutable, "Cannot mutate immutable Map with m(k) = v", vm, allocator)
+				_, _ = map_put_internal(vm, x, key_or_idx, value)
+			case:
+				fmt.eprintln("SetIndex unsupported heap object")
 				os.exit(1)
 			}
-			arr[index] = value
 		case .Len:
 			target := pop(vm, allocator)
 			if target.kind == string {
@@ -1084,8 +1176,16 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					push(vm, types.data(i64(len(x)), nil))
 				case ^heap.List:
 					push(vm, types.data(i64(len(x)), nil))
-				case ^heap.Map:
+				case ^heap.Bytes:
 					push(vm, types.data(i64(len(x)), nil))
+				case ^heap.ArrayBuffer:
+					push(vm, types.data(i64(len(x.elems)), nil))
+				case ^heap.Map:
+					map_ensure_dense(vm, x)
+					push(vm, types.data(i64(x.live_count), nil))
+				case ^heap.Set:
+					set_ensure_dense(vm, x)
+					push(vm, types.data(i64(x.live_count), nil))
 				case ^heap.Struct:
 					cnt := len(x.fields)
 					if _, has_meta := x.fields["$fields"]; has_meta {
@@ -1196,6 +1296,16 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 			return expected == "List"
 		case ^heap.Array:
 			return expected == "Array"
+		case ^heap.Bytes:
+			return expected == "Bytes"
+		case ^heap.ArrayBuffer:
+			return expected == "ArrayBuffer"
+		case ^heap.Map:
+			if expected == "MutableMap" do return x.is_mutable
+			return expected == "Map"
+		case ^heap.Set:
+			if expected == "MutableSet" do return x.is_mutable
+			return expected == "Set"
 		case ^heap.Struct:
 			if x.type_name == expected || short_type_name(x.type_name) == expected {
 				return true
@@ -1216,6 +1326,15 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 			}
 			if x.tag == "Math#Module" {
 				return expected == "Math"
+			}
+			if x.tag == "Bytes#Module" {
+				return expected == "Bytes"
+			}
+			if is_res, _ := is_result_variant(x.tag); is_res && expected == "Result" {
+				return true
+			}
+			if (variant_short_tag(x.tag) == "Some" || variant_short_tag(x.tag) == "None") && expected == "Option" {
+				return true
 			}
 			if enum_owner, ok := variant_enum_owner(x.tag); ok {
 				if enum_owner == expected || short_type_name(enum_owner) == expected {
@@ -1293,7 +1412,6 @@ convert_primitive_member :: proc(vm: ^VM, receiver: types.Data, member: string, 
 make_list_from_slice :: proc(vm: ^VM, elems: []types.Data) -> types.Data {
 	lst := new(heap.List)
 	lst^ = make(heap.List, len(elems))
-	append(&allocated_lists, lst)
 	for el, idx in elems {
 		lst[idx] = el
 	}
@@ -1304,7 +1422,6 @@ make_list_from_slice :: proc(vm: ^VM, elems: []types.Data) -> types.Data {
 make_array_from_slice :: proc(vm: ^VM, elems: []types.Data) -> types.Data {
 	arr := new(heap.Array)
 	arr^ = make(heap.Array, len(elems))
-	append(&allocated_dyn_arrs, arr)
 	for el, idx in elems {
 		arr[idx] = el
 	}
@@ -1343,7 +1460,6 @@ handle_seq_property :: proc(vm: ^VM, elems: []types.Data, is_array: bool, member
 		if is_array {
 			rev := new(heap.Array)
 			rev^ = make(heap.Array, n)
-			append(&allocated_dyn_arrs, rev)
 			for i in 0 ..< n {
 				rev[i] = elems[n - 1 - i]
 			}
@@ -1352,7 +1468,6 @@ handle_seq_property :: proc(vm: ^VM, elems: []types.Data, is_array: bool, member
 		} else {
 			rev := new(heap.List)
 			rev^ = make(heap.List, n)
-			append(&allocated_lists, rev)
 			for i in 0 ..< n {
 				rev[i] = elems[n - 1 - i]
 			}
@@ -1372,10 +1487,22 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 		push(vm, conv)
 		return false
 	}
+	if receiver.kind == rune {
+		if cprop, ok_cp := eval_char_property(vm, receiver.value.(rune), member); ok_cp {
+			push(vm, cprop)
+			return false
+		}
+		if member == "toString" {
+			push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+			return false
+		}
+		fmt.eprintfln("Unknown Char member: %s", member)
+		os.exit(1)
+	}
 	if receiver.kind == string {
 		s := utils.to_string(receiver.value)
 		switch member {
-		case "length", "size":
+		case "length", "size", "byteLength":
 			push(vm, types.data(i64(len(s)), nil))
 			return false
 		case "isEmpty":
@@ -1389,6 +1516,10 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			return false
 		case "toString":
 			push(vm, receiver)
+			return false
+		}
+		if sprop, ok_sp := eval_string_extra_property(vm, s, member, allocator); ok_sp {
+			push(vm, sprop)
 			return false
 		}
 		fmt.eprintfln("Unknown String member: %s", member)
@@ -1408,6 +1539,10 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				push(vm, val)
 				return false
 			}
+			if val_e, ok_e := invoke_extra_seq_method(vm, x[:], .List, member, 0, nil, allocator); ok_e {
+				push(vm, val_e)
+				return false
+			}
 			fmt.eprintfln("Unknown List member: %s", member)
 			os.exit(1)
 		case ^heap.Array:
@@ -1419,16 +1554,62 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				push(vm, val)
 				return false
 			}
+			if val_e, ok_e := invoke_extra_seq_method(vm, x[:], .Array, member, 0, nil, allocator); ok_e {
+				push(vm, val_e)
+				return false
+			}
 			fmt.eprintfln("Unknown Array member: %s", member)
 			os.exit(1)
-		case ^heap.Map:
+		case ^heap.Bytes:
+			if val_b, ok_b := eval_bytes_property(vm, receiver, x, member, allocator); ok_b {
+				push(vm, val_b)
+				return false
+			}
+			fmt.eprintfln("Unknown Bytes member: %s", member)
+			os.exit(1)
+		case ^heap.ArrayBuffer:
 			if member == "toString" {
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 				return false
 			}
-			val := x[member] or_else types.data(nil, nil)
-			push(vm, val)
+			if member == "reverse" {
+				n := len(x.elems)
+				out := make([]types.Data, n, allocator)
+				for i in 0 ..< n do out[i] = x.elems[n - 1 - i]
+				push(vm, make_array_buffer_from_slice(vm, out))
+				return false
+			}
+			if member == "tail" {
+				assert_msg(len(x.elems) > 0, "tail on empty ArrayBuffer", vm, allocator)
+				push(vm, make_array_buffer_from_slice(vm, x.elems[1:]))
+				return false
+			}
+			if val_p, ok_p := handle_seq_property(vm, x.elems[:], false, member); ok_p {
+				push(vm, val_p)
+				return false
+			}
+			if val_e, ok_e := invoke_extra_seq_method(vm, x.elems[:], .ArrayBuffer, member, 0, nil, allocator); ok_e {
+				push(vm, val_e)
+				return false
+			}
+			fmt.eprintfln("Unknown ArrayBuffer member: %s", member)
+			os.exit(1)
+		case ^heap.Map:
+			if val_m, ok_m := eval_map_property(vm, receiver, x, member, allocator); ok_m {
+				push(vm, val_m)
+				return false
+			}
+			k := types.Data{kind = string, value = member}
+			val, found := map_get_opt(vm, x, k)
+			push(vm, val if found else types.data(nil, nil))
 			return false
+		case ^heap.Set:
+			if val_s, ok_s := eval_set_property(vm, receiver, x, member, allocator); ok_s {
+				push(vm, val_s)
+				return false
+			}
+			fmt.eprintfln("Unknown Set member: %s", member)
+			os.exit(1)
 		case ^heap.Struct:
 			if val, has_field := x.fields[member]; has_field {
 				push(vm, val)
@@ -1460,6 +1641,34 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			}
 			if is_math_variant_tag(x.tag) {
 				return handle_math_get_member(vm, member, allocator)
+			}
+			if is_bytes_module_tag(x.tag) {
+				return handle_bytes_module_get_member(vm, member, allocator)
+			}
+			if is_collection_module_tag(x.tag) {
+				return handle_collection_module_get_member(vm, x.tag, member)
+			}
+			if err_prefix, is_emod := is_error_module_tag(x.tag); is_emod {
+				if member == "toString" {
+					push(vm, types.Data{kind = string, value = err_prefix})
+					return false
+				}
+				push(vm, alloc_std_error_case(vm, err_prefix, member, nil, allocator))
+				return false
+			}
+			if is_std_error_variant(x.tag) {
+				if ev, ok_ev := handle_error_variant_member(vm, receiver, x, member, allocator); ok_ev {
+					push(vm, ev)
+					return false
+				}
+			}
+			if is_res, is_ok := is_result_variant(x.tag); is_res {
+				if rval, ok_r := eval_result_property(vm, receiver, x, is_ok, member, allocator); ok_r {
+					push(vm, rval)
+					return false
+				}
+				fmt.eprintfln("Unknown Result member '%s'", member)
+				os.exit(1)
 			}
 			// 1. Tuple `._1`, `._2`, ...
 			if x.tag == "$Tuple" {
@@ -1791,6 +2000,35 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			if is_math_variant_tag(x.tag) {
 				return handle_math_invoke_method(vm, method_name, arity, allocator)
 			}
+			if is_bytes_module_tag(x.tag) {
+				return handle_bytes_module_invoke(vm, method_name, arity, allocator)
+			}
+			if is_collection_module_tag(x.tag) {
+				return handle_collection_module_invoke(vm, x.tag, method_name, arity, allocator)
+			}
+			if err_prefix, is_emod := is_error_module_tag(x.tag); is_emod {
+				args := make([]types.Data, arity, allocator)
+				for i := arity - 1; i >= 0; i -= 1 {
+					args[i] = pop(vm, allocator)
+				}
+				_ = pop(vm, allocator)
+				if arity == 0 && method_name == "toString" {
+					push(vm, types.Data{kind = string, value = err_prefix})
+					return false
+				}
+				push(vm, alloc_std_error_case(vm, err_prefix, method_name, args, allocator))
+				return false
+			}
+			if is_std_error_variant(x.tag) && arity == 0 {
+				if ev, ok_ev := handle_error_variant_member(vm, receiver, x, method_name, allocator); ok_ev {
+					_ = pop(vm, allocator)
+					push(vm, ev)
+					return false
+				}
+			}
+			if is_res, is_ok := is_result_variant(x.tag); is_res {
+				return handle_result_invoke_method(vm, receiver, x, is_ok, method_name, arity, allocator)
+			}
 			if enum_owner, has_enum := variant_enum_owner(x.tag); has_enum {
 				m_key := fmt.aprintf("enum$%s.%s", enum_owner, method_name, allocator = allocator)
 				if pc_addr, has_m := vm.methods[m_key]; has_m {
@@ -1898,6 +2136,11 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				return false
 			}
 			if vm.comptime_aborted do return false
+			if res_e, ok_e := invoke_extra_seq_method(vm, x[:], .List, method_name, arity, args, allocator); ok_e {
+				push(vm, res_e)
+				return false
+			}
+			if vm.comptime_aborted do return false
 			fmt.eprintfln("Unknown List method: %s/%d", method_name, arity)
 			os.exit(1)
 
@@ -1916,12 +2159,29 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				return false
 			}
 			if vm.comptime_aborted do return false
+			if res_e, ok_e := invoke_extra_seq_method(vm, x[:], .Array, method_name, arity, args, allocator); ok_e {
+				push(vm, res_e)
+				return false
+			}
+			if vm.comptime_aborted do return false
 			fmt.eprintfln("Unknown Array method: %s/%d", method_name, arity)
 			os.exit(1)
+
+		case ^heap.Bytes:
+			return handle_bytes_invoke_method(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.ArrayBuffer:
+			return handle_array_buffer_invoke(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.Map:
+			return handle_map_invoke_method(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.Set:
+			return handle_set_invoke_method(vm, receiver, x, method_name, arity, allocator)
 		}
 	}
 
-	// 2. Primitive / String methods
+	// 2. Primitive / String / Char methods
 	args := make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
@@ -1936,6 +2196,12 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 		if conv, ok_c := convert_primitive_member(vm, rec, method_name, allocator); ok_c {
 			push(vm, conv)
 			return false
+		}
+		if rec.kind == rune {
+			if cprop, ok_cp := eval_char_property(vm, rec.value.(rune), method_name); ok_cp {
+				push(vm, cprop)
+				return false
+			}
 		}
 	}
 
@@ -1958,7 +2224,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			}
 			push(vm, types.data(s[start_idx:end_idx], allocator))
 			return false
-		} else if (method_name == "length" || method_name == "size") && arity == 0 {
+		} else if (method_name == "length" || method_name == "size" || method_name == "byteLength") && arity == 0 {
 			push(vm, types.data(i64(len(s)), nil))
 			return false
 		} else if method_name == "isEmpty" && arity == 0 {
@@ -1983,6 +2249,10 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			push(vm, types.data(strings.has_suffix(s, suffix), nil))
 			return false
 		}
+		if sres, ok_sr := invoke_string_extra_method(vm, s, method_name, arity, args, allocator); ok_sr {
+			push(vm, sres)
+			return false
+		}
 		fmt.eprintfln("Unknown String method: %s/%d", method_name, arity)
 		os.exit(1)
 	}
@@ -1995,7 +2265,6 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 		if cnt < 0 do cnt = 0
 		lst := new(heap.List)
 		lst^ = make(heap.List, int(cnt))
-		append(&allocated_lists, lst)
 		for idx in 0 ..< int(cnt) {
 			lst[idx] = types.data(start_v + i64(idx), nil)
 		}
@@ -2042,7 +2311,7 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 				// Allow built-in `Option#Some` and user `Option#Some` / unqualified `Some` to compare equal if same short Option tag
 				sa := variant_short_tag(va.tag)
 				sb := variant_short_tag(vb.tag)
-				if !((sa == "Some" || sa == "None") && sa == sb) {
+				if !((sa == "Some" || sa == "None" || sa == "Ok" || sa == "Err") && sa == sb) {
 					return false
 				}
 			}
@@ -2085,6 +2354,29 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 				}
 			}
 			return true
+		}
+		ba, is_ba := obj_a.(^heap.Bytes)
+		bb, is_bb := obj_b.(^heap.Bytes)
+		if is_ba && is_bb {
+			if len(ba) != len(bb) {
+				return false
+			}
+			for i in 0 ..< len(ba) {
+				if ba[i] != bb[i] {
+					return false
+				}
+			}
+			return true
+		}
+		ma, is_ma := obj_a.(^heap.Map)
+		mb, is_mb := obj_b.(^heap.Map)
+		if is_ma && is_mb {
+			return maps_equal(vm, ma, mb)
+		}
+		sta, is_sta := obj_a.(^heap.Set)
+		stb, is_stb := obj_b.(^heap.Set)
+		if is_sta && is_stb {
+			return sets_equal(vm, sta, stb)
 		}
 		return false
 	}
@@ -2131,6 +2423,15 @@ format_data :: proc(vm: ^VM, val: types.Data, allocator: mem.Allocator) -> strin
 			}
 			if is_math_variant_tag(x.tag) {
 				return strings.clone("Math", allocator)
+			}
+			if is_bytes_module_tag(x.tag) {
+				return strings.clone("Bytes", allocator)
+			}
+			if is_collection_module_tag(x.tag) {
+				return strings.clone(x.tag[:strings.index_byte(x.tag, '#')], allocator)
+			}
+			if err_prefix, is_emod := is_error_module_tag(x.tag); is_emod {
+				return strings.clone(err_prefix, allocator)
 			}
 			if x.tag == "$Tuple" {
 				b := strings.builder_make(allocator)
@@ -2226,8 +2527,32 @@ format_data :: proc(vm: ^VM, val: types.Data, allocator: mem.Allocator) -> strin
 			}
 			fmt.sbprint(&b, ")")
 			return strings.to_string(b)
+		case ^heap.Bytes:
+			b := strings.builder_make(allocator)
+			fmt.sbprint(&b, "Bytes(")
+			for i in 0 ..< len(x) {
+				if i > 0 {
+					fmt.sbprint(&b, ", ")
+				}
+				fmt.sbprintf(&b, "%d", x[i])
+			}
+			fmt.sbprint(&b, ")")
+			return strings.to_string(b)
+		case ^heap.ArrayBuffer:
+			b := strings.builder_make(allocator)
+			fmt.sbprint(&b, "ArrayBuffer(")
+			for i in 0 ..< len(x.elems) {
+				if i > 0 {
+					fmt.sbprint(&b, ", ")
+				}
+				fmt.sbprint(&b, format_data(vm, x.elems[i], allocator))
+			}
+			fmt.sbprint(&b, ")")
+			return strings.to_string(b)
 		case ^heap.Map:
-			return strings.clone("<map>", allocator)
+			return format_map(vm, x, allocator)
+		case ^heap.Set:
+			return format_set(vm, x, allocator)
 		case ^heap.Closure:
 			return strings.clone("<closure>", allocator)
 		case ^heap.Cell:
@@ -2343,47 +2668,7 @@ assert_msg :: proc(cond: bool, msg: string, vm: ^VM, arena: mem.Allocator) {
 }
 
 free_allocated_dyn_arrs :: proc() {
-	for arr in allocated_dyn_arrs {
-		delete(arr^)
-		free(arr)
-	}
-	for lst in allocated_lists {
-		delete(lst^)
-		free(lst)
-	}
-	for m in allocated_maps {
-		delete(m^)
-		free(m)
-	}
-	for s in allocated_structs {
-		delete(s.fields)
-		free(s)
-	}
-	for v in allocated_variants {
-		delete(v.fields)
-		free(v)
-	}
-	for c in allocated_closures {
-		delete(c.captures)
-		free(c)
-	}
-	for cell in allocated_cells {
-		free(cell)
-	}
-	delete(allocated_dyn_arrs)
-	delete(allocated_lists)
-	delete(allocated_maps)
-	delete(allocated_structs)
-	delete(allocated_variants)
-	delete(allocated_closures)
-	delete(allocated_cells)
-	allocated_dyn_arrs = {}
-	allocated_lists = {}
-	allocated_maps = {}
-	allocated_structs = {}
-	allocated_variants = {}
-	allocated_closures = {}
-	allocated_cells = {}
+	// Heap objects are now owned per-VM and reclaimed via mark-and-sweep GC + destroy_vm_state.
 }
 
 // ============================================================================
@@ -2420,7 +2705,6 @@ materialize_const_rec :: proc(
 	case .Array:
 		arr := new(heap.Array)
 		arr^ = make(heap.Array, len(e.elems))
-		append(&allocated_dyn_arrs, arr)
 		id := alloc_heap_obj(vm, arr)
 		materialized[const_idx] = id
 		for child_idx, i in e.elems {
@@ -2431,7 +2715,6 @@ materialize_const_rec :: proc(
 	case .List:
 		lst := new(heap.List)
 		lst^ = make(heap.List, len(e.elems))
-		append(&allocated_lists, lst)
 		id := alloc_heap_obj(vm, lst)
 		materialized[const_idx] = id
 		for child_idx, i in e.elems {
@@ -2443,7 +2726,6 @@ materialize_const_rec :: proc(
 		s := new(heap.Struct)
 		s.type_name = e.str_name
 		s.fields = make(map[string]types.Data)
-		append(&allocated_structs, s)
 		id := alloc_heap_obj(vm, s)
 		materialized[const_idx] = id
 		for cf in e.fields {
@@ -2455,7 +2737,6 @@ materialize_const_rec :: proc(
 		v := new(heap.Variant)
 		v.tag = e.str_name
 		v.fields = make([dynamic]types.Data, len(e.elems))
-		append(&allocated_variants, v)
 		id := alloc_heap_obj(vm, v)
 		materialized[const_idx] = id
 		for child_idx, i in e.elems {
@@ -2467,7 +2748,6 @@ materialize_const_rec :: proc(
 		c := new(heap.Closure)
 		c.func_pc = e.func_pc
 		c.captures = make([dynamic]types.Data, len(e.elems))
-		append(&allocated_closures, c)
 		id := alloc_heap_obj(vm, c)
 		materialized[const_idx] = id
 		for child_idx, i in e.elems {
@@ -2477,13 +2757,37 @@ materialize_const_rec :: proc(
 
 	case .Cell:
 		cell := new(heap.Cell)
-		append(&allocated_cells, cell)
 		id := alloc_heap_obj(vm, cell)
 		materialized[const_idx] = id
 		if len(e.elems) > 0 {
 			cell.value = materialize_const_rec(vm, e.elems[0], materialized, allocator)
 		}
 		return types.data(types.ref(id), nil)
+
+	case .Bytes:
+		res := make_bytes_from_slice(vm, transmute([]u8)e.str_name)
+		materialized[const_idx] = i64(res.value.(types.ref))
+		return res
+
+	case .Map:
+		m, r := alloc_map_obj(vm, false)
+		materialized[const_idx] = i64(r.value.(types.ref))
+		pair_count := len(e.elems) / 2
+		for p in 0 ..< pair_count {
+			kv := materialize_const_rec(vm, e.elems[p * 2], materialized, allocator)
+			vv := materialize_const_rec(vm, e.elems[p * 2 + 1], materialized, allocator)
+			_, _ = map_put_internal(vm, m, kv, vv)
+		}
+		return r
+
+	case .Set:
+		s, r := alloc_set_obj(vm, false)
+		materialized[const_idx] = i64(r.value.(types.ref))
+		for child_idx in e.elems {
+			ev := materialize_const_rec(vm, child_idx, materialized, allocator)
+			_ = set_add_internal(vm, s, ev)
+		}
+		return r
 	}
 	return types.Data{}
 }
@@ -2612,7 +2916,44 @@ serialize_value_rec :: proc(
 		pool[my_idx] = heap.ConstEntry{kind = .Cell, elems = elems}
 		return my_idx, true
 
+	case ^heap.Bytes:
+		pool[my_idx] = heap.ConstEntry{
+			kind     = .Bytes,
+			str_name = strings.clone_from_bytes(x[:], arena),
+		}
+		return my_idx, true
+
 	case ^heap.Map:
+		if x.is_mutable {
+			return -1, false
+		}
+		elems := make([dynamic]int, 0, x.live_count * 2, arena)
+		for entry in x.entries {
+			if !entry.active do continue
+			kc, ok_k := serialize_value_rec(vm, entry.key, pc_to_label, pool, visited, arena)
+			if !ok_k do return -1, false
+			vc, ok_v := serialize_value_rec(vm, entry.value, pc_to_label, pool, visited, arena)
+			if !ok_v do return -1, false
+			append(&elems, kc, vc)
+		}
+		pool[my_idx] = heap.ConstEntry{kind = .Map, elems = elems[:]}
+		return my_idx, true
+
+	case ^heap.Set:
+		if x.is_mutable {
+			return -1, false
+		}
+		elems := make([dynamic]int, 0, x.live_count, arena)
+		for entry in x.elems {
+			if !entry.active do continue
+			ec, ok_e := serialize_value_rec(vm, entry.elem, pc_to_label, pool, visited, arena)
+			if !ok_e do return -1, false
+			append(&elems, ec)
+		}
+		pool[my_idx] = heap.ConstEntry{kind = .Set, elems = elems[:]}
+		return my_idx, true
+
+	case ^heap.ArrayBuffer:
 		return -1, false
 	}
 	return -1, false

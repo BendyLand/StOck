@@ -557,8 +557,8 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 	for &lf in unit.files {
 		fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
 		for imp in lf.prog.Imports {
-			// 0. Built-in virtual stdlib I/O imports (`std.io`, `StdIn.*`, `StdOut.*`, `StdErr.*`, `Console.*`)
-			if imp.Path == "std/io" {
+			// 0. Built-in virtual stdlib imports (`std.io`, `std.math`, `std.bytes`, `std.collections`, `std.errors`)
+			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/errors" || imp.Path == "std/result" {
 				for sel in imp.Selectors {
 					if !sel.IsWildcard && sel.LocalName != "_" {
 						lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
@@ -584,6 +584,43 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 					lf.imports.selective_syms[imp.Alias] = SelectiveSym {
 						pkg_id    = "$builtin$",
 						orig_name = short_io,
+					}
+				}
+				continue
+			}
+			if imp.Path == "Bytes" || imp.Path == "std/bytes" {
+				if imp.IsUsing || len(imp.Selectors) > 0 {
+					register_owner_member_import(&lf.imports, "Bytes#Module", imp)
+				} else {
+					default_alias := "bytes" if imp.Path == "std/bytes" else "Bytes"
+					local_alias := imp.Alias if imp.Alias != "" else default_alias
+					if local_alias != "_" {
+						lf.imports.selective_syms[local_alias] = SelectiveSym {
+							pkg_id    = "$builtin$",
+							orig_name = "Bytes",
+						}
+					}
+				}
+				continue
+			}
+			if imp.Path == "Map" || imp.Path == "std/collections/Map" ||
+			   imp.Path == "MutableMap" || imp.Path == "std/collections/MutableMap" ||
+			   imp.Path == "Set" || imp.Path == "std/collections/Set" ||
+			   imp.Path == "MutableSet" || imp.Path == "std/collections/MutableSet" ||
+			   imp.Path == "ArrayBuffer" || imp.Path == "std/collections/ArrayBuffer" ||
+			   imp.Path == "IoError" || imp.Path == "std/errors/IoError" ||
+			   imp.Path == "NetError" || imp.Path == "std/errors/NetError" {
+				short_m := imp.Path
+				if slash := strings.last_index_byte(short_m, '/'); slash >= 0 {
+					short_m = short_m[slash + 1:]
+				}
+				mod_owner := fmt.aprintf("%s#Module", short_m, allocator = arena)
+				if imp.IsUsing || len(imp.Selectors) > 0 {
+					register_owner_member_import(&lf.imports, mod_owner, imp)
+				} else if imp.Alias != "" && imp.Alias != "_" {
+					lf.imports.selective_syms[imp.Alias] = SelectiveSym {
+						pkg_id    = "$builtin$",
+						orig_name = short_m,
 					}
 				}
 				continue

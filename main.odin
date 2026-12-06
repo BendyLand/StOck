@@ -32,6 +32,12 @@ show_const_pool :: proc(consts: []heap.ConstEntry) {
 			fmt.printfln("  [%d] Closure %s (pc=%d, %d captures)", idx, e.str_name, e.func_pc, len(e.elems))
 		case .Cell:
 			fmt.printfln("  [%d] Cell (-> %v)", idx, e.elems)
+		case .Bytes:
+			fmt.printfln("  [%d] Bytes (%d bytes)", idx, len(e.str_name))
+		case .Map:
+			fmt.printfln("  [%d] Map (%d entries)", idx, len(e.elems) / 2)
+		case .Set:
+			fmt.printfln("  [%d] Set (%d elems)", idx, len(e.elems))
 		}
 	}
 	fmt.println("=== Bytecode ===")

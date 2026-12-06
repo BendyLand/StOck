@@ -2,9 +2,38 @@ package heap
 
 import "../types"
 
-Map :: distinct map[string]types.Data
+Bytes :: distinct [dynamic]u8
 Array :: distinct [dynamic]types.Data
 List :: distinct [dynamic]types.Data
+
+ArrayBuffer :: struct {
+	elems: [dynamic]types.Data,
+}
+
+MapEntry :: struct {
+	key:    types.Data,
+	value:  types.Data,
+	active: bool,
+}
+
+Map :: struct {
+	is_mutable: bool,
+	live_count: int,
+	buckets:    map[u64][dynamic]int,
+	entries:    [dynamic]MapEntry,
+}
+
+SetEntry :: struct {
+	elem:   types.Data,
+	active: bool,
+}
+
+Set :: struct {
+	is_mutable: bool,
+	live_count: int,
+	buckets:    map[u64][dynamic]int,
+	elems:      [dynamic]SetEntry,
+}
 
 Struct :: struct {
 	type_name: string,
@@ -33,6 +62,9 @@ Object :: union {
 	^Closure,
 	^Cell,
 	^List,
+	^Bytes,
+	^ArrayBuffer,
+	^Set,
 }
 
 Heap :: struct {
@@ -49,6 +81,9 @@ ConstEntryKind :: enum u8 {
 	Variant   = 4,
 	Closure   = 5,
 	Cell      = 6,
+	Bytes     = 7,
+	Map       = 8,
+	Set       = 9,
 }
 
 ConstField :: struct {

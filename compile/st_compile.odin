@@ -1007,6 +1007,18 @@ is_known_io_member :: proc(io_tag: string, name: string) -> bool {
 		     "random", "randomInt", "randomBetween", "setSeed":
 			return true
 		}
+	case "Bytes#Module":
+		switch name {
+		case "empty", "alloc", "of", "fromString", "fromSeq", "fromList", "fromArray", "fromHex":
+			return true
+		}
+	case "Map#Module", "MutableMap#Module", "Set#Module", "MutableSet#Module", "ArrayBuffer#Module":
+		switch name {
+		case "empty", "of", "apply", "fromList", "fromSeq", "fill":
+			return true
+		}
+	case "IoError#Module", "NetError#Module":
+		return true
 	}
 	return false
 }
@@ -1019,24 +1031,36 @@ resolve_builtin_io_handle :: proc(fs: ^FuncScope, name: string) -> (string, bool
 		}
 	}
 	switch target {
-	case "StdIn":   return "IO#StdIn", true
-	case "StdOut":  return "IO#StdOut", true
-	case "StdErr":  return "IO#StdErr", true
-	case "Console": return "IO#Console", true
-	case "Math":    return "Math#Module", true
+	case "StdIn":       return "IO#StdIn", true
+	case "StdOut":      return "IO#StdOut", true
+	case "StdErr":      return "IO#StdErr", true
+	case "Console":     return "IO#Console", true
+	case "Math":        return "Math#Module", true
+	case "Bytes":       return "Bytes#Module", true
+	case "Map":         return "Map#Module", true
+	case "MutableMap":  return "MutableMap#Module", true
+	case "Set":         return "Set#Module", true
+	case "MutableSet":  return "MutableSet#Module", true
+	case "ArrayBuffer": return "ArrayBuffer#Module", true
+	case "IoError":     return "IoError#Module", true
+	case "NetError":    return "NetError#Module", true
 	}
 	return "", false
+}
+
+is_virtual_builtin_owner :: proc(owner_qkey: string) -> bool {
+	return strings.has_prefix(owner_qkey, "IO#") || strings.has_suffix(owner_qkey, "#Module")
 }
 
 resolve_imported_io_member :: proc(fs: ^FuncScope, name: string) -> (string, string, bool) {
 	if fs.file_imports == nil do return "", "", false
 	if sm, has_sm := fs.file_imports.selective_members[name]; has_sm {
-		if (strings.has_prefix(sm.owner_qkey, "IO#") || sm.owner_qkey == "Math#Module") && is_known_io_member(sm.owner_qkey, sm.orig_name) {
+		if is_virtual_builtin_owner(sm.owner_qkey) && is_known_io_member(sm.owner_qkey, sm.orig_name) {
 			return sm.owner_qkey, sm.orig_name, true
 		}
 	}
 	for uowner in fs.file_imports.using_owners {
-		if (strings.has_prefix(uowner, "IO#") || uowner == "Math#Module") && is_known_io_member(uowner, name) {
+		if is_virtual_builtin_owner(uowner) && is_known_io_member(uowner, name) {
 			return uowner, name, true
 		}
 	}
@@ -1131,6 +1155,8 @@ resolve_is_type_descriptor :: proc(c: ^StCompiler, fs: ^FuncScope, t: ^ast.StTyp
 	case ast.StNamedType:
 		switch x.Name {
 		case "Int", "Long", "Byte", "UInt", "Double", "Boolean", "Char", "String", "Unit", "Null", "Any", "List", "Array",
+		     "Option", "Some", "None", "Result", "Ok", "Err", "IoError", "NetError",
+		     "Bytes", "ArrayBuffer", "Map", "MutableMap", "Set", "MutableSet",
 		     "StdIn", "StdOut", "StdErr", "Console", "IO", "Math":
 			return x.Name
 		}
@@ -3052,6 +3078,30 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 			st_emit(c, .MakeVariant, types.data("Option#Some", c.arena))
 			return
 		}
+		if name == "Ok" && len(call.Args) == 1 {
+			emit_st_expr(c, fs, call.Args[0])
+			st_emit(c, .Push, types.data(i64(1), nil))
+			st_emit(c, .MakeVariant, types.data("Result#Ok", c.arena))
+			return
+		}
+		if name == "Err" && len(call.Args) == 1 {
+			emit_st_expr(c, fs, call.Args[0])
+			st_emit(c, .Push, types.data(i64(1), nil))
+			st_emit(c, .MakeVariant, types.data("Result#Err", c.arena))
+			return
+		}
+		if btag, is_bh := resolve_builtin_io_handle(fs, name); is_bh &&
+		   (btag == "Bytes#Module" || btag == "Map#Module" || btag == "MutableMap#Module" ||
+		    btag == "Set#Module" || btag == "MutableSet#Module" || btag == "ArrayBuffer#Module") {
+			st_emit(c, .Push, types.data(i64(0), nil))
+			st_emit(c, .MakeVariant, types.data(btag, c.arena))
+			for arg in call.Args {
+				emit_st_expr(c, fs, arg)
+			}
+			spec := fmt.aprintf("of:%d", len(call.Args), allocator = c.arena)
+			st_emit(c, .InvokeMethod, types.data(spec, c.arena))
+			return
+		}
 		// Imported built-in I/O member call (`import StdIn.*` -> `readInt()`)
 		if io_owner, io_mem, is_iom := resolve_imported_io_member(fs, name); is_iom {
 			st_emit(c, .Push, types.data(i64(0), nil))
@@ -3184,6 +3234,13 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 					emit_st_expr(c, fs, call.Args[0])
 					st_emit(c, .Push, types.data(i64(1), nil))
 					st_emit(c, .MakeVariant, types.data("Option#Some", c.arena))
+					return
+				}
+				if id.Name == "Result" && (mem_callee.Member == "Ok" || mem_callee.Member == "Err") && len(call.Args) == 1 {
+					emit_st_expr(c, fs, call.Args[0])
+					st_emit(c, .Push, types.data(i64(1), nil))
+					vtag := fmt.aprintf("Result#%s", mem_callee.Member, allocator = c.arena)
+					st_emit(c, .MakeVariant, types.data(vtag, c.arena))
 					return
 				}
 				if qobj, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
@@ -3459,7 +3516,7 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 			st_emit(c, .LoadLocal, types.data(i64(idx_slot), nil))
 			st_emit(c, .LoadLocal, types.data(i64(arr_slot), nil))
 			st_emit(c, .LoadLocal, types.data(i64(idx_slot), nil))
-			st_emit(c, .GetIndex, nil)
+			st_emit(c, .CallValue, types.data(i64(1), nil))
 			emit_st_expr(c, fs, a.Value)
 			emit_compound_op(c, a.Op)
 			st_emit(c, .SetIndex, nil)
@@ -3539,6 +3596,12 @@ resolve_variant_pattern_target :: proc(
 		if pat.EnumName == "Option" && (pat.TagName == "Some" || pat.TagName == "None") {
 			return fmt.aprintf("Option#%s", pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
 		}
+		if pat.EnumName == "Result" && (pat.TagName == "Ok" || pat.TagName == "Err") {
+			return fmt.aprintf("Result#%s", pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
+		}
+		if pat.EnumName == "IoError" || pat.EnumName == "NetError" {
+			return fmt.aprintf("%s#%s", pat.EnumName, pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
+		}
 		if !pat.HasParens {
 			if _, is_obj := resolve_pkg_object(c, fs, pat.EnumName); is_obj {
 				return "", ast.StClassDecl{}, false, true
@@ -3554,7 +3617,7 @@ resolve_variant_pattern_target :: proc(
 	if qen, _, is_ec := resolve_imported_enum_case(c, fs, pat.TagName); is_ec {
 		return fmt.aprintf("%s#%s", qen, pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
 	}
-	if pat.TagName == "Some" || pat.TagName == "None" {
+	if pat.TagName == "Some" || pat.TagName == "None" || pat.TagName == "Ok" || pat.TagName == "Err" {
 		return pat.TagName, ast.StClassDecl{}, false, false
 	}
 	if !pat.HasParens {

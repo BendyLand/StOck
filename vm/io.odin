@@ -102,7 +102,6 @@ alloc_io_variant :: proc(vm: ^VM, tag: string, stream_idx: int = -1) -> types.Da
 	} else {
 		v.fields = make([dynamic]types.Data, 0)
 	}
-	append(&allocated_variants, v)
 	id := alloc_heap_obj(vm, v)
 	return types.data(types.ref(id), nil)
 }
@@ -806,6 +805,8 @@ extract_seq_slice :: proc(vm: ^VM, d: types.Data, allocator: mem.Allocator) -> [
 		return x[:]
 	case ^heap.Array:
 		return x[:]
+	case ^heap.ArrayBuffer:
+		return x.elems[:]
 	}
 	assert_msg(false, "Expected List or Array argument", vm, allocator)
 	return nil
@@ -1148,6 +1149,16 @@ invoke_stdout_method :: proc(
 			push(vm, types.data(nil, nil))
 			return false
 		case "writeBytes":
+			if args[0].kind == types.ref {
+				if bref_obj, bok := vm.heap.objects[i64(args[0].value.(types.ref))]; bok {
+					if bbuf, is_bb := bref_obj.(^heap.Bytes); is_bb {
+						out_write_bytes(vm, s, bbuf[:])
+						if vm.comptime_aborted do return true
+						push(vm, types.data(nil, nil))
+						return false
+					}
+				}
+			}
 			elems := extract_seq_slice(vm, args[0], allocator)
 			raw := make([]u8, len(elems), allocator)
 			for el, idx in elems {

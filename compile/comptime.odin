@@ -3,6 +3,7 @@ package compile
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:strings"
 
 import "../ast"
 import "../heap"
@@ -47,9 +48,9 @@ is_const_deeply_immutable_rec :: proc(c: ^StCompiler, const_idx: int, seen: ^map
 	switch e.kind {
 	case .Primitive:
 		return true
-	case .Array, .Cell:
+	case .Array, .Cell, .Bytes:
 		return false
-	case .List, .Variant, .Closure:
+	case .List, .Variant, .Closure, .Map, .Set:
 		for child in e.elems {
 			if !is_const_deeply_immutable_rec(c, child, seen) {
 				return false
@@ -302,14 +303,16 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		case "println", "print", "printf", "eprintln", "eprint", "eprintf", "readLine", "StdIn", "StdOut", "StdErr", "Console":
 			return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), false
 		}
-		if name == "__str" || name == "Math" || name == "List" || name == "Array" || name == "Some" || name == "None" {
+		if name == "__str" || name == "Math" || name == "List" || name == "Array" || name == "Some" || name == "None" ||
+		   name == "Ok" || name == "Err" || name == "Result" || name == "IoError" || name == "NetError" ||
+		   name == "Bytes" || name == "Map" || name == "MutableMap" || name == "Set" || name == "MutableSet" || name == "ArrayBuffer" {
 			continue
 		}
-		if btag, is_bh := resolve_builtin_io_handle(fs, name); is_bh && btag == "Math#Module" {
+		if btag, is_bh := resolve_builtin_io_handle(fs, name); is_bh && !strings.has_prefix(btag, "IO#") {
 			continue
 		}
-		if bowner, bmem, is_bm := resolve_imported_io_member(fs, name); is_bm && bowner == "Math#Module" {
-			if bmem == "random" || bmem == "randomInt" || bmem == "randomBetween" || bmem == "setSeed" {
+		if bowner, bmem, is_bm := resolve_imported_io_member(fs, name); is_bm && !strings.has_prefix(bowner, "IO#") {
+			if bowner == "Math#Module" && (bmem == "random" || bmem == "randomInt" || bmem == "randomBetween" || bmem == "setSeed") {
 				return nil, fmt.aprintf("performs non-deterministic PRNG ('%s')", name, allocator = c.arena), false
 			}
 			continue

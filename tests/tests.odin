@@ -1348,6 +1348,9 @@ using import graph
 
 	// 9. Test built-in Math / std.math module primitives & comptime folding
 	test_math_module(arena)
+
+	// 10. Test Result, IoError/NetError, Bytes, Map/Set/ArrayBuffer, String/Char/Seq ops, & VM GC
+	test_stdlib_foundations_and_collections(arena)
 }
 
 test_star_archive_roundtrip :: proc(arena: mem.Allocator) {
@@ -1826,6 +1829,127 @@ val CT_SIN90 = comptime sin(Pi / 2.0)
 
 	_ = compile.compile_to_star(m_path, m_star, arena)
 	bundle := compile.load_or_compile_target(m_star, arena)
+	defer delete(bundle.methods)
+
+	state := vm.VM {
+		program    = bundle.bytecode,
+		methods    = bundle.methods,
+		const_pool = bundle.consts,
+	}
+	vm.run_vm(&state, arena)
+}
+
+test_stdlib_foundations_and_collections :: proc(arena: mem.Allocator) {
+	p1_src := `
+import std.bytes as bytesMod
+import std.collections.{Map, MutableMap, Set, MutableSet, ArrayBuffer}
+import std.errors.{IoError, NetError}
+
+case class Coord(x: Int, y: Int)
+
+val CT_MAP = Map(("alpha", 10), ("beta", 20))
+val CT_SET = Set("let", "if", "match")
+val CT_MAGIC = comptime Bytes.fromHex("0xCAFE").unwrap
+
+def parsePort(raw: String): Result[Int, IoError] =
+	raw.toIntOpt match
+		case Some(p) if p > 0 && p <= 65535 => Ok(p)
+		case Some(_)                        => Err(IoError.InvalidData("port out of range"))
+		case None                           => Err(IoError.InvalidData("not an integer"))
+
+@main def runPhase1Test(): Unit =
+	// 1. Result, IoError / NetError, & non-panicking String parsers
+	val okPort = parsePort(" 8080 ")
+	val badPort = parsePort("99999")
+	val nanPort = parsePort("nope")
+	assert(okPort.isOk && okPort.unwrap == 8080, "Result Ok failed")
+	assert(badPort.isErr && badPort.unwrapErr.kind == "InvalidData", "Result Err kind failed")
+	assert(nanPort.map(_ * 2).getOrElse(-1) == -1, "Result map/getOrElse on Err failed")
+	assert(okPort.flatMap(p => Result.Ok(p + 1)).toOption == Some(8081), "Result flatMap/toOption failed")
+	assert(badPort.fold(e => e.message, v => v.toString) == "port out of range", "Result fold failed")
+	val anyRes: Any = okPort
+	assert((anyRes match { case _: Result => true; case _ => false }), "Result IsType failed")
+	val netErr = NetError.ConnectionRefused("127.0.0.1:9000")
+	assert(netErr.kind == "ConnectionRefused" && netErr.message == "127.0.0.1:9000", "NetError failed")
+	assert("3.25".toDoubleOpt == Some(3.25) && "bad".toDoubleOpt == None, "toDoubleOpt failed")
+	assert("yes".toBooleanOpt == Some(true) && "0".toBooleanOpt == Some(false) && "maybe".toBooleanOpt == None, "toBooleanOpt failed")
+
+	// 2. Native Bytes, hex, UTF-8 validation, & endian binary I/O
+	assert(CT_MAGIC.length == 2 && CT_MAGIC(0) == 0xCA && CT_MAGIC(1) == 0xFE, "comptime Bytes failed")
+	val pkt = bytesMod.alloc(24)
+	pkt.writeU16BE(0, 0x1234)
+	pkt.writeI32LE(2, -123456)
+	pkt.writeI64BE(6, 0x0102030405060708L)
+	pkt.writeF64LE(14, 6.25)
+	pkt(22) = 10
+	pkt(22) += 5
+	assert(pkt.readU16BE(0) == 0x1234, "Bytes U16BE failed")
+	assert(pkt.readI32LE(2) == -123456, "Bytes I32LE failed")
+	assert(pkt.readI64BE(6) == 0x0102030405060708L, "Bytes I64BE failed")
+	assert(pkt.readF64LE(14) == 6.25 && pkt(22) == 15, "Bytes F64LE / compound index failed")
+
+	val utfBytes = Bytes.fromString("Hi!")
+	assert(utfBytes.toHex == "486921" && utfBytes.decodeUtf8 == Ok("Hi!"), "Bytes UTF-8/hex failed")
+	val badUtf = Bytes(0xFF, 0xFE)
+	assert(badUtf.decodeUtf8.isErr && Bytes.fromHex("zz").isErr, "Invalid UTF-8/hex error check failed")
+
+	// 3. Immutable & Mutable Maps (including structural case-class & tuple keys)
+	assert(CT_MAP("alpha") == 10 && CT_MAP.get("gamma") == None, "comptime Map failed")
+	val m2 = CT_MAP.updated("gamma", 30).removed("alpha")
+	assert(m2 == Map(("gamma", 30), ("beta", 20)), "Immutable Map order-independent == failed")
+
+	val grid = MutableMap.empty[Coord, Int]
+	grid(Coord(1, 2)) = 7
+	grid(Coord(1, 2)) += 8
+	grid.put(Coord(3, 4), 25)
+	assert(grid(Coord(1, 2)) == 15 && grid.size == 2, "MutableMap case-class key failed")
+	var pairSum = 0
+	for (c, v) <- grid do
+		pairSum += (c.x + c.y) * v
+	assert(pairSum == (3 * 15 + 7 * 25), "Map for-destructuring failed")
+
+	// 4. Immutable & Mutable Sets + ArrayBuffer
+	assert(CT_SET.contains("match") && !CT_SET("while"), "comptime Set failed")
+	val sUnion = Set(1, 2, 3).union(Set(3, 4))
+	val sInter = sUnion.intersect(Set(2, 4, 9))
+	assert(sUnion == Set(4, 3, 2, 1) && sInter == Set(2, 4), "Set union/intersect failed")
+	val ms = MutableSet(10, 20)
+	assert(ms.add(30) && !ms.add(10) && ms.remove(20) && ms == Set(10, 30), "MutableSet failed")
+
+	val ab = ArrayBuffer(30, 10, 20)
+	ab.append(5)
+	ab.insert(1, 15)
+	assert(ab.removeAt(0) == 30 && ab.sorted.toList == List(5, 10, 15, 20), "ArrayBuffer ops failed")
+
+	// 5. Rich String, Char, & Sequence combinators
+	assert("  Hello, StOck!  ".trim.toLowerCase.replace("stock", "world") == "hello, world!", "String chain failed")
+	assert("a,b,c".split(",") == List("a", "b", "c") && "7".padLeft(3, '0') == "007", "String split/padLeft failed")
+	assert('f'.isHexDigit && 'f'.asDigit == Some(15) && 'a'.toUpper == 'A', "Char helpers failed")
+
+	val nums = List(5, 1, 4, 1, 3, 2)
+	assert(nums.distinct.sorted == List(1, 2, 3, 4, 5) && nums.sum == 16, "Seq distinct/sorted/sum failed")
+	val (evens, odds) = nums.distinct.partition(_ % 2 == 0)
+	assert(evens == List(4, 2) && odds == List(5, 1, 3), "Seq partition failed")
+	val grouped = List("ant", "ape", "bat").groupBy(w => w.charAt(0))
+	assert(grouped('a') == List("ant", "ape") && grouped('b') == List("bat"), "Seq groupBy failed")
+	assert(List(1, 2, 3).mkString("[", ";", "]") == "[1;2;3]", "Seq mkString/3 failed")
+
+	// 6. Mark-and-sweep GC stress loop (triggers multiple collections while preserving live state)
+	val survivor = MutableMap(("total", 0))
+	for i <- 0 until 6000 do
+		val tmpList = List(i, i + 1, i + 2).map(_ * 2)
+		val tmpTuple = (tmpList.head, Ok(i))
+		survivor("total") += tmpTuple._1 / 2
+	assert(survivor("total") == (5999 * 6000) / 2, "GC stress loop corrupted live state")
+
+	println("phase1: foundations & collections verified")
+`
+	p1_path := "/tmp/stock_pkg_test/phase1_test.st"
+	p1_star := "/tmp/stock_pkg_test/phase1_test.star"
+	_ = os.write_entire_file(p1_path, transmute([]u8)p1_src)
+
+	_ = compile.compile_to_star(p1_path, p1_star, arena)
+	bundle := compile.load_or_compile_target(p1_star, arena)
 	defer delete(bundle.methods)
 
 	state := vm.VM {
