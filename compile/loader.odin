@@ -557,8 +557,8 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 	for &lf in unit.files {
 		fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
 		for imp in lf.prog.Imports {
-			// 0. Built-in virtual stdlib I/O imports (`scala.io.StdIn`, `StdIn.*`, `StdOut.*`, `StdErr.*`, `Console.*`)
-			if imp.Path == "scala/io" || imp.Path == "std/io" {
+			// 0. Built-in virtual stdlib I/O imports (`std.io`, `StdIn.*`, `StdOut.*`, `StdErr.*`, `Console.*`)
+			if imp.Path == "std/io" {
 				for sel in imp.Selectors {
 					if !sel.IsWildcard && sel.LocalName != "_" {
 						lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
@@ -569,10 +569,10 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				}
 				continue
 			}
-			if imp.Path == "StdIn" || imp.Path == "scala/io/StdIn" ||
-			   imp.Path == "StdOut" || imp.Path == "scala/io/StdOut" ||
-			   imp.Path == "StdErr" || imp.Path == "scala/io/StdErr" ||
-			   imp.Path == "Console" || imp.Path == "scala/Console" {
+			if imp.Path == "StdIn" || imp.Path == "std/io/StdIn" ||
+			   imp.Path == "StdOut" || imp.Path == "std/io/StdOut" ||
+			   imp.Path == "StdErr" || imp.Path == "std/io/StdErr" ||
+			   imp.Path == "Console" || imp.Path == "std/io/Console" || imp.Path == "std/Console" {
 				short_io := imp.Path
 				if slash := strings.last_index_byte(short_io, '/'); slash >= 0 {
 					short_io = short_io[slash + 1:]
@@ -588,7 +588,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				}
 				continue
 			}
-			is_virtual_math := imp.Path == "Math" || imp.Path == "scala/math" || imp.Path == "java/lang/Math" || imp.Path == "std/math"
+			is_virtual_math := imp.Path == "Math" || imp.Path == "std/math"
 			if !is_virtual_math && imp.Path == "math" && !unit_declares_enum_or_object(unit, "math") {
 				if _, _, _, has_disk_math := try_resolve_import_location(fp, unit.dir_path, imp.Path, imp.Line, arena); !has_disk_math {
 					is_virtual_math = true
@@ -598,7 +598,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				if imp.IsUsing || len(imp.Selectors) > 0 {
 					register_owner_member_import(&lf.imports, "Math#Module", imp)
 				} else {
-					default_alias := "math" if (imp.Path == "scala/math" || imp.Path == "std/math" || imp.Path == "math") else "Math"
+					default_alias := "math" if (imp.Path == "std/math" || imp.Path == "math") else "Math"
 					local_alias := imp.Alias if imp.Alias != "" else default_alias
 					if local_alias != "_" {
 						lf.imports.selective_syms[local_alias] = SelectiveSym {

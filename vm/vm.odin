@@ -111,7 +111,7 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		vm.pc = int(x.func_pc)
 		return true
 	case ^heap.Struct:
-		// Support Scala `obj(args...)` -> `obj.apply(args...)`!
+		// Support `obj(args...)` -> `obj.apply(args...)`!
 		apply_key := fmt.aprintf("%s.apply", x.type_name, allocator = allocator)
 		if pc_addr, has_apply := vm.methods[apply_key]; has_apply {
 			append(&vm.frames, CallFrame{
@@ -1499,7 +1499,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 					}
 				}
 			}
-			// 3. Built-in Scala `Option` properties (`Some` / `None`)
+			// 3. Built-in `Option` properties (`Some` / `None`)
 			short := variant_short_tag(x.tag)
 			if short == "Some" || short == "None" {
 				switch member {
@@ -2278,7 +2278,7 @@ handle_float_opcode :: proc(a, b: f64, op: ops.OpCode) -> (bool, f64) {
 handle_opcode :: proc{handle_int_opcode, handle_float_opcode}
 
 handle_values :: proc(a, b: types.Data, op: ops.OpCode, arena: mem.Allocator) -> (types.Data, bool) {
-	// Scala promotes Char (rune) arithmetic with Char/Int to Int (i64)
+	// Promote Char (rune) arithmetic with Char/Int to Int (i64)
 	if (a.kind == rune || a.kind == i64) && (b.kind == rune || b.kind == i64) && (a.kind == rune || b.kind == rune) {
 		a_int := i64(utils.to_char(a.value)) if a.kind == rune else utils.to_int(a.value)
 		b_int := i64(utils.to_char(b.value)) if b.kind == rune else utils.to_int(b.value)

@@ -14,7 +14,7 @@ import "../ops"
 import "../types"
 
 // ============================================================================
-// Multi-Package Scala-3-style (.st) Compiler -> Stack Machine VM Bytecode
+// Multi-Package StOck (.st) Compiler -> Stack Machine VM Bytecode
 // ============================================================================
 
 DeclSiteInfo :: struct {
@@ -2740,7 +2740,7 @@ emit_ident_read :: proc(c: ^StCompiler, fs: ^FuncScope, name: string) {
 		emit_top_func_eta(c, fs, qfunc, md)
 		return
 	}
-	// Built-in Scala `None` singleton option constructor and concrete I/O handles
+	// Built-in `None` singleton option constructor and concrete I/O handles
 	if name == "None" {
 		st_emit(c, .Push, types.data(i64(0), nil))
 		st_emit(c, .MakeVariant, types.data("Option#None", c.arena))
@@ -3052,7 +3052,7 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 			st_emit(c, .MakeVariant, types.data("Option#Some", c.arena))
 			return
 		}
-		// Imported built-in I/O member call (`import scala.io.StdIn.*` -> `readInt()`)
+		// Imported built-in I/O member call (`import StdIn.*` -> `readInt()`)
 		if io_owner, io_mem, is_iom := resolve_imported_io_member(fs, name); is_iom {
 			st_emit(c, .Push, types.data(i64(0), nil))
 			st_emit(c, .MakeVariant, types.data(io_owner, c.arena))

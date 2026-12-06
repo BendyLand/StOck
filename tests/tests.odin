@@ -1340,13 +1340,13 @@ using import graph
 	// 6. Test `.star` bytecode archive emission & standalone execution
 	test_star_archive_roundtrip(arena)
 
-	// 7. Test Scala 3 parity features from `plan.txt` across all 5 buckets + `.star` round-trip
-	test_scala_parity_features(arena)
+	// 7. Test language parity features across all 5 buckets + `.star` round-trip
+	test_language_parity_features(arena)
 
 	// 8. Test concrete StdIn / StdOut / StdErr / Console handles
 	test_stdio_handles(arena)
 
-	// 9. Test Scala-compatible Math / scala.math module primitives & comptime folding
+	// 9. Test built-in Math / std.math module primitives & comptime folding
 	test_math_module(arena)
 }
 
@@ -1462,7 +1462,7 @@ def scaleRuntime(factor: Int): Int =
 	vm.run_vm(&state, arena)
 }
 
-test_scala_parity_features :: proc(arena: mem.Allocator) {
+test_language_parity_features :: proc(arena: mem.Allocator) {
 	// Write a multi-package library exercising selective & member imports (`import lib.{...}`, `import lib.Signal.*`)
 	_ = os.make_directory("/tmp/stock_pkg_test/lib")
 	lib_src := `
@@ -1680,7 +1680,7 @@ val COMPTIME_HEADER: (Int, Vec2) = (0xFF & 0b1010_1111, Vec2(3.0, 4.0).copy(y = 
 
 test_stdio_handles :: proc(arena: mem.Allocator) {
 	stdio_src := `
-import scala.io.StdIn.{readInt, readDouble, readBoolean}
+import std.io.StdIn.{readInt, readDouble, readBoolean}
 
 def pipeSummary(in: StdIn, out: StdOut): Unit =
 	val greeting = in.readLine("Name> ")
@@ -1767,8 +1767,8 @@ def pipeSummary(in: StdIn, out: StdOut): Unit =
 
 test_math_module :: proc(arena: mem.Allocator) {
 	math_src := `
-import scala.math.*
-import scala.math as m
+import std.math.*
+import std.math as m
 
 val CT_HYPOT = comptime Math.hypot(3.0, 4.0)
 val CT_SIN90 = comptime sin(Pi / 2.0)
@@ -1797,7 +1797,7 @@ val CT_SIN90 = comptime sin(Pi / 2.0)
 	assert(abs(atan2(1.0, 1.0) - (Pi / 4.0)) < 1e-12, "atan2 failed")
 	assert(abs(cosh(0.0) - 1.0) < 1e-12 && abs(sinh(0.0)) < 1e-12 && abs(tanh(0.0)) < 1e-12, "hyperbolics failed")
 
-	// Rounding (including IEEE ties-to-even rint & Java/Scala round) + NaN/Inf predicates
+	// Rounding (including IEEE ties-to-even rint & half-up round) + NaN/Inf predicates
 	assert(floor(3.7) == 3.0 && ceil(3.2) == 4.0 && trunc(-3.7) == -3.0, "floor/ceil/trunc failed")
 	assert(rint(2.5) == 2.0 && rint(3.5) == 4.0, "rint ties-to-even failed")
 	assert(round(2.5) == 3 && round(-0.5) == 0 && round(-2.6) == -3, "round failed")

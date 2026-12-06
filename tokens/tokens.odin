@@ -607,7 +607,7 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 					col += 1
 				}
 				lexeme := source[start:i]
-				// Scala `s"..."` and `s"""..."""` string interpolation
+				// `s"..."` and `s"""..."""` string interpolation
 				if lexeme == "s" && peek(source, i) == '"' {
 					if peek(source, i + 1) == '"' && peek(source, i + 2) == '"' {
 						i += 3
@@ -814,7 +814,7 @@ lex_raw_triple_string :: proc(
 	b := strings.builder_make(arena)
 	for i^ < len(source) {
 		if source[i^] == '"' && peek(source, i^ + 1) == '"' && peek(source, i^ + 2) == '"' {
-			// In Scala, if >3 consecutive quotes appear (`""""`), leading quotes belong to the string
+			// If >3 consecutive quotes appear (`""""`), leading quotes belong to the string
 			for peek(source, i^ + 3) == '"' {
 				strings.write_byte(&b, '"')
 				i^ += 1

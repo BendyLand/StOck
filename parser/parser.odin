@@ -40,7 +40,7 @@ parse_file :: proc(filepath: string, arena: mem.Allocator) -> ^ast.StProgram {
 }
 
 // ============================================================================
-// Top-level Scala-3-style (.st) Parser
+// Top-level StOck (.st) Parser
 // ============================================================================
 
 parse_st_program :: proc(p: ^Parser) -> ^ast.StProgram {
@@ -229,7 +229,7 @@ parse_type_params :: proc(p: ^Parser) -> []string {
 	tparams := make([dynamic]string, 0, p.arena)
 	if !check(p, .RBracket) {
 		for {
-			// Optional Scala variance `+T` / `-T`
+			// Optional variance `+T` / `-T`
 			_ = match(p, .Plus, .Minus)
 			tp := consume(p, .Ident, "Expected type parameter name").lexeme
 			// Optional upper/context bound `: Bound` or `<: Bound`
@@ -1058,7 +1058,7 @@ parse_for_expr :: proc(p: ^Parser) -> ^ast.StExpr {
 	} else if match(p, .KwDo) {
 		is_yield = false
 	} else {
-		// Scala 2/3 brace/paren `for (...) body` without `do`
+		// Brace/paren `for (...) body` without `do`
 		is_yield = false
 	}
 	body := parse_suite_or_expr(p)
@@ -1098,7 +1098,7 @@ parse_if_expr :: proc(p: ^Parser) -> ^ast.StExpr {
 	if match(p, .KwThen) {
 		then_br = parse_suite_or_expr(p)
 	} else {
-		// Also accept Scala parenthesized `if (cond) expr`
+		// Also accept parenthesized `if (cond) expr`
 		then_br = parse_suite_or_expr(p)
 	}
 	else_br: ^ast.StExpr = nil
