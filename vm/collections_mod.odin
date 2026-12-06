@@ -485,7 +485,8 @@ format_set :: proc(vm: ^VM, s: ^heap.Set, allocator: mem.Allocator) -> string {
 // ============================================================================
 
 is_collection_module_tag :: proc(tag: string) -> bool {
-	return tag == "Map#Module" || tag == "MutableMap#Module" ||
+	return tag == "List#Module" || tag == "Array#Module" ||
+	       tag == "Map#Module" || tag == "MutableMap#Module" ||
 	       tag == "Set#Module" || tag == "MutableSet#Module" ||
 	       tag == "ArrayBuffer#Module"
 }
@@ -521,6 +522,12 @@ handle_collection_module_get_member :: proc(vm: ^VM, tag: string, member: string
 			return false
 		case "ArrayBuffer#Module":
 			push(vm, make_array_buffer_from_slice(vm, nil))
+			return false
+		case "List#Module":
+			push(vm, make_list_from_slice(vm, nil))
+			return false
+		case "Array#Module":
+			push(vm, make_array_from_slice(vm, nil))
 			return false
 		}
 	}
@@ -613,6 +620,38 @@ handle_collection_module_invoke :: proc(
 			}
 			id := alloc_heap_obj(vm, ab)
 			push(vm, types.data(types.ref(id), nil))
+			return false
+		}
+
+	case "List#Module", "Array#Module":
+		is_arr := tag == "Array#Module"
+		if method_name == "of" || method_name == "apply" {
+			push(vm, make_array_from_slice(vm, args) if is_arr else make_list_from_slice(vm, args))
+			return false
+		}
+		if arity == 1 && (method_name == "fromSeq" || method_name == "fromList") {
+			elems := extract_seq_slice(vm, args[0], allocator)
+			push(vm, make_array_from_slice(vm, elems) if is_arr else make_list_from_slice(vm, elems))
+			return false
+		}
+		if arity == 2 && method_name == "fill" {
+			cnt := max(0, int(utils.to_int(args[0].value)))
+			out := make([]types.Data, cnt, allocator)
+			for idx in 0 ..< cnt {
+				out[idx] = args[1]
+			}
+			push(vm, make_array_from_slice(vm, out) if is_arr else make_list_from_slice(vm, out))
+			return false
+		}
+		if arity == 2 && method_name == "range" {
+			lo := utils.to_int(args[0].value)
+			hi := utils.to_int(args[1].value)
+			cnt := max(i64(0), hi - lo)
+			out := make([]types.Data, int(cnt), allocator)
+			for idx in 0 ..< int(cnt) {
+				out[idx] = types.data(lo + i64(idx), nil)
+			}
+			push(vm, make_array_from_slice(vm, out) if is_arr else make_list_from_slice(vm, out))
 			return false
 		}
 	}
@@ -743,6 +782,9 @@ handle_map_invoke_method :: proc(
 				if e.active do append(&snap, e)
 			}
 			out_m, out_r := alloc_map_obj(vm, m.is_mutable)
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
+			gc_push_root(vm, out_r)
 			call_arg := [1]types.Data{}
 			for e in snap {
 				call_arg[0] = e.value
@@ -758,6 +800,9 @@ handle_map_invoke_method :: proc(
 				if e.active do append(&snap, e)
 			}
 			out_m, out_r := alloc_map_obj(vm, m.is_mutable)
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
+			gc_push_root(vm, out_r)
 			call_arg := [1]types.Data{}
 			for e in snap {
 				call_arg[0] = alloc_tuple2(vm, e.key, e.value)
@@ -774,6 +819,9 @@ handle_map_invoke_method :: proc(
 				if e.active do append(&snap, e)
 			}
 			out_m, out_r := alloc_map_obj(vm, m.is_mutable)
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
+			gc_push_root(vm, out_r)
 			call_arg := [1]types.Data{}
 			for e in snap {
 				call_arg[0] = alloc_tuple2(vm, e.key, e.value)
@@ -981,6 +1029,9 @@ handle_set_invoke_method :: proc(
 				if e.active do append(&snap, e.elem)
 			}
 			out_s, out_r := alloc_set_obj(vm, s.is_mutable)
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
+			gc_push_root(vm, out_r)
 			call_arg := [1]types.Data{}
 			for el in snap {
 				call_arg[0] = el
@@ -996,6 +1047,9 @@ handle_set_invoke_method :: proc(
 				if e.active do append(&snap, e.elem)
 			}
 			out_s, out_r := alloc_set_obj(vm, s.is_mutable)
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
+			gc_push_root(vm, out_r)
 			call_arg := [1]types.Data{}
 			for el in snap {
 				call_arg[0] = el
@@ -1224,7 +1278,11 @@ invoke_extra_seq_method :: proc(
 		case "groupBy":
 			groups_m, groups_r := alloc_map_obj(vm, false)
 			buckets_tmp := make([dynamic][dynamic]types.Data, 0, allocator)
-			key_to_bidx, _ := alloc_map_obj(vm, true)
+			key_to_bidx, key_to_bidx_r := alloc_map_obj(vm, true)
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
+			gc_push_root(vm, groups_r)
+			gc_push_root(vm, key_to_bidx_r)
 			call_arg := [1]types.Data{}
 			for el in elems {
 				call_arg[0] = el
@@ -1249,6 +1307,8 @@ invoke_extra_seq_method :: proc(
 			}
 			return groups_r, true
 		case "sortBy":
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
 			keys := make([]types.Data, len(elems), allocator)
 			out := make([]types.Data, len(elems), allocator)
 			copy(out, elems)
@@ -1258,6 +1318,7 @@ invoke_extra_seq_method :: proc(
 				kv, ok_c := eval_callable_sync(vm, args[0], call_arg[:], allocator)
 				if !ok_c do return types.Data{}, false
 				keys[idx] = kv
+				gc_push_root(vm, kv)
 			}
 			for i := 1; i < len(out); i += 1 {
 				cur_el := out[i]
@@ -1369,6 +1430,10 @@ handle_array_buffer_invoke :: proc(
 			append(&ab.elems, args[0])
 			push(vm, types.data(nil, nil))
 			return false
+		case "prepend", "pushFront":
+			inject_at(&ab.elems, 0, args[0])
+			push(vm, types.data(nil, nil))
+			return false
 		case "appendAll":
 			rhs := extract_seq_slice(vm, args[0], allocator)
 			if len(rhs) > 0 {
@@ -1378,7 +1443,7 @@ handle_array_buffer_invoke :: proc(
 			}
 			push(vm, types.data(nil, nil))
 			return false
-		case "removeAt":
+		case "removeAt", "remove":
 			idx := int(utils.to_int(args[0].value))
 			assert_msg(idx >= 0 && idx < len(ab.elems), "ArrayBuffer.removeAt out of bounds", vm, allocator)
 			removed := ab.elems[idx]
@@ -1404,7 +1469,7 @@ handle_array_buffer_invoke :: proc(
 		push(vm, extra)
 		return false
 	}
-	if vm.comptime_aborted do return false
+	if vm.comptime_aborted || vm.test_failed do return false
 
 	if res, ok_s := invoke_seq_method(vm, snap, false, method_name, arity, args, allocator); ok_s {
 		// Convert List-wrapped sequence outputs back to ArrayBuffer when appropriate
@@ -1418,7 +1483,7 @@ handle_array_buffer_invoke :: proc(
 		push(vm, res)
 		return false
 	}
-	if vm.comptime_aborted do return false
+	if vm.comptime_aborted || vm.test_failed do return false
 
 	fmt.eprintfln("Unknown ArrayBuffer method: %s/%d", method_name, arity)
 	os.exit(1)

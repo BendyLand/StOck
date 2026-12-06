@@ -1240,6 +1240,26 @@ invoke_stdout_method :: proc(
 		}
 	}
 
+	if arity > 2 && (method_name == "styled" || method_name == "printStyled" || method_name == "printlnStyled") {
+		sb := strings.builder_make(allocator)
+		for i in 1 ..< arity {
+			if i > 1 do strings.write_byte(&sb, ' ')
+			strings.write_string(&sb, utils.to_string(args[i].value))
+		}
+		styled := format_ansi_styled(format_data(vm, args[0], allocator), strings.to_string(sb), allocator)
+		if method_name == "styled" {
+			push(vm, types.Data{kind = string, value = styled})
+			return false
+		}
+		out_write_string(vm, s, styled)
+		if method_name == "printlnStyled" {
+			out_write_string(vm, s, "\n")
+		}
+		if vm.comptime_aborted do return true
+		push(vm, types.data(nil, nil))
+		return false
+	}
+
 	fmt.eprintfln("Unknown %s method: %s/%d", variant_short_tag(v.tag), method_name, arity)
 	os.exit(1)
 }

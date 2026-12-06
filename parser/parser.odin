@@ -289,15 +289,34 @@ parse_extends_clause :: proc(p: ^Parser) -> []string {
 	return parents[:]
 }
 
-parse_top_decl :: proc(p: ^Parser) -> ast.StTopDecl {
-	is_main := false
-	if match(p, .At) {
+parse_decl_annotations :: proc(p: ^Parser) -> (is_main: bool, is_test: bool, test_label: string) {
+	for match(p, .At) {
 		ann := consume(p, .Ident, "Expected annotation name after '@'").lexeme
 		if ann == "main" {
 			is_main = true
+		} else if ann == "test" {
+			is_test = true
+			if match(p, .LParen) {
+				if check(p, .StringLit) {
+					test_label = advance(p).lexeme
+				} else {
+					syntax_error(p, "Expected string literal description inside @test(\"...\")")
+				}
+				consume(p, .RParen, "Expected ')' after @test argument")
+			}
+		} else if match(p, .LParen) {
+			for !check(p, .RParen) && !is_at_end(p) {
+				advance(p)
+			}
+			consume(p, .RParen, "Expected ')' after annotation arguments")
 		}
 		skip_newlines(p)
 	}
+	return
+}
+
+parse_top_decl :: proc(p: ^Parser) -> ast.StTopDecl {
+	is_main, is_test, test_label := parse_decl_annotations(p)
 	is_private := match(p, .KwPrivate)
 	is_override := match(p, .KwOverride)
 	is_case := false
@@ -327,7 +346,7 @@ parse_top_decl :: proc(p: ^Parser) -> ast.StTopDecl {
 		ta := parse_type_alias_decl(p, is_private)
 		return ta
 	case .KwDef:
-		return parse_method_decl(p, is_private, is_override, is_main, false)
+		return parse_method_decl(p, is_private, is_override, is_main, false, is_test, test_label)
 	case .KwVal, .KwVar, .KeywordLet:
 		return parse_field_decl(p, is_private)
 	case:
@@ -449,6 +468,7 @@ parse_member_item :: proc(
 	in_class: bool,
 	allow_abstract: bool,
 ) {
+	_, is_test, test_label := parse_decl_annotations(p)
 	is_private := match(p, .KwPrivate)
 	is_override := match(p, .KwOverride)
 	if !is_private {
@@ -458,7 +478,7 @@ parse_member_item :: proc(
 		if in_class && peek_offset(p, 1).kind == .Ident && peek_offset(p, 1).lexeme == "this" {
 			append(aux_ctors, parse_method_decl(p, is_private, is_override, false, false))
 		} else {
-			append(methods, parse_method_decl(p, is_private, is_override, false, allow_abstract))
+			append(methods, parse_method_decl(p, is_private, is_override, false, allow_abstract, is_test, test_label))
 		}
 	} else if check(p, .KwVal) || check(p, .KwVar) {
 		append(fields, parse_field_decl(p, is_private, in_class || allow_abstract))
@@ -655,6 +675,8 @@ parse_method_decl :: proc(
 	is_override: bool,
 	is_main: bool,
 	allow_abstract: bool,
+	is_test: bool = false,
+	test_label: string = "",
 ) -> ast.StMethodDecl {
 	consume(p, .KwDef, "Expected 'def'")
 	name := consume(p, .Ident, "Expected method/function name").lexeme
@@ -689,6 +711,8 @@ parse_method_decl :: proc(
 		IsPrivate  = is_private,
 		IsOverride = is_override,
 		IsMain     = is_main,
+		IsTest     = is_test,
+		TestLabel  = test_label,
 		HasParens  = has_parens,
 		TypeParams = tparams,
 		Params     = params[:],
@@ -1476,7 +1500,7 @@ parse_st_postfix :: proc(p: ^Parser) -> ^ast.StExpr {
 	expr := parse_st_primary(p)
 	for {
 		if match(p, .Dot) {
-			member := consume(p, .Ident, "Expected member name after '.'").lexeme
+			member := "match" if match(p, .KwMatch) else consume(p, .Ident, "Expected member name after '.'").lexeme
 			expr = ast.box_st_expr(ast.StMember{Object = expr, Member = member}, p.arena)
 		} else if match(p, .LBracket) {
 			targs := make([dynamic]^ast.StType, 0, p.arena)

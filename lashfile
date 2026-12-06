@@ -14,4 +14,7 @@ run:
 test:
 	odin test . -all-packages -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 
+test-lang:
+	odin build . -debug -out:stock && ./stock test && ./stock test --star
+
 

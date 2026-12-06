@@ -87,6 +87,7 @@ run_target :: proc(filepath: string, disasm: bool, program_args: []string = nil)
 print_usage :: proc() {
 	fmt.eprintln("Usage: stock <filepath.st | filepath.star | pkg_dir> [args...]")
 	fmt.eprintln("       stock <filepath.st | filepath.star | pkg_dir> -- [args...]")
+	fmt.eprintln("       stock test [--star] [--quiet] [--filter <substr>] [file_or_dir...]")
 	fmt.eprintln("       stock --emit [-o <out.star>] <filepath.st | pkg_dir>")
 	fmt.eprintln("       stock --disasm <filepath.st | filepath.star>")
 	fmt.eprintln("       stock --test")
@@ -96,6 +97,13 @@ main :: proc() {
 	if len(os.args) < 2 {
 		print_usage()
 		os.exit(1)
+	}
+
+	if os.args[1] == "test" {
+		if !tests.run_stock_test_cli(os.args[2:]) {
+			os.exit(1)
+		}
+		return
 	}
 
 	if os.args[1] == "--test" {
@@ -112,16 +120,18 @@ main :: proc() {
 	defer delete(prog_args)
 
 	collecting_prog_args := false
+	saw_dash_dash := false
 	i := 1
 	for i < len(os.args) {
 		arg := os.args[i]
-		if collecting_prog_args {
-			append(&prog_args, arg)
+		if arg == "--" && !saw_dash_dash {
+			saw_dash_dash = true
+			collecting_prog_args = true
 			i += 1
 			continue
 		}
-		if arg == "--" {
-			collecting_prog_args = true
+		if collecting_prog_args {
+			append(&prog_args, arg)
 			i += 1
 			continue
 		}

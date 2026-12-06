@@ -440,6 +440,20 @@ handle_deque_invoke_method :: proc(
 			assert_msg(idx >= 0 && idx < dq.count, "Deque index out of bounds", vm, allocator)
 			push(vm, deque_get(dq, idx))
 			return false
+		case "rotate":
+			if dq.count > 1 {
+				steps := int(utils.to_int(args[0].value)) % dq.count
+				if steps < 0 {
+					steps += dq.count
+				}
+				for _ in 0 ..< steps {
+					if v, ok := deque_pop_front(dq); ok {
+						deque_push_back(dq, v)
+					}
+				}
+			}
+			push(vm, receiver)
+			return false
 		}
 	}
 
@@ -448,13 +462,13 @@ handle_deque_invoke_method :: proc(
 		push(vm, extra)
 		return false
 	}
-	if vm.comptime_aborted do return false
+	if vm.comptime_aborted || vm.test_failed do return false
 
 	if res, ok_s := invoke_seq_method(vm, snap, false, method_name, arity, args, allocator); ok_s {
 		push(vm, res)
 		return false
 	}
-	if vm.comptime_aborted do return false
+	if vm.comptime_aborted || vm.test_failed do return false
 
 	fmt.eprintfln("Unknown Deque method: %s/%d", method_name, arity)
 	os.exit(1)
@@ -550,6 +564,9 @@ pq_pop :: proc(vm: ^VM, pq: ^heap.PriorityQueue, allocator: mem.Allocator) -> (t
 		return types.Data{}, false, true
 	}
 	top := pq.elems[0]
+	rm := gc_mark_root_point(vm)
+	defer gc_restore_roots(vm, rm)
+	gc_push_root(vm, top)
 	last := builtin.pop(&pq.elems)
 	if len(pq.elems) > 0 {
 		pq.elems[0] = last
@@ -564,8 +581,12 @@ pq_snapshot_sorted :: proc(vm: ^VM, pq: ^heap.PriorityQueue, allocator: mem.Allo
 	if len(pq.elems) == 0 {
 		return nil, true
 	}
-	vm.gc_inhibit += 1
-	defer vm.gc_inhibit -= 1
+	rm := gc_mark_root_point(vm)
+	defer gc_restore_roots(vm, rm)
+	if pq.has_comparator {
+		gc_push_root(vm, pq.comparator)
+	}
+	gc_push_roots(vm, pq.elems[:])
 
 	tmp_pq := heap.PriorityQueue{
 		elems          = make([dynamic]types.Data, len(pq.elems), allocator),
@@ -634,7 +655,7 @@ handle_priority_queue_invoke :: proc(
 
 	if arity == 0 {
 		if prop, ok_p := eval_priority_queue_property(vm, receiver, pq, method_name, allocator); ok_p {
-			if vm.comptime_aborted do return false
+			if vm.comptime_aborted || vm.test_failed do return false
 			push(vm, prop)
 			return false
 		}
@@ -654,12 +675,15 @@ handle_priority_queue_invoke :: proc(
 			if !ok do return false
 			push(vm, alloc_some_variant(vm, v))
 			return false
-		case "drainToList", "dequeueAll":
+		case "drainToList", "dequeueAll", "popAll":
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
 			out := make([]types.Data, len(pq.elems), allocator)
 			for i in 0 ..< len(out) {
 				v, _, ok := pq_pop(vm, pq, allocator)
 				if !ok do return false
 				out[i] = v
+				gc_push_root(vm, v)
 			}
 			push(vm, make_list_from_slice(vm, out))
 			return false
@@ -951,6 +975,112 @@ eval_regex_property :: proc(
 	return types.Data{}, false
 }
 
+shift_capture_offsets :: proc(cap_res: ^regex.Capture, byte_offset: int) {
+	if byte_offset == 0 do return
+	for i in 0 ..< len(cap_res.pos) {
+		cap_res.pos[i][0] += byte_offset
+		cap_res.pos[i][1] += byte_offset
+	}
+}
+
+normalize_multiline_capture :: proc(re: ^heap.Regex, run_re: regex.Regular_Expression, cap_res: ^regex.Capture) {
+	if .Multiline not_in run_re.flags || len(cap_res.groups) == 0 || len(cap_res.pos) == 0 {
+		return
+	}
+	pat := strings.trim_right_space(re.pattern) if (.Ignore_Whitespace in run_re.flags) else re.pattern
+	if strings.has_suffix(pat, "$") && !strings.has_suffix(pat, "\\$") && !strings.has_suffix(pat, "\n$") {
+		g0 := cap_res.groups[0]
+		if strings.has_suffix(g0, "\r\n") {
+			cap_res.groups[0] = g0[:len(g0) - 2]
+			cap_res.pos[0][1] -= 2
+		} else if strings.has_suffix(g0, "\n") {
+			cap_res.groups[0] = g0[:len(g0) - 1]
+			cap_res.pos[0][1] -= 1
+		}
+	}
+}
+
+regex_find_first_capture :: proc(
+	re: ^heap.Regex,
+	run_re: regex.Regular_Expression,
+	s: string,
+	allocator: mem.Allocator,
+) -> (regex.Capture, bool) {
+	if cap_res, ok := regex.match_and_allocate_capture(run_re, s, allocator, allocator); ok {
+		normalize_multiline_capture(re, run_re, &cap_res)
+		return cap_res, true
+	}
+	if .Multiline in run_re.flags {
+		off := 0
+		for off < len(s) {
+			nl := strings.index_byte(s[off:], '\n')
+			if nl < 0 do break
+			line_start := off + nl + 1
+			if cap_res, ok := regex.match_and_allocate_capture(run_re, s[line_start:], allocator, allocator); ok {
+				normalize_multiline_capture(re, run_re, &cap_res)
+				shift_capture_offsets(&cap_res, line_start)
+				return cap_res, true
+			}
+			off = line_start
+		}
+	}
+	return {}, false
+}
+
+regex_find_all_captures :: proc(
+	re: ^heap.Regex,
+	run_re: regex.Regular_Expression,
+	s: string,
+	allocator: mem.Allocator,
+) -> []regex.Capture {
+	out := make([dynamic]regex.Capture, 0, allocator)
+	if .Multiline in run_re.flags && strings.contains_rune(re.pattern, '^') {
+		off := 0
+		for off <= len(s) {
+			if cap_res, ok := regex.match_and_allocate_capture(run_re, s[off:], allocator, allocator); ok && len(cap_res.pos) > 0 {
+				normalize_multiline_capture(re, run_re, &cap_res)
+				shift_capture_offsets(&cap_res, off)
+				append(&out, cap_res)
+				next_off := cap_res.pos[0][1]
+				if next_off <= off {
+					next_off = off + 1
+				}
+				if nl := strings.index_byte(s[off:], '\n'); nl >= 0 && off + nl + 1 >= next_off {
+					off = off + nl + 1
+				} else if next_off <= len(s) {
+					if nl2 := strings.index_byte(s[next_off - 1:], '\n'); nl2 >= 0 {
+						off = (next_off - 1) + nl2 + 1
+					} else {
+						break
+					}
+				} else {
+					break
+				}
+				continue
+			}
+			nl := strings.index_byte(s[off:], '\n')
+			if nl < 0 do break
+			off = off + nl + 1
+		}
+		return out[:]
+	}
+
+	it, err := regex.create_iterator(s, re.pattern, run_re.flags, allocator, allocator)
+	if err != nil {
+		return nil
+	}
+	for cap_res in regex.match_iterator(&it) {
+		pos_copy := make([][2]int, len(cap_res.pos), allocator)
+		copy(pos_copy, cap_res.pos)
+		grp_copy := make([]string, len(cap_res.groups), allocator)
+		copy(grp_copy, cap_res.groups)
+		cloned := regex.Capture{pos = pos_copy, groups = grp_copy}
+		normalize_multiline_capture(re, run_re, &cloned)
+		append(&out, cloned)
+	}
+	return out[:]
+}
+
 handle_regex_invoke_method :: proc(
 	vm: ^VM,
 	receiver: types.Data,
@@ -979,8 +1109,7 @@ handle_regex_invoke_method :: proc(
 
 		switch method_name {
 		case "isMatch", "test":
-			cap_res, ok := regex.match_and_allocate_capture(run_re, s, allocator, allocator)
-			_ = cap_res
+			_, ok := regex_find_first_capture(re, run_re, s, allocator)
 			push(vm, types.data(ok, nil))
 			return false
 		case "isFullMatch", "matches":
@@ -989,7 +1118,7 @@ handle_regex_invoke_method :: proc(
 			push(vm, types.data(full_ok, nil))
 			return false
 		case "findFirst":
-			cap_res, ok := regex.match_and_allocate_capture(run_re, s, allocator, allocator)
+			cap_res, ok := regex_find_first_capture(re, run_re, s, allocator)
 			if !ok {
 				push(vm, alloc_none_variant(vm))
 				return false
@@ -997,7 +1126,7 @@ handle_regex_invoke_method :: proc(
 			push(vm, alloc_some_variant(vm, alloc_regex_match_struct(vm, cap_res, allocator)))
 			return false
 		case "findFirstStr":
-			cap_res, ok := regex.match_and_allocate_capture(run_re, s, allocator, allocator)
+			cap_res, ok := regex_find_first_capture(re, run_re, s, allocator)
 			if !ok || len(cap_res.groups) == 0 {
 				push(vm, alloc_none_variant(vm))
 				return false
@@ -1005,25 +1134,17 @@ handle_regex_invoke_method :: proc(
 			push(vm, alloc_some_variant(vm, types.Data{kind = string, value = strings.clone(cap_res.groups[0], allocator)}))
 			return false
 		case "findAll":
-			it, err := regex.create_iterator(s, re.pattern, run_re.flags, allocator, allocator)
-			if err != nil {
-				push(vm, make_list_from_slice(vm, nil))
-				return false
-			}
-			matches := make([dynamic]types.Data, 0, allocator)
-			for cap_res in regex.match_iterator(&it) {
+			caps := regex_find_all_captures(re, run_re, s, allocator)
+			matches := make([dynamic]types.Data, 0, len(caps), allocator)
+			for cap_res in caps {
 				append(&matches, alloc_regex_match_struct(vm, cap_res, allocator))
 			}
 			push(vm, make_list_from_slice(vm, matches[:]))
 			return false
 		case "findAllStr":
-			it, err := regex.create_iterator(s, re.pattern, run_re.flags, allocator, allocator)
-			if err != nil {
-				push(vm, make_list_from_slice(vm, nil))
-				return false
-			}
-			matches := make([dynamic]types.Data, 0, allocator)
-			for cap_res in regex.match_iterator(&it) {
+			caps := regex_find_all_captures(re, run_re, s, allocator)
+			matches := make([dynamic]types.Data, 0, len(caps), allocator)
+			for cap_res in caps {
 				if len(cap_res.groups) > 0 {
 					append(&matches, types.Data{kind = string, value = strings.clone(cap_res.groups[0], allocator)})
 				}
@@ -1031,15 +1152,10 @@ handle_regex_invoke_method :: proc(
 			push(vm, make_list_from_slice(vm, matches[:]))
 			return false
 		case "split":
-			it, err := regex.create_iterator(s, re.pattern, run_re.flags, allocator, allocator)
-			if err != nil {
-				single := [1]types.Data{types.Data{kind = string, value = strings.clone(s, allocator)}}
-				push(vm, make_list_from_slice(vm, single[:]))
-				return false
-			}
+			caps := regex_find_all_captures(re, run_re, s, allocator)
 			parts := make([dynamic]types.Data, 0, allocator)
 			last_end := 0
-			for cap_res in regex.match_iterator(&it) {
+			for cap_res in caps {
 				if len(cap_res.pos) == 0 do continue
 				m_start := cap_res.pos[0][0]
 				m_end := cap_res.pos[0][1]
@@ -1063,7 +1179,7 @@ handle_regex_invoke_method :: proc(
 		switch method_name {
 		case "replaceFirst":
 			repl := utils.to_string(args[1].value)
-			cap_res, ok := regex.match_and_allocate_capture(run_re, s, allocator, allocator)
+			cap_res, ok := regex_find_first_capture(re, run_re, s, allocator)
 			if !ok || len(cap_res.pos) == 0 {
 				push(vm, types.Data{kind = string, value = strings.clone(s, allocator)})
 				return false
@@ -1078,14 +1194,10 @@ handle_regex_invoke_method :: proc(
 			return false
 		case "replaceAll":
 			repl := utils.to_string(args[1].value)
-			it, err := regex.create_iterator(s, re.pattern, run_re.flags, allocator, allocator)
-			if err != nil {
-				push(vm, types.Data{kind = string, value = strings.clone(s, allocator)})
-				return false
-			}
+			caps := regex_find_all_captures(re, run_re, s, allocator)
 			b := strings.builder_make(allocator)
 			last_end := 0
-			for cap_res in regex.match_iterator(&it) {
+			for cap_res in caps {
 				if len(cap_res.pos) == 0 do continue
 				m_start := cap_res.pos[0][0]
 				m_end := cap_res.pos[0][1]
@@ -1103,15 +1215,10 @@ handle_regex_invoke_method :: proc(
 				push(vm, make_list_from_slice(vm, single[:]))
 				return false
 			}
-			it, err := regex.create_iterator(s, re.pattern, run_re.flags, allocator, allocator)
-			if err != nil {
-				single := [1]types.Data{types.Data{kind = string, value = strings.clone(s, allocator)}}
-				push(vm, make_list_from_slice(vm, single[:]))
-				return false
-			}
+			caps := regex_find_all_captures(re, run_re, s, allocator)
 			parts := make([dynamic]types.Data, 0, allocator)
 			last_end := 0
-			for cap_res in regex.match_iterator(&it) {
+			for cap_res in caps {
 				if len(cap_res.pos) == 0 do continue
 				if limit > 0 && len(parts) + 1 >= limit {
 					break

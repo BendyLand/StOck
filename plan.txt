@@ -1,104 +1,14 @@
-# StOck Standard Library & Runtime Primitives Plan
+# StOck Language & Standard Library Coverage Status
 
-## 0. Current Baseline (Completed)
+All 13 StOck language & standard library test suites (**62 `@test` cases**) pass in both `.st` source mode (`./stock test`) and standalone `.star` bytecode archive mode (`./stock test --star`), alongside **19/19** Odin `core:testing` suites under `ODIN_TEST_FAIL_ON_BAD_MEMORY=true`.
 
-### Core Language & VM
-Classes, `case class` synthesis, `trait` inheritance, ADTs (`enum`), deep pattern matching, closures, packages/imports, `for`/`yield` comprehensions, **block-scoped `defer`** (unwinding LIFO across normal block exit, `return`, `break`, and `continue`), `@main def run(args: List[String])`, `.star` portable bytecode archives, sandboxed `comptime` evaluation, and **per-VM mark-and-sweep garbage collection** (`vm/gc.odin`) are implemented and tested.
+## Resolved Audit Gaps
 
-### Completed Standard Library & Built-in Modules (Phases 1 & 2 Done)
-- **Prelude & Recoverable Errors (`std.errors` / Global)**:
-  - `Option[T]` (`Some` / `None`), `Result[T, E]` (`Ok` / `Err` with `.isOk`, `.isErr`, `.unwrap`, `.unwrapErr`, `.getOrElse`, `.unwrapOrElse`, `.orElse`, `.map`, `.mapErr`, `.flatMap`, `.fold`, `.toOption`, `.errOption`, `.contains`, `.exists`).
-  - Structured `IoError` and `NetError` variants (`.kind`, `.message`).
-  - Non-panicking `String` parsers: `.toIntOpt`, `.toLongOpt`, `.toDoubleOpt`, `.toBooleanOpt`.
-- **Native `Bytes` Buffer (`Bytes` / `std.bytes`)**:
-  - Dense `[dynamic]u8` heap object + `.star` `ConstEntryKind.Bytes` serialization.
-  - Factories (`Bytes(...)`, `.empty`, `.alloc`, `.fromString`, `.fromSeq`, `.fromHex`), hex/UTF-8 conversion (`.toHex`, `.decodeUtf8`, `.asString`), slicing/mutation (`.slice`, `.concat`, `.append`, `.appendBytes`, `.resize`, `.fill`, `.clear`), and full big/little-endian binary readers & writers (`readU8`/`I8`, `readU16LE`/`BE`, `readI16LE`/`BE`, `readU32LE`/`BE`, `readI32LE`/`BE`, `readI64LE`/`BE`, `readF64LE`/`BE`, `write*`).
-- **Core Collections (`std.collections` / Global)**:
-  - General structural value hashing (`hash_data`) across primitives, strings, bytes, lists, tuples, `Option`, `Result`, `case class` structs, and `enum` variants.
-  - `Map[K, V]` & `MutableMap[K, V]` (including `.star` `comptime` serialization for immutable `Map`), `Set[T]` & `MutableSet[T]` (including `.star` `comptime` serialization for immutable `Set`), growable `ArrayBuffer[T]`, ring-buffer `Deque[T]`, and binary-heap `PriorityQueue[T]` (min-heap, `.max`, and `.withComparator`).
-  - Extended `List[T]` / `Array[T]` / `ArrayBuffer[T]` / `Deque[T]` combinators: `concat`, `slice`, `takeWhile`, `dropWhile`, `zip`, `zipWithIndex`, `partition`, `groupBy`, `distinct`, `flatten`, `sorted`, `sortBy`, `sortWith`, `indexOf`, `sum`, `minOpt`, `maxOpt`, `mkString(start, sep, end)`, `toSet`, `toArrayBuffer`, `toDeque`.
-- **Rich `String`, `Char`, `StringBuilder`, & `Regex` (`std.text`, `std.regex`)**:
-  - `String`: `split`, `lines`, `indexOf`, `lastIndexOf`, `replace`, `replaceFirst`, `toLowerCase`, `toUpperCase`, `trimStart`, `trimEnd`, `stripPrefix`, `stripSuffix`, `padLeft`, `padRight`, `repeat`, `bytes`, `runes`, `runeCount`.
-  - `Char`: `isDigit`, `isHexDigit`, `isLetter`, `isAlphaNumeric`, `isWhitespace`, `isUpper`, `isLower`, `isAscii`, `toUpper`, `toLower`, `asDigit`.
-  - `StringBuilder`: `.append`, `.appendChar`, `.appendByte`, `.appendBytes`, `.appendLine`, `.clear`, `.reverse`, `.length`, `.runeCount`, `.toBytes`, `.toString`.
-  - `Regex` (`core:text/regex`, including `.star` `ConstEntryKind.Regex` `comptime` compilation): `Regex.compile(pattern[, flags])`, `Regex.escape`, `.isMatch`, `.isFullMatch`, `.findFirst` / `.findAll` returning `RegexMatch(matched, start, end, groups)`, `.replaceFirst` / `.replaceAll` (with `$0`..`$9` group expansion), `.split`.
-- **Paths & Filesystem (`Path` / `std.path`, `Fs` & `File` / `std.fs`)**:
-  - Pure `comptime`-safe `Path`: `separator`, `listSeparator`, `join`, `clean`/`normalize`, `dir`/`parent`, `base`/`fileName`, `stem`, `ext`, `withExt`, `split`, `isAbsolute`, `rel`, `match`.
-  - `Fs`: `readString`, `readBytes`, `readLines`, `writeString`, `writeBytes`, `appendString`, `appendBytes`, `open`, `withFile`, `exists`, `isFile`, `isDir`, `isSymlink`, `stat`/`lstat` (`FileStat`), `listDir` (`DirEntry`), `walkDir`, `glob`, `mkdir`/`mkdirAll`, `remove`/`removeAll`, `rename`, `copy`, `canonicalize`/`absPath`, `symlink`/`readLink`, `createTempFile`/`openTempFile`/`createTempDir`.
-  - Streaming `File` handles: `.read`, `.readAll`, `.readString`, `.readLineOpt`, `.readLines`, `.write`, `.writeLine`, `.printf`, `.seek` (`SeekFrom`), `.tell`, `.size`, `.truncate`, `.flush`, `.sync`, `.close`.
-- **OS, CLI Arguments, Subprocesses, & Time (`Sys` / `std.os`, `Process` / `std.process`, `Time` & `DateTime` / `std.time`)**:
-  - `Sys`: `args` (plus CLI forwarding via `stock script.st arg1 ...` and `--`), `exit`, `env`, `envOrElse`, `envMap`, `setEnv`, `unsetEnv`, `cwd`, `chdir`, `homeDir`, `tempDir`, `exePath`, `os`, `arch`, `cpuCount`, `pid`, `ppid`.
-  - `Process`: `Process.run(cmd[, cwd, env, stdin])` returning `ProcessResult(exitCode, stdout, stderr)`, `Process.shell`, and piped `Process.spawn` returning `ChildProcess` (`.pid`, `.stdin`, `.stdout`, `.stderr`, `.wait`, `.tryWait`, `.kill`).
-  - `Time` & `DateTime`: `monoNanos`, `monoMillis`, `measure`, `unixSeconds`, `unixMillis`, `unixNanos`, `sleepMs`, `sleepNanos`, `nowUtc`, `nowLocal`, `DateTime.of`, `DateTime.fromUnixMillis`, `DateTime.parseIso8601` (`comptime`-safe), and `.toIso8601`.
-- **Standard Stream I/O (`StdIn`, `StdOut`, `StdErr`, `Console` / `std.io`)** and **Scalar Math (`Math` / `std.math`)**.
-
----
-
-## Remaining Stdlib Roadmap
-
-## 1. Networking, URLs & HTTP (`std.net`, `std.url`, `std.http`)
-
-Backed by Odin's `core:net` (and optional TLS wrapper for HTTPS):
-
-### 1.1 Addresses & DNS (`std.net` / `Net`)
-- `IpAddr` (`Ipv4(a, b, c, d)` / `Ipv6(...)`), `SocketAddr(ip: IpAddr, port: Int)` with `SocketAddr.parse("127.0.0.1:8080")`.
-- `Net.resolve(host: String, port: Int): Result[List[SocketAddr], NetError]` / `Net.lookupHost(host: String): Result[List[IpAddr], NetError]`.
-
-### 1.2 TCP & UDP Sockets (`TcpStream`, `TcpListener`, `UdpSocket`)
-- **`TcpListener`**:
-  - `Net.listenTcp(addr: String): Result[TcpListener, NetError]`
-  - `.accept(): Result[TcpStream, NetError]`, `.localAddr: SocketAddr`, `.setNonBlocking(en: Boolean)`, `.close(): Unit`
-- **`TcpStream`**:
-  - `Net.connectTcp(addr: String, timeoutMs: Int = 0): Result[TcpStream, NetError]`
-  - `.read(maxBytes: Int): Result[Bytes, NetError]`, `.readExact(n: Int): Result[Bytes, NetError]`, `.readLineOpt(): Result[Option[String], NetError]`
-  - `.write(data: Bytes | String): Result[Int, NetError]`, `.writeAll(data: Bytes | String): Result[Unit, NetError]`, `.flush(): Result[Unit, NetError]`
-  - `.setReadTimeout(ms: Int)`, `.setWriteTimeout(ms: Int)`, `.setNoDelay(en: Boolean)`, `.setKeepAlive(en: Boolean)`
-  - `.localAddr`, `.peerAddr`, `.shutdownRead()`, `.shutdownWrite()`, `.close()`
-- **`UdpSocket`**:
-  - `Net.bindUdp(addr: String): Result[UdpSocket, NetError]`
-  - `.sendTo(data: Bytes | String, target: String | SocketAddr): Result[Int, NetError]`
-  - `.recvFrom(maxBytes: Int): Result[(Bytes, SocketAddr), NetError]`
-  - `.setReadTimeout(ms: Int)`, `.localAddr`, `.close()`
-
-### 1.3 URLs & HTTP (`std.url` / `Url`, `std.http` / `Http`)
-- **`Url`**:
-  - `Url.parse(raw: String): Result[Url, String]` (`scheme`, `host`, `port: Option[Int]`, `path`, `query: Option[String]`, `queryParams: Map[String, String]`, `fragment: Option[String]`)
-  - `Url.encodeComponent(s: String): String`, `Url.decodeComponent(s: String): Result[String, String]`, `Url.encodeQuery(params: Map[String, String]): String`
-- **`Http` Client & Server**:
-  - `HttpRequest(method: String, url: String, headers: Map[String, String], body: Bytes)`
-  - `HttpResponse(status: Int, headers: Map[String, String], body: Bytes)` with `.text: String`, `.isSuccess: Boolean`, `.json(): Result[JsonValue, String]`
-  - Client helpers: `Http.get(url, headers = Map.empty)`, `Http.post(url, body, headers = Map.empty)`, `Http.request(req, timeoutMs = 30000): Result[HttpResponse, NetError]`.
-  - Lightweight HTTP/1.1 server: `Http.serve(bindAddr: String, handler: HttpRequest => HttpResponse): Result[Unit, NetError]`.
-
----
-
-## 2. Serialization, Encoding, Hashing & Crypto (`std.json`, `std.encoding`, `std.crypto`)
-
-- **JSON (`std.json` / `Json`)**: Built-in `JsonValue` ADT (`Null`, `Bool`, `Num`, `Str`, `Arr`, `Obj`) with `Json.parse(src): Result[JsonValue, String]` and `Json.stringify(val, indent = 0): String` via `core:encoding/json`.
-- **Encodings (`std.encoding`)**: `Base64.encode` / `Base64.decode` / `Base64.urlEncode` / `Base64.urlDecode`, plus `Csv.parse` / `Csv.format`.
-- **Hashing & CSPRNG (`std.crypto` / `Crypto`, `Hash`)**: `Crypto.randomBytes(count)`, `Crypto.uuidV4()`, `Crypto.sha256`, `Crypto.sha512`, `Crypto.blake2b`, `Crypto.hmacSha256`, `Crypto.constantTimeEq`, `Hash.crc32`, `Hash.fnv1a64`.
-
----
-
-## 3. Math & Random Refinements (`std.random`, `BigInt`)
-
-- **First-class `Random` Instances (`std.random` / `Random(seed: Long)`)**: Isolated deterministic PRNG streams usable inside `comptime` blocks, with `.nextInt`, `.nextDouble`, `.nextBoolean`, `.nextGaussian`, `.nextBytes`, `.shuffle`, `.choice`.
-- **Checked & Unsigned 64-bit Arithmetic on `Math`**: `addExact`, `subExact`, `mulExact` (`Option[Long]`), `rotateLeft`, `rotateRight`, `bitReverse`, `divideUnsigned`, `remainderUnsigned`.
-- **Arbitrary-Precision `BigInt` (`std.math.bigint`)** via `core:math/big`.
-
----
-
-## 4. Concurrency, Diagnostics & Testing (`std.concurrent`, `std.test`)
-
-- **Message-Passing Concurrency (`Task` & `Channel[T]`)**: Isolated worker VMs on OS threads (`core:thread`) sharing immutable `.star` bytecode/constant pools and communicating via deep-copying `Channel[T]`.
-- **Source-Mapped Stack Traces & `@test` Runner**: `.star` debug line tables `(pc_start -> file, line, col, func)` for readable stack traces, plus `@test` discovery and `std.test` assertions.
-
----
-
-## 5. Implementation Phases
-
-- [x] **Phase 1 — Error Model, `Bytes`, Core Collections, String/Char/Seq Ops, & VM GC** *(Completed)*
-- [x] **Phase 2 — `defer`, `Deque`, `PriorityQueue`, `StringBuilder`, `Regex`, `Path`, `Fs`/`File`, `Sys`, `Process`, & `Time`** *(Completed)*
-- [ ] **Phase 3 — Networking, URLs, & HTTP** (`Net` TCP/UDP/DNS, `Url`, `Http` client & server)
-- [ ] **Phase 4 — Data Formats, Encodings, Crypto, & Seeded `Random`** (`Json`, `Base64`/`Csv`, `Crypto`/`Hash`, `Random(seed)`, checked `Math` / `BigInt`)
-- [ ] **Phase 5 — Diagnostics, Testing, & Concurrency** (`.star` debug line tables, `@test`, `Task` & `Channel`)
+| Area | Status | Suites & Compiler/VM Coverage |
+| --- | --- | --- |
+| **Core Language & Syntax** (Suites 01–05, 11, 13) | **Covered** | Significant indentation, raw & interpolated strings, LIFO `defer` across block exit / `break` / `continue` / early `return` / multi-frame call stacks, `for ... yield` comprehensions, closures & mutable upvalues, companion `private` access, multi-level generic trait inheritance (`Monoid[T] extends Semigroup[T]`), cyclic graphs, deep ADT/list/guard/type pattern matching, and static `enum` exhaustiveness |
+| **Modules, `comptime` & Cold `.star`** (Suites 06, 10) | **Covered** | Multi-file package imports (aliases, selective, renamed, shadowing, `private` encapsulation), `comptime` folding, and **cold OS-process `.star` round-trip** (`stock --emit` &rarr; delete `.st` &rarr; execute `.star` in a fresh child process rehydrating `List`, `Map`, `Set`, `Bytes`, `Regex`, `Struct`, `Closure`, and `DateTime` constants) |
+| **Text, Errors, Bytes & Regex** (Suites 07, 11) | **Covered** | `Option` & `Result` combinators, `IoError`/`NetError`, UTF-8 multi-byte rune/byte boundaries (`"🚀λé!"`), `StringBuilder`, big/little-endian `Bytes` I/O + mutations + invalid hex/UTF-8 `Err` paths, and `Regex` flags (`"i"`, `"m"`, `"x"`, `"u"`), `Regex.escape`, capture groups, `$1` replacement, `split`, and invalid pattern `Err` |
+| **Collections, Math & Mid-Callback GC** (Suites 08, 11) | **Covered** | `List`/`Array` combinators, `ArrayBuffer`, `Deque` ring-buffer wraparound + capacity doubling, `PriorityQueue` (`min`, `max`, `withComparator`), structural `Map`/`Set`, `Math` + deterministic `Math.setSeed` PRNG (`Int` & `Double`), and **GC `temp_roots` re-entrancy** collecting garbage *mid-callback* inside `List.map`, `sortWith`, `groupBy`, and `PriorityQueue` |
+| **OS, I/O, FS, Process, Pipes & Time** (Suites 09, 10, 12) | **Covered** | `@main def run(args: List[String])` + `--` CLI forwarding, buffered `StdIn`/`StdOut` + variadic ANSI `styled`, `Path`, `Fs` (`walkDir`, `glob`, symlinks, `lstat` vs `stat`, `canonicalize`), streaming `File` + `SeekFrom`, real OS `IoError` variants (`NotFound`, `AlreadyExists`, `Closed`), **256 KiB (>4&times; pipe buffer) `Process.run(..., stdin = ...)` streaming**, `ChildProcess` (`tryWait`, `kill`, pipes), and `Time` / `DateTime` / `sleepMs` |
+| **Negative / Compiler-Rejection Tests** (Suite 13) | **Covered** | Clean compile-time rejection (`exitCode == 1`, zero panics/crashes) for primitive & generic type mismatches (`List[Int]`, `Box[T]`, `PairBox[A, B]`, typed args), `private` class/object/package access outside companions, immutable `val` local/field reassignments, impure `comptime` blocks (`Fs.readString`, external mutation), non-exhaustive `enum` `match`, unknown enum cases, wrong pattern arity, and non-`case` class destructuring |

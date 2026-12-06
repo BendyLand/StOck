@@ -46,6 +46,7 @@ VM :: struct {
 	heap:                  heap.Heap,
 	gc_threshold:          int,
 	gc_inhibit:            int,
+	temp_roots:            [dynamic]types.Data,
 	symbols:               map[string]int,
 	next_slot:             int,
 	stdin_override:        Maybe(string),
@@ -56,6 +57,9 @@ VM :: struct {
 	program_args:          []string,
 	rng_state:             u64,
 	rng_seeded:            bool,
+	test_mode:             bool,
+	test_failed:           bool,
+	test_failure_msg:      string,
 }
 
 push :: proc(vm: ^VM, val: types.Data) {
@@ -223,11 +227,13 @@ destroy_vm_state :: proc(vm: ^VM) {
 	delete(vm.symbols)
 	free_all_vm_heap_objects(vm)
 	delete(vm.heap.objects)
+	delete(vm.temp_roots)
 	delete(vm.memory)
 	delete(vm.stack)
 	vm.frames = {}
 	vm.symbols = {}
 	vm.heap.objects = {}
+	vm.temp_roots = {}
 	vm.memory = {}
 	vm.stack = {}
 }
@@ -276,6 +282,25 @@ alloc_none_variant :: proc(vm: ^VM) -> types.Data {
 	return types.data(types.ref(id), nil)
 }
 
+closure_param_arity :: proc(vm: ^VM, func_pc: int) -> int {
+	arity := 0
+	pc := func_pc
+	for pc >= 0 && pc < len(vm.program) {
+		op := vm.program[pc].opcode
+		if op == .MarkFrameBase {
+			return arity
+		} else if op == .StoreLocal {
+			arity += 1
+			pc += 1
+		} else if op == .MakeCell {
+			pc += 1
+		} else {
+			return -1
+		}
+	}
+	return -1
+}
+
 eval_callable_sync :: proc(
 	vm: ^VM,
 	fn_val: types.Data,
@@ -289,14 +314,26 @@ eval_callable_sync :: proc(
 	closure, is_cl := obj.(^heap.Closure)
 	assert_msg(is_cl && closure != nil, "Higher-order function argument is not a closure", vm, allocator)
 
-	vm.gc_inhibit += 1
-	defer vm.gc_inhibit -= 1
+	root_mark := gc_mark_root_point(vm)
+	defer gc_restore_roots(vm, root_mark)
+	gc_push_root(vm, fn_val)
 
 	saved_pc := vm.pc
 	target_depth := len(vm.frames)
 	sentinel_pc := len(vm.program)
 
-	for a in args {
+	effective_args := args
+	if len(args) == 1 && args[0].kind == types.ref {
+		expected_arity := closure_param_arity(vm, int(closure.func_pc))
+		if expected_arity > 1 {
+			if tv, is_tv := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Variant); is_tv && tv.tag == "$Tuple" && len(tv.fields) == expected_arity {
+				effective_args = tv.fields[:]
+			}
+		}
+	}
+
+	gc_push_roots(vm, effective_args)
+	for a in effective_args {
 		push(vm, a)
 	}
 	append(&vm.frames, CallFrame{
@@ -312,13 +349,13 @@ eval_callable_sync :: proc(
 		if step_vm(vm, allocator) {
 			break
 		}
-		if vm.comptime_aborted {
+		if vm.comptime_aborted || vm.test_failed {
 			vm.pc = saved_pc
 			return types.Data{}, false
 		}
 	}
 	vm.pc = saved_pc
-	if vm.comptime_aborted {
+	if vm.comptime_aborted || vm.test_failed {
 		return types.Data{}, false
 	}
 	return pop(vm, allocator), true
@@ -349,13 +386,13 @@ eval_method_sync :: proc(
 		if step_vm(vm, allocator) {
 			break
 		}
-		if vm.comptime_aborted {
+		if vm.comptime_aborted || vm.test_failed {
 			vm.pc = saved_pc
 			return types.Data{}, false
 		}
 	}
 	vm.pc = saved_pc
-	if vm.comptime_aborted {
+	if vm.comptime_aborted || vm.test_failed {
 		return types.Data{}, false
 	}
 	return pop(vm, allocator), true
@@ -367,6 +404,7 @@ run_vm :: proc(vm: ^VM, allocator: mem.Allocator) {
 	vm.symbols = make(map[string]int)
 	vm.heap.next_id = 1
 	vm.heap.objects = make(map[i64]heap.Object)
+	vm.temp_roots = make([dynamic]types.Data, 0, 32)
 	vm.gc_threshold = INITIAL_GC_THRESHOLD
 	vm.frames = make([dynamic]CallFrame, 0)
 	append(&vm.frames, CallFrame{return_pc = -1, ret_sp = -1, slots = make([dynamic]types.Data, 0)})
@@ -499,23 +537,24 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 		case .Lt, .Le, .Gt, .Ge:
 			rhs := pop(vm, allocator)
 			lhs := pop(vm, allocator)
-			if lhs.kind != rhs.kind {
+			is_mixed_num := (lhs.kind == i64 || lhs.kind == f64) && (rhs.kind == i64 || rhs.kind == f64) && lhs.kind != rhs.kind
+			if lhs.kind != rhs.kind && !is_mixed_num {
 				fmt.eprintfln("Invalid comparison: '%v' (%v) and '%v' (%v)", lhs.value, lhs.kind, rhs.value, rhs.kind)
 				os.exit(1)
 			}
 			result := false
-			if lhs.kind == i64 {
-				a := utils.to_int(lhs.value)
-				b := utils.to_int(rhs.value)
+			if is_mixed_num || lhs.kind == f64 {
+				a := utils.to_float(lhs.value)
+				b := utils.to_float(rhs.value)
 				#partial switch op {
 				case .Lt: result = a < b
 				case .Le: result = a <= b
 				case .Gt: result = a > b
 				case .Ge: result = a >= b
 				}
-			} else if lhs.kind == f64 {
-				a := utils.to_float(lhs.value)
-				b := utils.to_float(rhs.value)
+			} else if lhs.kind == i64 {
+				a := utils.to_int(lhs.value)
+				b := utils.to_int(rhs.value)
 				#partial switch op {
 				case .Lt: result = a < b
 				case .Le: result = a <= b
@@ -558,8 +597,15 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			lhs := pop(vm, allocator)
 			res, ok := handle_values(lhs, rhs, op, allocator)
 			if !ok {
-				vm.pc += 1
-				return false
+				if vm.comptime_mode {
+					vm.comptime_aborted = true
+					return true
+				}
+				if vm.test_mode {
+					record_user_assertion_failure(vm, fmt.aprintf("Type mismatch in '%v' between %v and %v", op, lhs.kind, rhs.kind, allocator = allocator), allocator)
+					return true
+				}
+				os.exit(1)
 			}
 			push(vm, res)
 		case .Sqrt:
@@ -599,9 +645,23 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			s := format_data(vm, val, allocator)
 			out_write_string(vm, &vm.out_streams[0], s)
 		case .Assert:
-			msg := instr.operand.? or_else types.data("Assert failed; no custom message included at call site.", allocator)
 			val := pop(vm, allocator)
-			utils.my_assert(utils.to_bool(val.value), utils.to_string(msg.value), line = #line)
+			msg_str := "Assert failed; no custom message included at call site."
+			if op_data, has_op := instr.operand.?; has_op {
+				if op_data.kind == i64 && utils.to_int(op_data.value) == 1 {
+					dyn_msg := pop(vm, allocator)
+					msg_str = format_data(vm, dyn_msg, allocator)
+				} else if op_data.kind == string {
+					msg_str = utils.to_string(op_data.value)
+				}
+			}
+			if !utils.to_bool(val.value) {
+				if vm.test_mode {
+					record_user_assertion_failure(vm, msg_str, allocator)
+					return true
+				}
+				utils.my_assert(false, msg_str, line = #line)
+			}
 		case .Input:
 			if vm.comptime_mode {
 				vm.comptime_aborted = true
@@ -1058,7 +1118,7 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			member := utils.to_string(instr.operand.?.value)
 			receiver := pop(vm, allocator)
 			jumped := handle_get_member(vm, receiver, member, allocator)
-			if vm.comptime_aborted {
+			if vm.comptime_aborted || vm.test_failed {
 				return true
 			}
 			if jumped {
@@ -1072,8 +1132,11 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			method_name := spec[:colon]
 			arity, ok_arity := strconv.parse_int(spec[colon + 1:])
 			assert_msg(ok_arity && vm.sp >= arity + 1, "InvokeMethod stack underflow", vm, allocator)
+			inv_mark := gc_mark_root_point(vm)
+			gc_push_roots(vm, vm.stack[vm.sp - 1 - arity : vm.sp])
 			jumped := handle_invoke_method(vm, method_name, arity, allocator)
-			if vm.comptime_aborted {
+			gc_restore_roots(vm, inv_mark)
+			if vm.comptime_aborted || vm.test_failed {
 				return true
 			}
 			if jumped {
@@ -1189,6 +1252,40 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			case ^heap.Map:
 				assert_msg(x.is_mutable, "Cannot mutate immutable Map with m(k) = v", vm, allocator)
 				_, _ = map_put_internal(vm, x, key_or_idx, value)
+			case ^heap.Struct:
+				upd_key := fmt.aprintf("%s.update", x.type_name, allocator = allocator)
+				if pc_addr, has_upd := vm.methods[upd_key]; has_upd {
+					vm.gc_inhibit += 1
+					saved_pc := vm.pc
+					target_depth := len(vm.frames)
+					sentinel_pc := len(vm.program)
+					push(vm, types.data(types.ref(ref), nil))
+					push(vm, key_or_idx)
+					push(vm, value)
+					append(&vm.frames, CallFrame{
+						return_pc = sentinel_pc,
+						ret_sp    = -1,
+						slots     = make([dynamic]types.Data, 0),
+					})
+					vm.pc = pc_addr
+					for len(vm.frames) > target_depth && vm.pc < sentinel_pc {
+						if step_vm(vm, allocator) {
+							break
+						}
+						if vm.comptime_aborted || vm.test_failed {
+							break
+						}
+					}
+					vm.pc = saved_pc
+					vm.gc_inhibit -= 1
+					if vm.comptime_aborted || vm.test_failed {
+						return true
+					}
+					_ = pop(vm, allocator)
+				} else {
+					fmt.eprintfln("Struct %s does not define 'update'", x.type_name)
+					os.exit(1)
+				}
 			case:
 				fmt.eprintln("SetIndex unsupported heap object")
 				os.exit(1)
@@ -1774,6 +1871,9 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			if x.tag == "Time#Module" || x.tag == "DateTime#Module" {
 				return handle_time_or_datetime_get_member(vm, x.tag, member, allocator)
 			}
+			if x.tag == "Assert#Module" {
+				return handle_assert_module_get_member(vm, member)
+			}
 			if err_prefix, is_emod := is_error_module_tag(x.tag); is_emod {
 				if member == "toString" {
 					push(vm, types.Data{kind = string, value = err_prefix})
@@ -1942,6 +2042,8 @@ invoke_seq_method :: proc(
 			copy(out[1:], elems)
 			return make_array_from_slice(vm, out) if is_array else make_list_from_slice(vm, out), true
 		case "map":
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
 			out := make([]types.Data, len(elems), allocator)
 			call_arg := [1]types.Data{}
 			for el, idx in elems {
@@ -1949,9 +2051,12 @@ invoke_seq_method :: proc(
 				mapped, ok := eval_callable_sync(vm, args[0], call_arg[:], allocator)
 				if !ok do return types.Data{}, false
 				out[idx] = mapped
+				gc_push_root(vm, mapped)
 			}
 			return make_array_from_slice(vm, out) if is_array else make_list_from_slice(vm, out), true
 		case "flatMap":
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
 			out := make([dynamic]types.Data, 0, len(elems), allocator)
 			call_arg := [1]types.Data{}
 			for el in elems {
@@ -1962,12 +2067,19 @@ invoke_seq_method :: proc(
 					if sobj, ex := vm.heap.objects[sref]; ex {
 						#partial switch sx in sobj {
 						case ^heap.List:
-							for item in sx do append(&out, item)
+							for item in sx {
+								append(&out, item)
+								gc_push_root(vm, item)
+							}
 						case ^heap.Array:
-							for item in sx do append(&out, item)
+							for item in sx {
+								append(&out, item)
+								gc_push_root(vm, item)
+							}
 						case ^heap.Variant:
 							if variant_short_tag(sx.tag) == "Some" && len(sx.fields) == 1 {
 								append(&out, sx.fields[0])
+								gc_push_root(vm, sx.fields[0])
 							}
 						}
 					}
@@ -1996,7 +2108,10 @@ invoke_seq_method :: proc(
 			return types.data(nil, nil), true
 		case "reduce":
 			assert_msg(len(elems) > 0, "reduce on empty sequence", vm, allocator)
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
 			acc := elems[0]
+			gc_push_root(vm, acc)
 			call_args := [2]types.Data{}
 			for i in 1 ..< len(elems) {
 				call_args[0] = acc
@@ -2004,6 +2119,8 @@ invoke_seq_method :: proc(
 				next_acc, ok := eval_callable_sync(vm, args[0], call_args[:], allocator)
 				if !ok do return types.Data{}, false
 				acc = next_acc
+				gc_restore_roots(vm, rm)
+				gc_push_root(vm, acc)
 			}
 			return acc, true
 		case "exists":
@@ -2056,7 +2173,10 @@ invoke_seq_method :: proc(
 	if arity == 2 {
 		switch method_name {
 		case "fold", "foldLeft":
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
 			acc := args[0]
+			gc_push_root(vm, acc)
 			call_args := [2]types.Data{}
 			for el in elems {
 				call_args[0] = acc
@@ -2064,10 +2184,15 @@ invoke_seq_method :: proc(
 				next_acc, ok := eval_callable_sync(vm, args[1], call_args[:], allocator)
 				if !ok do return types.Data{}, false
 				acc = next_acc
+				gc_restore_roots(vm, rm)
+				gc_push_root(vm, acc)
 			}
 			return acc, true
 		case "foldRight":
+			rm := gc_mark_root_point(vm)
+			defer gc_restore_roots(vm, rm)
 			acc := args[0]
+			gc_push_root(vm, acc)
 			call_args := [2]types.Data{}
 			for i := len(elems) - 1; i >= 0; i -= 1 {
 				call_args[0] = elems[i]
@@ -2075,6 +2200,8 @@ invoke_seq_method :: proc(
 				next_acc, ok := eval_callable_sync(vm, args[1], call_args[:], allocator)
 				if !ok do return types.Data{}, false
 				acc = next_acc
+				gc_restore_roots(vm, rm)
+				gc_push_root(vm, acc)
 			}
 			return acc, true
 		}
@@ -2156,6 +2283,9 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			}
 			if x.tag == "Time#Module" || x.tag == "DateTime#Module" {
 				return handle_time_or_datetime_invoke(vm, x.tag, method_name, arity, allocator)
+			}
+			if x.tag == "Assert#Module" {
+				return handle_assert_module_invoke(vm, method_name, arity, allocator)
 			}
 			if err_prefix, is_emod := is_error_module_tag(x.tag); is_emod {
 				args := make([]types.Data, arity, allocator)
@@ -2286,12 +2416,12 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				push(vm, res)
 				return false
 			}
-			if vm.comptime_aborted do return false
+			if vm.comptime_aborted || vm.test_failed do return false
 			if res_e, ok_e := invoke_extra_seq_method(vm, x[:], .List, method_name, arity, args, allocator); ok_e {
 				push(vm, res_e)
 				return false
 			}
-			if vm.comptime_aborted do return false
+			if vm.comptime_aborted || vm.test_failed do return false
 			fmt.eprintfln("Unknown List method: %s/%d", method_name, arity)
 			os.exit(1)
 
@@ -2309,12 +2439,12 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				push(vm, res)
 				return false
 			}
-			if vm.comptime_aborted do return false
+			if vm.comptime_aborted || vm.test_failed do return false
 			if res_e, ok_e := invoke_extra_seq_method(vm, x[:], .Array, method_name, arity, args, allocator); ok_e {
 				push(vm, res_e)
 				return false
 			}
-			if vm.comptime_aborted do return false
+			if vm.comptime_aborted || vm.test_failed do return false
 			fmt.eprintfln("Unknown Array method: %s/%d", method_name, arity)
 			os.exit(1)
 
@@ -2820,6 +2950,15 @@ handle_values :: proc(a, b: types.Data, op: ops.OpCode, arena: mem.Allocator) ->
 		ok, temp := handle_opcode(a_int, b_int, op)
 		if ok {
 			return types.Data{kind = i64, value = temp}, true
+		}
+	}
+	// Promote mixed Int/Double arithmetic to Double (f64)
+	if (a.kind == f64 || a.kind == i64) && (b.kind == f64 || b.kind == i64) && (a.kind == f64 || b.kind == f64) {
+		a_float := utils.to_float(a.value)
+		b_float := utils.to_float(b.value)
+		ok, temp := handle_opcode(a_float, b_float, op)
+		if ok {
+			return types.Data{kind = f64, value = temp}, true
 		}
 	}
 	if a.kind != b.kind {

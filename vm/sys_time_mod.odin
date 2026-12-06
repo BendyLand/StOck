@@ -330,22 +330,81 @@ exec_process_with_stdin :: proc(
 		}
 	}
 
-	// Write stdin in chunks while interleaving stdout/stderr reads to avoid pipe buffer deadlock
+	// Write stdin in chunks while draining all ready stdout/stderr pipe bytes to avoid >64 KiB deadlock
 	stdout_b := make([dynamic]u8, 0, allocator)
 	stderr_b := make([dynamic]u8, 0, allocator)
 	in_off := 0
 	stdin_closed := false
 	stdout_done := false
 	stderr_done := false
-	buf: [1024]u8
+	buf: [8192]u8
 
 	for !stdin_closed || !stdout_done || !stderr_done {
+		did_io := false
+
+		// Drain all currently available stdout bytes first so child never blocks writing stdout
+		for !stdout_done {
+			has_d, perr := os.pipe_has_data(stdout_r)
+			if has_d || perr == .Broken_Pipe {
+				n, rerr := os.read(stdout_r, buf[:])
+				if n > 0 {
+					append(&stdout_b, ..buf[:n])
+					did_io = true
+				}
+				if rerr == .EOF || rerr == .Broken_Pipe || (perr == .Broken_Pipe && n == 0) {
+					stdout_done = true
+					break
+				} else if rerr != nil {
+					err = rerr
+					break
+				}
+				if !has_d {
+					break
+				}
+			} else if perr != nil {
+				stdout_done = true
+				break
+			} else {
+				break
+			}
+		}
+		if err != nil do break
+
+		// Drain all currently available stderr bytes
+		for !stderr_done {
+			has_d, perr := os.pipe_has_data(stderr_r)
+			if has_d || perr == .Broken_Pipe {
+				n, rerr := os.read(stderr_r, buf[:])
+				if n > 0 {
+					append(&stderr_b, ..buf[:n])
+					did_io = true
+				}
+				if rerr == .EOF || rerr == .Broken_Pipe || (perr == .Broken_Pipe && n == 0) {
+					stderr_done = true
+					break
+				} else if rerr != nil {
+					err = rerr
+					break
+				}
+				if !has_d {
+					break
+				}
+			} else if perr != nil {
+				stderr_done = true
+				break
+			} else {
+				break
+			}
+		}
+		if err != nil do break
+
 		if !stdin_closed {
 			chunk_end := min(len(stdin_bytes), in_off + 4096)
 			if in_off < chunk_end {
 				nw, werr := os.write(stdin_w, stdin_bytes[in_off:chunk_end])
 				if nw > 0 {
 					in_off += nw
+					did_io = true
 				}
 				if werr != nil || in_off >= len(stdin_bytes) {
 					_ = os.close(stdin_w)
@@ -355,42 +414,8 @@ exec_process_with_stdin :: proc(
 				_ = os.close(stdin_w)
 				stdin_closed = true
 			}
-		}
-
-		if !stdout_done {
-			has_d, perr := os.pipe_has_data(stdout_r)
-			if has_d || perr == .Broken_Pipe {
-				n, rerr := os.read(stdout_r, buf[:])
-				if n > 0 {
-					append(&stdout_b, ..buf[:n])
-				}
-				if rerr == .EOF || rerr == .Broken_Pipe || (perr == .Broken_Pipe && n == 0) {
-					stdout_done = true
-				} else if rerr != nil {
-					err = rerr
-					break
-				}
-			} else if perr != nil {
-				stdout_done = true
-			}
-		}
-
-		if !stderr_done {
-			has_d, perr := os.pipe_has_data(stderr_r)
-			if has_d || perr == .Broken_Pipe {
-				n, rerr := os.read(stderr_r, buf[:])
-				if n > 0 {
-					append(&stderr_b, ..buf[:n])
-				}
-				if rerr == .EOF || rerr == .Broken_Pipe || (perr == .Broken_Pipe && n == 0) {
-					stderr_done = true
-				} else if rerr != nil {
-					err = rerr
-					break
-				}
-			} else if perr != nil {
-				stderr_done = true
-			}
+		} else if !did_io && (!stdout_done || !stderr_done) {
+			time.sleep(50 * time.Microsecond)
 		}
 	}
 

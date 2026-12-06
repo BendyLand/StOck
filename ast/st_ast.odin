@@ -44,6 +44,8 @@ StMethodDecl :: struct {
 	IsPrivate:  bool,
 	IsOverride: bool,
 	IsMain:     bool,
+	IsTest:     bool,
+	TestLabel:  string,
 	HasParens:  bool,
 	TypeParams: []string,
 	Params:     []StParam,

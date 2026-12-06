@@ -378,6 +378,17 @@ handle_math_invoke_method :: proc(
 			iv := utils.to_int(a.value)
 			push(vm, types.data(iv & (-iv), nil))
 			return false
+		case "nextPowerOfTwo":
+			iv := utils.to_int(a.value)
+			if iv <= 1 {
+				push(vm, types.data(i64(1), nil))
+			} else {
+				uv := transmute(u64)(iv - 1)
+				shift := 64 - intrinsics.count_leading_zeros(uv)
+				res := u64(1) << shift if shift < 64 else u64(0)
+				push(vm, types.data(transmute(i64)res, nil))
+			}
+			return false
 		case "setSeed":
 			if vm.comptime_mode {
 				vm.comptime_aborted = true
@@ -483,11 +494,19 @@ handle_math_invoke_method :: proc(
 				vm.comptime_aborted = true
 				return true
 			}
-			lo := utils.to_int(a.value)
-			hi := utils.to_int(b.value)
-			assert_msg(hi > lo, "Math.randomBetween requires hi > lo", vm, allocator)
-			span := u64(hi - lo)
-			push(vm, types.data(lo + i64(math_next_u64(vm) % span), nil))
+			if a.kind == f64 || b.kind == f64 {
+				lo := to_math_f64(a)
+				hi := to_math_f64(b)
+				assert_msg(hi > lo, "Math.randomBetween requires hi > lo", vm, allocator)
+				unit := f64(math_next_u64(vm) >> 11) * (1.0 / 9007199254740992.0)
+				push(vm, types.data(lo + (hi - lo) * unit, nil))
+			} else {
+				lo := utils.to_int(a.value)
+				hi := utils.to_int(b.value)
+				assert_msg(hi > lo, "Math.randomBetween requires hi > lo", vm, allocator)
+				span := u64(hi - lo)
+				push(vm, types.data(lo + i64(math_next_u64(vm) % span), nil))
+			}
 			return false
 		}
 	}

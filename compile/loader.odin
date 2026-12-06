@@ -574,23 +574,26 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			   imp.Path == "Regex" || imp.Path == "std/regex" ||
 			   imp.Path == "Sys" || imp.Path == "std/os" || imp.Path == "std/sys" ||
 			   imp.Path == "Process" || imp.Path == "std/process" ||
-			   imp.Path == "Time" || imp.Path == "std/time" {
+			   imp.Path == "Time" || imp.Path == "std/time" ||
+			   imp.Path == "Assert" || imp.Path == "std/test" || imp.Path == "std/test/Assert" {
 				canon_mod := "Path"
 				default_alias := "Path"
 				switch imp.Path {
-				case "Path":        canon_mod = "Path";    default_alias = "Path"
-				case "std/path":    canon_mod = "Path";    default_alias = "path"
-				case "Fs":          canon_mod = "Fs";      default_alias = "Fs"
-				case "std/fs":      canon_mod = "Fs";      default_alias = "fs"
-				case "Regex":       canon_mod = "Regex";   default_alias = "Regex"
-				case "std/regex":   canon_mod = "Regex";   default_alias = "regex"
-				case "Sys":         canon_mod = "Sys";     default_alias = "Sys"
-				case "std/os":      canon_mod = "Sys";     default_alias = "os"
-				case "std/sys":     canon_mod = "Sys";     default_alias = "sys"
-				case "Process":     canon_mod = "Process"; default_alias = "Process"
-				case "std/process": canon_mod = "Process"; default_alias = "process"
-				case "Time":        canon_mod = "Time";    default_alias = "Time"
-				case "std/time":    canon_mod = "Time";    default_alias = "time"
+				case "Path":            canon_mod = "Path";    default_alias = "Path"
+				case "std/path":        canon_mod = "Path";    default_alias = "path"
+				case "Fs":              canon_mod = "Fs";      default_alias = "Fs"
+				case "std/fs":          canon_mod = "Fs";      default_alias = "fs"
+				case "Regex":           canon_mod = "Regex";   default_alias = "Regex"
+				case "std/regex":       canon_mod = "Regex";   default_alias = "regex"
+				case "Sys":             canon_mod = "Sys";     default_alias = "Sys"
+				case "std/os":          canon_mod = "Sys";     default_alias = "os"
+				case "std/sys":         canon_mod = "Sys";     default_alias = "sys"
+				case "Process":         canon_mod = "Process"; default_alias = "Process"
+				case "std/process":     canon_mod = "Process"; default_alias = "process"
+				case "Time":            canon_mod = "Time";    default_alias = "Time"
+				case "std/time":        canon_mod = "Time";    default_alias = "time"
+				case "Assert", "std/test/Assert": canon_mod = "Assert"; default_alias = "Assert"
+				case "std/test":        canon_mod = "Assert";  default_alias = "test"
 				}
 				owner_tag := fmt.aprintf("%s#Module", canon_mod, allocator = arena)
 				if imp.IsUsing || len(imp.Selectors) > 0 {

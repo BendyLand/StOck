@@ -61,6 +61,20 @@ eval_string_extra_property :: proc(
 		return make_list_from_slice(vm, out[:]), true
 	case "runeCount":
 		return types.data(i64(utf8.rune_count_in_string(s)), nil), true
+	case "r", "toRegex":
+		re_ref, err_msg, ok_re := compile_regex_obj(vm, s, "", allocator)
+		if !ok_re {
+			if vm.comptime_mode {
+				vm.comptime_aborted = true
+				return types.Data{}, true
+			}
+			if vm.test_mode {
+				record_user_assertion_failure(vm, err_msg, allocator)
+				return types.Data{}, true
+			}
+			assert_msg(false, err_msg, vm, allocator)
+		}
+		return re_ref, true
 	case "lines":
 		if len(s) == 0 {
 			return make_list_from_slice(vm, nil), true

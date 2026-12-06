@@ -115,6 +115,30 @@ mark_heap_id :: proc(vm: ^VM, id: i64, marked: ^map[i64]bool, worklist: ^[dynami
 	append(worklist, id)
 }
 
+gc_mark_root_point :: proc(vm: ^VM) -> int {
+	return len(vm.temp_roots)
+}
+
+gc_push_root :: proc(vm: ^VM, d: types.Data) {
+	if d.kind == types.ref {
+		append(&vm.temp_roots, d)
+	}
+}
+
+gc_push_roots :: proc(vm: ^VM, ds: []types.Data) {
+	for d in ds {
+		if d.kind == types.ref {
+			append(&vm.temp_roots, d)
+		}
+	}
+}
+
+gc_restore_roots :: proc(vm: ^VM, mark: int) {
+	if mark >= 0 && mark < len(vm.temp_roots) {
+		resize(&vm.temp_roots, mark)
+	}
+}
+
 collect_garbage :: proc(vm: ^VM) {
 	if vm.gc_inhibit > 0 || len(vm.heap.objects) == 0 {
 		return
@@ -144,6 +168,11 @@ collect_garbage :: proc(vm: ^VM) {
 	// 3. Roots: global memory slots
 	for gval in vm.memory {
 		mark_data(vm, gval, &marked, &worklist)
+	}
+
+	// 4. Roots: native temporary callback roots
+	for tr in vm.temp_roots {
+		mark_data(vm, tr, &marked, &worklist)
 	}
 
 	// 4. Trace reachable object graph iteratively

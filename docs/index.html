@@ -883,6 +883,7 @@
           <li><a href="#mod-sys"><code>Sys</code> <span class="nav-pkg">std.os</span></a></li>
           <li><a href="#mod-process"><code>Process</code> &amp; <code>ChildProcess</code> <span class="nav-pkg">std.process</span></a></li>
           <li><a href="#mod-time"><code>Time</code> &amp; <code>DateTime</code> <span class="nav-pkg">std.time</span></a></li>
+          <li><a href="#mod-test"><code>@test</code> &amp; <code>Assert</code> <span class="nav-pkg">std.test</span></a></li>
         </ul>
       </div>
     </aside>
@@ -1045,6 +1046,12 @@ stock app.star -- --flag target.st</code></pre>
                 <td><a href="#mod-time"><code>Time</code>, <code>DateTime</code></a></td>
                 <td><span class="badge badge-comptime">DateTime safe</span></td>
                 <td>Monotonic timers, benchmarking, Unix epoch clocks, sleeping, ISO-8601 dates</td>
+              </tr>
+              <tr>
+                <td><code>std.test</code></td>
+                <td><a href="#mod-test"><code>@test</code>, <code>Assert</code></a></td>
+                <td><span class="badge badge-runtime">Test Runner</span></td>
+                <td>Native <code>@test</code> discovery (<code>stock test [--star]</code>) and structural assertions</td>
               </tr>
             </tbody>
           </table>
@@ -2232,6 +2239,45 @@ stock app.star -- --flag target.st</code></pre>
               <div class="badges"><span class="badge badge-prop">Fields &amp; Format</span><span class="badge badge-comptime">Comptime-safe</span></div>
             </div>
             <p class="api-desc">Calendar fields, epoch conversions, day-of-week (<code>0 = Sunday .. 6 = Saturday</code>), ISO-8601 formatting, and 8-field <code>case DateTime(...)</code> destructuring.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- MODULE: TESTING (@test & std.test)                               -->
+      <!-- ================================================================ -->
+      <section class="doc-section" id="mod-test">
+        <div class="module-header">
+          <div class="module-title-block">
+            <h2><code>@test</code> &amp; <code>Assert</code> <a class="anchor-link" href="#mod-test">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.test.*</code> (also global <code>Assert</code> &amp; unshadowed assertion helpers)</div>
+          </div>
+          <div class="badges"><span class="badge badge-runtime">CLI: stock test [--star]</span></div>
+        </div>
+        <p class="section-desc">
+          Annotate zero-argument top-level functions or <code>object</code> methods with <code>@test</code> or <code>@test("description")</code> and execute suites via <code>stock test [paths...]</code> (with optional <code>--star</code> archive round-tripping and <code>--filter &lt;substr&gt;</code>). Each test executes in an isolated VM instance with recoverable failure reporting.
+        </p>
+
+        <div class="api-grid">
+          <article class="api-card" id="test-eq-ne" data-name="assertEq / assertNe / assertApprox" data-module="std.test" data-aliases="Assert.eq Assert.ne Assert.approx assertEq assertNe assertApprox">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-name">assertEq</span>(actual, expected[, msg]) &nbsp;|&nbsp; <span class="fn-name">assertNe</span>(actual, unexpected[, msg]) &nbsp;|&nbsp; <span class="fn-name">assertApprox</span>(actual: Double, expected: Double[, eps = 1e-9, msg])</div>
+            </div>
+            <p class="api-desc">Structural equality/inequality checks across primitives, collections, tuples, <code>case class</code> structs, and ADTs, plus floating-point tolerance checks.</p>
+          </article>
+
+          <article class="api-card" id="test-bool-fail" data-name="assertTrue / assertFalse / assert / fail" data-module="std.test" data-aliases="Assert.isTrue Assert.isFalse assertTrue assertFalse fail">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-name">assertTrue</span>(cond[, msg]) &nbsp;|&nbsp; <span class="fn-name">assertFalse</span>(cond[, msg]) &nbsp;|&nbsp; <span class="fn-name">assert</span>(cond[, msg]) &nbsp;|&nbsp; <span class="fn-name">fail</span>([msg])</div>
+            </div>
+            <p class="api-desc">Boolean assertions (evaluating dynamic <code>s"..."</code> messages lazily only on failure) and explicit test failure.</p>
+          </article>
+
+          <article class="api-card" id="test-opt-res" data-name="assertSome / assertNone / assertOk / assertErr" data-module="std.test" data-aliases="Assert.isSome Assert.isNone Assert.isOk Assert.isErr assertSome assertNone assertOk assertErr">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-name">assertSome</span>(opt[, msg]): <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="fn-name">assertNone</span>(opt[, msg]): <span class="fn-ret">Unit</span> &nbsp;|&nbsp; <span class="fn-name">assertOk</span>(res[, msg]): <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="fn-name">assertErr</span>(res[, msg]): <span class="fn-ret">E</span></div>
+            </div>
+            <p class="api-desc">Asserts the expected <code>Option</code> or <code>Result</code> variant and returns the unwrapped inner payload directly for downstream assertions.</p>
           </article>
         </div>
       </section>

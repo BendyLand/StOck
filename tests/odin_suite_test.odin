@@ -681,3 +681,77 @@ test_suite_examples_regression :: proc(t: ^testing.T) {
 		delete(bundle.methods)
 	}
 }
+
+// ============================================================================
+// 16. Native `@test` Framework & `tests/stock/` Language Suite
+// ============================================================================
+
+@(test)
+test_suite_native_stock_test_runner :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	// 1. Verify recoverable failure reporting across passing + failing `@test` functions
+	mixed_src := `import std.test.*
+
+@test("passing check")
+def testPassOne(): Unit =
+	assertEq(2 + 3, 5)
+
+@test("intentional dynamic assert failure")
+def testFailDynamic(): Unit =
+	val got = 19
+	assert(got == 42, s"mismatch: got=$got")
+
+@test("intentional failure inside higher-order closure")
+def testFailInClosure(): Unit =
+	List(1, 2, 3).foreach(x => assertNe(x, 2, "hit two"))
+
+@test("subsequent test still passes cleanly")
+def testPassAfterFailure(): Unit =
+	assertEq(assertSome(Some("ok")), "ok")
+`
+	src_path, _ := filepath.join({h.tmp_dir, "mixed_test.st"}, h.alloc)
+	werr := os.write_entire_file_from_string(src_path, mixed_src)
+	testing.expectf(t, werr == nil, "Failed to write mixed_test.st: %v", werr)
+
+	bundle := compile.load_or_compile_target(src_path, h.alloc)
+	defer delete(bundle.methods)
+
+	discovered := vm.discover_tests_in_methods(bundle.methods, src_path, "", h.alloc)
+	testing.expect_value(t, len(discovered), 4)
+
+	o0 := vm.run_single_discovered_test(bundle.bytecode, bundle.methods, bundle.consts, discovered[0], h.alloc)
+	testing.expect(t, o0.passed, "Expected testPassOne to pass")
+
+	o1 := vm.run_single_discovered_test(bundle.bytecode, bundle.methods, bundle.consts, discovered[1], h.alloc)
+	testing.expect(t, !o1.passed, "Expected testFailDynamic to fail")
+	testing.expect_value(t, o1.failure_msg, "mismatch: got=19")
+
+	o2 := vm.run_single_discovered_test(bundle.bytecode, bundle.methods, bundle.consts, discovered[2], h.alloc)
+	testing.expect(t, !o2.passed, "Expected testFailInClosure to fail")
+	testing.expect(t, strings.contains(o2.failure_msg, "hit two"), "Expected custom failure message from closure")
+
+	o3 := vm.run_single_discovered_test(bundle.bytecode, bundle.methods, bundle.consts, discovered[3], h.alloc)
+	testing.expect(t, o3.passed, "Expected testPassAfterFailure to pass")
+
+	// 2. Run the non-subprocess StOck `.st` suites in-process under Odin's leak tracker
+	core_suites := []string{
+		"tests/stock/01_literals_operators_lexing_test.st",
+		"tests/stock/02_control_flow_and_defer_test.st",
+		"tests/stock/03_functions_closures_and_recursion_test.st",
+		"tests/stock/04_oop_classes_traits_objects_test.st",
+		"tests/stock/05_enums_tuples_and_pattern_matching_test.st",
+		"tests/stock/06_packages_imports_and_comptime_test.st",
+		"tests/stock/07_errors_text_bytes_and_regex_test.st",
+		"tests/stock/08_collections_and_math_test.st",
+		"tests/stock/11_gc_reentrancy_and_edge_cases_test.st",
+	}
+	summary, all_ok := run_stock_test_suites(StockTestOptions{
+		targets = core_suites,
+		quiet   = true,
+	})
+	testing.expect(t, all_ok, "Expected all core StOck language test suites to pass")
+	testing.expect_value(t, summary.tests_failed, 0)
+	testing.expect(t, summary.tests_passed >= 45, "Expected >= 45 native @test cases")
+}
