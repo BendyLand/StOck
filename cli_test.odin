@@ -1,0 +1,264 @@
+package main
+
+import "core:strings"
+import "core:testing"
+
+@(private = "file")
+expect_slices_eq :: proc(t: ^testing.T, got: []string, want: []string, label: string) {
+	testing.expectf(t, len(got) == len(want), "%s length: got %d (%v), want %d (%v)", label, len(got), got, len(want), want)
+	if len(got) != len(want) do return
+	for i in 0 ..< len(want) {
+		testing.expectf(t, got[i] == want[i], "%s[%d]: got %q, want %q", label, i, got[i], want[i])
+	}
+}
+
+@(test)
+test_cli_emit_position_independent :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// 1. `--emit` and `-o` placed AFTER the filename
+	{
+		cli, err, ok := parse_cli_args([]string{"app.st", "--emit", "-o", "app.star"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Emit)
+		testing.expect_value(t, cli.out_path, "app.star")
+		testing.expect_value(t, cli.disasm, false)
+		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
+	}
+
+	// 2. `-o` implies `--emit` even without explicit `--emit`, in any position
+	{
+		cli, err, ok := parse_cli_args([]string{"app.st", "-o", "out.star"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Emit)
+		testing.expect_value(t, cli.out_path, "out.star")
+		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"-o", "out.star", "app.st"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Emit)
+		testing.expect_value(t, cli.out_path, "out.star")
+		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
+	}
+
+	// 3. Equals / attached / `--output` / bundled `-do` syntax
+	{
+		cli, err, ok := parse_cli_args([]string{"pkg_dir", "--output=dist/pkg.star", "--disasm"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Emit)
+		testing.expect_value(t, cli.out_path, "dist/pkg.star")
+		testing.expect_value(t, cli.disasm, true)
+		expect_slices_eq(t, cli.targets[:], []string{"pkg_dir"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"app.st", "-do=app.star"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Emit)
+		testing.expect_value(t, cli.out_path, "app.star")
+		testing.expect_value(t, cli.disasm, true)
+		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"-oapp.star", "app.st", "-d"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Emit)
+		testing.expect_value(t, cli.out_path, "app.star")
+		testing.expect_value(t, cli.disasm, true)
+		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
+	}
+
+	// 4. Multiple targets with `--emit` in the middle
+	{
+		cli, err, ok := parse_cli_args([]string{"a.st", "--emit", "b.st", "--disasm"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Emit)
+		testing.expect_value(t, cli.disasm, true)
+		expect_slices_eq(t, cli.targets[:], []string{"a.st", "b.st"}, "targets")
+	}
+}
+
+@(test)
+test_cli_run_disasm_and_prog_args :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// 1. `--disasm` before, after, or between program args
+	{
+		cli, err, ok := parse_cli_args([]string{"app.st", "--disasm"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Run)
+		testing.expect_value(t, cli.disasm, true)
+		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
+		expect_slices_eq(t, cli.prog_args[:], []string{}, "prog_args")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"app.st", "arg1", "--disasm", "arg2"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Run)
+		testing.expect_value(t, cli.disasm, true)
+		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
+		expect_slices_eq(t, cli.prog_args[:], []string{"arg1", "arg2"}, "prog_args")
+	}
+
+	// 2. Program flags (including `--help`, `-`, and `.st` positional args) forward intact to script
+	{
+		cli, err, ok := parse_cli_args([]string{"examples/logscope.st", "--format", "csv", "--min-level", "warn", "-"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Run)
+		expect_slices_eq(t, cli.targets[:], []string{"examples/logscope.st"}, "targets")
+		expect_slices_eq(t, cli.prog_args[:], []string{"--format", "csv", "--min-level", "warn", "-"}, "prog_args")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"examples/logscope.st", "--help"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Run)
+		expect_slices_eq(t, cli.targets[:], []string{"examples/logscope.st"}, "targets")
+		expect_slices_eq(t, cli.prog_args[:], []string{"--help"}, "prog_args")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"run-tool", "helper_input.st", "--flag", "42"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Run)
+		expect_slices_eq(t, cli.targets[:], []string{"run-tool"}, "targets")
+		expect_slices_eq(t, cli.prog_args[:], []string{"helper_input.st", "--flag", "42"}, "prog_args")
+	}
+
+	// 3. `--` forwards `--emit`, `-o`, and `--disasm` verbatim to the StOck program
+	{
+		cli, err, ok := parse_cli_args([]string{"echo_args.st", "one", "--", "--emit", "-o", "foo", "--disasm"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Run)
+		testing.expect_value(t, cli.disasm, false)
+		expect_slices_eq(t, cli.targets[:], []string{"echo_args.st"}, "targets")
+		expect_slices_eq(t, cli.prog_args[:], []string{"one", "--emit", "-o", "foo", "--disasm"}, "prog_args")
+	}
+
+	// 4. Explicit `stock run` subcommand with flexible `--disasm`
+	{
+		cli, err, ok := parse_cli_args([]string{"--disasm", "run", "app.st", "--port", "8080"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Run)
+		testing.expect_value(t, cli.disasm, true)
+		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
+		expect_slices_eq(t, cli.prog_args[:], []string{"--port", "8080"}, "prog_args")
+	}
+}
+
+@(test)
+test_cli_subcommands_flexible_flag_order :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// 1. `stock test` with options after target, before subcommand, or bundled
+	{
+		cli, err, ok := parse_cli_args([]string{"test", "tests/stock", "--star", "--filter=regex", "-q"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Test)
+		testing.expect_value(t, cli.test_opts.via_star, true)
+		testing.expect_value(t, cli.test_opts.quiet, true)
+		testing.expect_value(t, cli.test_opts.filter, "regex")
+		expect_slices_eq(t, cli.test_opts.targets, []string{"tests/stock"}, "test targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"--star", "-f", "lsp", "test", "tests/stock", "-q"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Test)
+		testing.expect_value(t, cli.test_opts.via_star, true)
+		testing.expect_value(t, cli.test_opts.quiet, true)
+		testing.expect_value(t, cli.test_opts.filter, "lsp")
+		expect_slices_eq(t, cli.test_opts.targets, []string{"tests/stock"}, "test targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"test", "a_test.st", "-sqf", "Vec2", "b_test.st"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Test)
+		testing.expect_value(t, cli.test_opts.via_star, true)
+		testing.expect_value(t, cli.test_opts.quiet, true)
+		testing.expect_value(t, cli.test_opts.filter, "Vec2")
+		expect_slices_eq(t, cli.test_opts.targets, []string{"a_test.st", "b_test.st"}, "test targets")
+	}
+
+	// 2. `stock lsp` with `--stdio` before or after subcommand, and `--help`
+	{
+		cli, err, ok := parse_cli_args([]string{"--stdio", "lsp"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Lsp)
+		testing.expect_value(t, cli.lsp_stdio, true)
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"lsp", "--help"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Help)
+		testing.expect_value(t, cli.help_topic, CliHelpTopic.Lsp)
+	}
+
+	// 3. Help and Version modes
+	{
+		cli, err, ok := parse_cli_args([]string{"--help"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Help)
+		testing.expect_value(t, cli.help_topic, CliHelpTopic.General)
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"help", "test"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Help)
+		testing.expect_value(t, cli.help_topic, CliHelpTopic.Test)
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"--version"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Version)
+	}
+}
+
+@(test)
+test_cli_error_diagnostics :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	bad_cases := []struct {
+		args:   []string,
+		substr: string,
+	}{
+		{[]string{}, "No input target"},
+		{[]string{"--bogus", "app.st"}, "Unknown option '--bogus'"},
+		{[]string{"app.st", "--emit", "--bogus"}, "Unknown option '--bogus'"},
+		{[]string{"--emit"}, "Missing input"},
+		{[]string{"app.st", "-o"}, "Missing value after '-o'"},
+		{[]string{"app.st", "--output="}, "Missing value after '--output='"},
+		{[]string{"a.st", "b.st", "-o", "out.star"}, "Cannot use '-o' with multiple input targets"},
+		{[]string{"run", "app.st", "--emit"}, "Cannot use '--emit' or '-o' with 'stock run'"},
+		{[]string{"test", "--starr"}, "Unknown option '--starr' for 'stock test'"},
+		{[]string{"test", "-f"}, "Missing value after '--filter'"},
+		{[]string{"lsp", "--tcp"}, "Unknown 'stock lsp' option"},
+		{[]string{"help", "bogus"}, "Unknown help topic"},
+	}
+
+	for tc in bad_cases {
+		cli, err, ok := parse_cli_args(tc.args)
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, !ok, "expected failure for args %v, got mode=%v", tc.args, cli.mode)
+		testing.expectf(t, strings.contains(err, tc.substr), "for args %v: expected error containing %q, got %q", tc.args, tc.substr, err)
+	}
+}

@@ -135,3 +135,40 @@ println(s"env=${compute(6)}")
 	val starRun = assertOk(Process.run(List(exe, envStar)))
 	assertEq(starRun.exitCode, 0)
 	assertEq(starRun.stdout.trim, "env=42")
+
+@test("CLI flags (--emit, -o/--output, --disasm) work in any position and reject unknown flags")
+def testPositionIndependentCliFlags(): Unit =
+	val exe = resolveStockExe()
+	val tmpDir = assertOk(Fs.createTempDir("stock-cli-flex-"))
+	defer Fs.removeAll(tmpDir)
+
+	val srcPath = Path.join(tmpDir, "flex_app.st")
+	val starA = Path.join(tmpDir, "flex_a.star")
+	val starB = Path.join(tmpDir, "flex_b.star")
+
+	val src =
+		"""@main def main(args: List[String]): Unit =
+	println(s"flex=[${args.mkString(",")}]")
+"""
+	assertOk(Fs.writeString(srcPath, src))
+
+	// `--emit` and `-o` AFTER the source file
+	val emitAfter = assertOk(Process.run(List(exe, srcPath, "--emit", "-o", starA)))
+	assertEq(emitAfter.exitCode, 0, s"emitAfter stderr: ${emitAfter.stderr}")
+	assertTrue(Fs.isFile(starA))
+
+	// `--output=<path>` (implying `--emit`) AFTER the source file
+	val emitEq = assertOk(Process.run(List(exe, srcPath, s"--output=$starB")))
+	assertEq(emitEq.exitCode, 0, s"emitEq stderr: ${emitEq.stderr}")
+	assertTrue(Fs.isFile(starB))
+
+	// `--disasm` AFTER the target and interleaved with program arguments
+	val disasmAfter = assertOk(Process.run(List(exe, starA, "first", "--disasm", "second")))
+	assertEq(disasmAfter.exitCode, 0, s"disasmAfter stderr: ${disasmAfter.stderr}")
+	assertTrue(disasmAfter.stdout.contains("=== Constant Pool"), disasmAfter.stdout)
+	assertTrue(disasmAfter.stdout.contains("flex=[first,second]"), disasmAfter.stdout)
+
+	// Unknown flag before target fails cleanly instead of acting as a filename
+	val badFlag = assertOk(Process.run(List(exe, "--unknown-flag", srcPath)))
+	assertTrue(badFlag.exitCode != 0)
+	assertTrue(badFlag.stderr.contains("Unknown option '--unknown-flag'"), badFlag.stderr)

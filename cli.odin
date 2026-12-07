@@ -1,0 +1,524 @@
+package main
+
+import "core:fmt"
+import "core:mem"
+import "core:os"
+import "core:strings"
+
+import "tests"
+
+STOCK_VERSION :: "0.1.0"
+
+CliMode :: enum {
+	Run,
+	Emit,
+	Test,
+	Lsp,
+	InternalTest,
+	Help,
+	Version,
+}
+
+CliHelpTopic :: enum {
+	General,
+	Test,
+	Lsp,
+}
+
+ParsedCli :: struct {
+	mode:       CliMode,
+	help_topic: CliHelpTopic,
+	disasm:     bool,
+	out_path:   string,
+	targets:    [dynamic]string,
+	prog_args:  [dynamic]string,
+	// `stock test` options
+	test_opts:  tests.StockTestOptions,
+	// `stock lsp` options
+	lsp_stdio:  bool,
+}
+
+destroy_parsed_cli :: proc(cli: ^ParsedCli) {
+	delete(cli.targets)
+	delete(cli.prog_args)
+}
+
+print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
+	w := os.stdout if to_stdout else os.stderr
+	switch topic {
+	case .Test:
+		fmt.fprintln(w, "Usage: stock test [options] [file_or_dir...]")
+		fmt.fprintln(w, "")
+		fmt.fprintln(w, "Options (accepted in any position before '--'):")
+		fmt.fprintln(w, "  -s, --star               Compile each suite to a .star archive before running")
+		fmt.fprintln(w, "  -q, --quiet              Suppress passing test output (report failures only)")
+		fmt.fprintln(w, "  -f, --filter <substr>    Only run tests matching <substr> (also --filter=<substr>)")
+		fmt.fprintln(w, "  -h, --help               Show this help message")
+	case .Lsp:
+		fmt.fprintln(w, "Usage: stock lsp [--stdio]")
+		fmt.fprintln(w, "")
+		fmt.fprintln(w, "Options:")
+		fmt.fprintln(w, "      --stdio              Communicate over standard input/output (default)")
+		fmt.fprintln(w, "  -h, --help               Show this help message")
+	case .General:
+		fmt.fprintln(w, "Usage: stock [options] <filepath.st | filepath.star | pkg_dir> [args...]")
+		fmt.fprintln(w, "       stock run [--disasm] <filepath.st | filepath.star | pkg_dir> [--] [args...]")
+		fmt.fprintln(w, "       stock --emit [-o <out.star>] [--disasm] <filepath.st | pkg_dir>")
+		fmt.fprintln(w, "       stock test [--star] [--quiet] [--filter <substr>] [file_or_dir...]")
+		fmt.fprintln(w, "       stock lsp [--stdio]")
+		fmt.fprintln(w, "")
+		fmt.fprintln(w, "Options (accepted before or after target file):")
+		fmt.fprintln(w, "      --emit               Compile .st source/package to a .star bytecode archive")
+		fmt.fprintln(w, "  -o, --output <out.star>  Output path for .star archive (implies --emit; also -o=<path>)")
+		fmt.fprintln(w, "  -d, --disasm             Print constant pool and disassembled VM instructions")
+		fmt.fprintln(w, "  -h, --help               Show this help message")
+		fmt.fprintln(w, "  -V, --version            Show version information")
+	}
+}
+
+// Splits `--flag=val` or `-f=val` -> (true, val), or consumes `args[i + 1]` if separate.
+consume_flag_value :: proc(
+	args: []string,
+	i: ^int,
+	arg: string,
+	short_prefix: string,
+	long_prefix: string,
+	flag_display: string,
+	err_alloc: mem.Allocator,
+) -> (val: string, err_msg: string, ok: bool) {
+	if long_prefix != "" && strings.has_prefix(arg, long_prefix) && len(arg) > len(long_prefix) && arg[len(long_prefix)] == '=' {
+		v := arg[len(long_prefix) + 1:]
+		if len(v) == 0 {
+			return "", fmt.aprintf("Missing value after '%s='", long_prefix, allocator = err_alloc), false
+		}
+		return v, "", true
+	}
+	if short_prefix != "" && strings.has_prefix(arg, short_prefix) && len(arg) > len(short_prefix) {
+		if arg[len(short_prefix)] == '=' {
+			v := arg[len(short_prefix) + 1:]
+			if len(v) == 0 {
+				return "", fmt.aprintf("Missing value after '%s='", short_prefix, allocator = err_alloc), false
+			}
+			return v, "", true
+		}
+		// Short attached value: `-oout.star` or `-fpattern`
+		if len(short_prefix) == 2 && short_prefix[0] == '-' && short_prefix[1] != '-' {
+			return arg[2:], "", true
+		}
+	}
+	if i^ + 1 >= len(args) {
+		return "", fmt.aprintf("Missing value after '%s'", flag_display, allocator = err_alloc), false
+	}
+	i^ += 1
+	return args[i^], "", true
+}
+
+is_output_flag :: proc(arg: string) -> bool {
+	if arg == "-o" || arg == "--output" do return true
+	if strings.has_prefix(arg, "--output=") do return true
+	if len(arg) > 2 && strings.has_prefix(arg, "-o") && arg[2] != '-' do return true
+	return false
+}
+
+is_filter_flag :: proc(arg: string) -> bool {
+	if arg == "-f" || arg == "--filter" do return true
+	if strings.has_prefix(arg, "--filter=") do return true
+	if len(arg) > 2 && strings.has_prefix(arg, "-f") && arg[2] != '-' do return true
+	return false
+}
+
+// Parses `os.args[1:]` in a flexible, position-independent manner while preserving
+// program argument forwarding (`stock prog.st [prog_args...]`) and `--` passthrough.
+parse_cli_args :: proc(
+	raw_args: []string,
+	alloc: mem.Allocator = context.allocator,
+	err_alloc: mem.Allocator = context.temp_allocator,
+) -> (cli: ParsedCli, err_msg: string, ok: bool) {
+	cli.targets = make([dynamic]string, 0, len(raw_args), alloc)
+	cli.prog_args = make([dynamic]string, 0, len(raw_args), alloc)
+
+	if len(raw_args) == 0 {
+		return cli, "No input target or subcommand specified", false
+	}
+
+	// ------------------------------------------------------------------------
+	// Pass 1: Pre-scan up to `--` to determine active subcommand or compile mode
+	// ------------------------------------------------------------------------
+	detected_subcmd := ""
+	subcmd_index := -1
+	saw_emit := false
+	saw_internal_test := false
+	saw_positional_before_subcmd := false
+
+	p1 := 0
+	for p1 < len(raw_args) {
+		a := raw_args[p1]
+		if a == "--" {
+			break
+		}
+		if a == "--test" && !saw_positional_before_subcmd && detected_subcmd == "" {
+			saw_internal_test = true
+			p1 += 1
+			continue
+		}
+		if a == "--emit" || is_output_flag(a) {
+			saw_emit = true
+			if a == "-o" || a == "--output" {
+				p1 += 2
+				continue
+			}
+			p1 += 1
+			continue
+		}
+		if is_filter_flag(a) {
+			if a == "-f" || a == "--filter" {
+				p1 += 2
+				continue
+			}
+			p1 += 1
+			continue
+		}
+		if len(a) > 1 && a[0] == '-' {
+			// Combined short flags (`-do out.star`, `-do=out.star`, `-qf pat`, `-qf=pat`)
+			if a[1] != '-' && len(a) > 2 {
+				skip_next := false
+				for ci in 1 ..< len(a) {
+					ch := a[ci]
+					if ch == 'q' || ch == 's' || ch == 'd' || ch == 'h' || ch == 'V' {
+						continue
+					}
+					if ch == 'o' || ch == 'f' {
+						if ch == 'o' do saw_emit = true
+						if ci == len(a) - 1 do skip_next = true
+						break
+					}
+					break
+				}
+				if skip_next {
+					p1 += 2
+					continue
+				}
+			}
+			p1 += 1
+			continue
+		}
+		if !saw_positional_before_subcmd && detected_subcmd == "" {
+			switch a {
+			case "test", "lsp", "run", "help", "version":
+				detected_subcmd = a
+				subcmd_index = p1
+				p1 += 1
+				continue
+			}
+			saw_positional_before_subcmd = true
+		}
+		p1 += 1
+	}
+
+	if saw_internal_test && detected_subcmd == "" && !saw_emit {
+		for a, idx in raw_args {
+			if a == "--test" do continue
+			if a == "-h" || a == "--help" {
+				cli.mode = .Help
+				return cli, "", true
+			}
+			_ = idx
+			return cli, fmt.aprintf("Unexpected argument '%s' with '--test'", a, allocator = err_alloc), false
+		}
+		cli.mode = .InternalTest
+		return cli, "", true
+	}
+
+	// ------------------------------------------------------------------------
+	// Pass 2: Mode-specific flexible parsing
+	// ------------------------------------------------------------------------
+	switch detected_subcmd {
+	case "version":
+		cli.mode = .Version
+		for a, idx in raw_args {
+			if idx == subcmd_index || a == "-V" || a == "--version" do continue
+			if a == "-h" || a == "--help" {
+				cli.mode = .Help
+				return cli, "", true
+			}
+			return cli, fmt.aprintf("Unexpected argument '%s' for 'stock version'", a, allocator = err_alloc), false
+		}
+		return cli, "", true
+
+	case "help":
+		cli.mode = .Help
+		for a, idx in raw_args {
+			if idx == subcmd_index || a == "-h" || a == "--help" do continue
+			switch a {
+			case "test":
+				cli.help_topic = .Test
+			case "lsp":
+				cli.help_topic = .Lsp
+			case "run":
+				cli.help_topic = .General
+			case:
+				return cli, fmt.aprintf("Unknown help topic '%s'", a, allocator = err_alloc), false
+			}
+		}
+		return cli, "", true
+
+	case "lsp":
+		cli.mode = .Lsp
+		cli.lsp_stdio = true
+		i := 0
+		for i < len(raw_args) {
+			if i == subcmd_index {
+				i += 1
+				continue
+			}
+			a := raw_args[i]
+			if a == "--stdio" {
+				cli.lsp_stdio = true
+			} else if a == "-h" || a == "--help" {
+				cli.mode = .Help
+				cli.help_topic = .Lsp
+				return cli, "", true
+			} else {
+				return cli, fmt.aprintf("Unknown 'stock lsp' option: '%s' (expected '--stdio')", a, allocator = err_alloc), false
+			}
+			i += 1
+		}
+		return cli, "", true
+
+	case "test":
+		cli.mode = .Test
+		after_dd := false
+		i := 0
+		for i < len(raw_args) {
+			if i == subcmd_index {
+				i += 1
+				continue
+			}
+			a := raw_args[i]
+			if !after_dd && a == "--" {
+				after_dd = true
+				i += 1
+				continue
+			}
+			if after_dd {
+				append(&cli.targets, a)
+				i += 1
+				continue
+			}
+			if a == "--star" || a == "-s" {
+				cli.test_opts.via_star = true
+			} else if a == "--quiet" || a == "-q" {
+				cli.test_opts.quiet = true
+			} else if a == "-h" || a == "--help" {
+				cli.mode = .Help
+				cli.help_topic = .Test
+				return cli, "", true
+			} else if is_filter_flag(a) {
+				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-f", "--filter", "--filter", err_alloc)
+				if !vok do return cli, emsg, false
+				cli.test_opts.filter = val
+			} else if len(a) > 2 && a[0] == '-' && a[1] != '-' {
+				// Bundled short flags (`-sq`, `-qs`, `-qf pattern`)
+				for ci in 1 ..< len(a) {
+					switch a[ci] {
+					case 's':
+						cli.test_opts.via_star = true
+					case 'q':
+						cli.test_opts.quiet = true
+					case 'h':
+						cli.mode = .Help
+						cli.help_topic = .Test
+						return cli, "", true
+					case 'f':
+						if ci + 1 < len(a) {
+							rest := a[ci + 1:]
+							if len(rest) > 0 && rest[0] == '=' do rest = rest[1:]
+							if len(rest) == 0 {
+								return cli, "Missing pattern after '-f='", false
+							}
+							cli.test_opts.filter = rest
+						} else {
+							if i + 1 >= len(raw_args) {
+								return cli, "Missing pattern after '-f'", false
+							}
+							i += 1
+							cli.test_opts.filter = raw_args[i]
+						}
+						break
+					case:
+						return cli, fmt.aprintf("Unknown short option '-%c' in '%s' for 'stock test'", a[ci], a, allocator = err_alloc), false
+					}
+					if a[ci] == 'f' do break
+				}
+			} else if len(a) > 1 && a[0] == '-' {
+				return cli, fmt.aprintf("Unknown option '%s' for 'stock test'", a, allocator = err_alloc), false
+			} else {
+				append(&cli.targets, a)
+			}
+			i += 1
+		}
+		cli.test_opts.targets = cli.targets[:]
+		return cli, "", true
+	}
+
+	// ------------------------------------------------------------------------
+	// Emit mode (`--emit` or `-o` / `--output` anywhere before `--`, unless explicit `run`)
+	// ------------------------------------------------------------------------
+	if saw_emit && detected_subcmd != "run" {
+		cli.mode = .Emit
+		after_dd := false
+		i := 0
+		for i < len(raw_args) {
+			a := raw_args[i]
+			if !after_dd && a == "--" {
+				after_dd = true
+				i += 1
+				continue
+			}
+			if after_dd {
+				append(&cli.targets, a)
+				i += 1
+				continue
+			}
+			if a == "--emit" {
+				// already in Emit mode
+			} else if a == "--disasm" || a == "-d" {
+				cli.disasm = true
+			} else if a == "-h" || a == "--help" {
+				cli.mode = .Help
+				return cli, "", true
+			} else if a == "-V" || a == "--version" {
+				cli.mode = .Version
+				return cli, "", true
+			} else if is_output_flag(a) {
+				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-o", "--output", "-o", err_alloc)
+				if !vok do return cli, emsg, false
+				cli.out_path = val
+			} else if len(a) > 2 && a[0] == '-' && a[1] != '-' {
+				for ci in 1 ..< len(a) {
+					switch a[ci] {
+					case 'd':
+						cli.disasm = true
+					case 'h':
+						cli.mode = .Help
+						return cli, "", true
+					case 'V':
+						cli.mode = .Version
+						return cli, "", true
+					case 'o':
+						if ci + 1 < len(a) {
+							rest := a[ci + 1:]
+							if len(rest) > 0 && rest[0] == '=' do rest = rest[1:]
+							if len(rest) == 0 {
+								return cli, "Missing output path after '-o='", false
+							}
+							cli.out_path = rest
+						} else {
+							if i + 1 >= len(raw_args) {
+								return cli, "Missing output path after '-o'", false
+							}
+							i += 1
+							cli.out_path = raw_args[i]
+						}
+					case:
+						return cli, fmt.aprintf("Unknown short option '-%c' in '%s'", a[ci], a, allocator = err_alloc), false
+					}
+					if a[ci] == 'o' do break
+				}
+			} else if len(a) > 1 && a[0] == '-' {
+				return cli, fmt.aprintf("Unknown option '%s'", a, allocator = err_alloc), false
+			} else {
+				append(&cli.targets, a)
+			}
+			i += 1
+		}
+
+		if len(cli.targets) == 0 {
+			return cli, "Missing input .st file or package directory for '--emit'", false
+		}
+		if cli.out_path != "" && len(cli.targets) > 1 {
+			return cli, "Cannot use '-o' with multiple input targets", false
+		}
+		return cli, "", true
+	}
+
+	// ------------------------------------------------------------------------
+	// Run mode (default `stock [flags] <target> [prog_args...]` or `stock run ...`)
+	// ------------------------------------------------------------------------
+	cli.mode = .Run
+	after_dd := false
+	i := 0
+	for i < len(raw_args) {
+		if i == subcmd_index {
+			i += 1
+			continue
+		}
+		a := raw_args[i]
+		if !after_dd && a == "--" {
+			after_dd = true
+			i += 1
+			continue
+		}
+		if after_dd {
+			if len(cli.targets) == 0 {
+				append(&cli.targets, a)
+			} else {
+				append(&cli.prog_args, a)
+			}
+			i += 1
+			continue
+		}
+
+		if len(cli.targets) == 0 {
+			// Before `<target>`: parse `stock` options and catch typos on unknown flags
+			if a == "--disasm" || a == "-d" {
+				cli.disasm = true
+			} else if a == "-h" || a == "--help" {
+				cli.mode = .Help
+				return cli, "", true
+			} else if a == "-V" || a == "--version" {
+				cli.mode = .Version
+				return cli, "", true
+			} else if a == "--emit" || is_output_flag(a) {
+				return cli, "Cannot use '--emit' or '-o' with 'stock run' (use 'stock --emit ...')", false
+			} else if len(a) > 2 && a[0] == '-' && a[1] != '-' && !os.exists(a) {
+				for ci in 1 ..< len(a) {
+					switch a[ci] {
+					case 'd':
+						cli.disasm = true
+					case 'h':
+						cli.mode = .Help
+						return cli, "", true
+					case 'V':
+						cli.mode = .Version
+						return cli, "", true
+					case 'o':
+						return cli, "Cannot use '--emit' or '-o' with 'stock run' (use 'stock --emit ...')", false
+					case:
+						return cli, fmt.aprintf("Unknown short option '-%c' in '%s'", a[ci], a, allocator = err_alloc), false
+					}
+				}
+			} else if len(a) > 1 && a[0] == '-' && !os.exists(a) {
+				return cli, fmt.aprintf("Unknown option '%s'", a, allocator = err_alloc), false
+			} else {
+				append(&cli.targets, a)
+			}
+		} else {
+			// After `<target>` (and before `--`): allow `--disasm` / `-d` in any position,
+			// while forwarding all program arguments and program-specific flags to `@main(args)`.
+			if a == "--disasm" || a == "-d" {
+				cli.disasm = true
+			} else if detected_subcmd == "run" && (a == "--emit" || is_output_flag(a)) {
+				return cli, "Cannot use '--emit' or '-o' with 'stock run' (use 'stock --emit ...')", false
+			} else {
+				append(&cli.prog_args, a)
+			}
+		}
+		i += 1
+	}
+
+	if len(cli.targets) == 0 {
+		return cli, "Missing input .st / .star file or package directory", false
+	}
+	return cli, "", true
+}

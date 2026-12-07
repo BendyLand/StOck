@@ -45,6 +45,8 @@ odin build . -o:speed -out:stock
 
 ## CLI Usage
 
+Flags (`--emit`, `-o`/`--output`, `-d`/`--disasm`, `-s`/`--star`, `-q`/`--quiet`, `-f`/`--filter`) can be placed in any position before `--` (either before or after the target path / subcommand):
+
 ```sh
 # Run a .st source file or multi-file package directory (with optional CLI args)
 ./stock path/to/program.st [args...]
@@ -59,16 +61,16 @@ chmod +x path/to/script.st
 
 # Compile to a standalone .star bytecode archive and run it directly
 ./stock --emit -o app.star path/to/program.st
+./stock path/to/program.st -o app.star
 ./stock app.star [args...]
 
 # Inspect the constant pool and disassembled VM instructions
 ./stock --disasm path/to/program.st
-./stock --disasm app.star
+./stock app.star --disasm
 
 # Run native @test suites (.st source or round-tripped .star archives)
 ./stock test
-./stock test --star
-./stock test --filter regex tests/stock/
+./stock test tests/stock/ --star --filter=regex -q
 
 # Start the built-in Language Server over stdio (for Neovim, Helix, VS Code, etc.)
 ./stock lsp
