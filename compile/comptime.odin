@@ -8,6 +8,7 @@ import "core:strings"
 import "../ast"
 import "../heap"
 import inst "../instructions"
+import tok "../tokens"
 import "../types"
 import "../vm"
 
@@ -406,8 +407,7 @@ try_eval_comptime_expr :: proc(
 	captured_consts, reason, eligible := check_comptime_eligible(c, parent_fs, expr)
 	if !eligible {
 		if must_succeed {
-			fmt.eprintfln("%s: Comptime evaluation error: %s", src_loc(parent_fs.filepath), reason)
-			compile_exit(parent_fs.filepath)
+			compile_error(parent_fs.filepath, "Comptime evaluation error: %s", reason)
 		}
 		return -1, false
 	}
@@ -431,6 +431,10 @@ try_eval_comptime_expr :: proc(
 
 	c.in_comptime_eval = false
 	c.emitter = saved_emitter
+
+	if tok.is_diagnostic_capture_mode() && tok.has_captured_diagnostics() {
+		return -1, false
+	}
 
 	// Emit any new lambdas discovered in `expr` permanently into `c.code_defs` so
 	// both this comptime VM run and the final runtime binary can invoke them!
@@ -477,25 +481,25 @@ try_eval_comptime_expr :: proc(
 		chunk[:],
 		c.arena,
 		c.consts[:],
-		quiet_missing = !must_succeed,
+		quiet_missing = !must_succeed || tok.is_diagnostic_capture_mode(),
 	)
 	defer delete(label_map)
 	defer delete(pc_to_closure_lbl)
 
 	if !resolved_ok {
 		if must_succeed {
-			fmt.eprintfln("%s: Comptime evaluation error: unresolved symbol during comptime run", src_loc(parent_fs.filepath))
-			compile_exit(parent_fs.filepath)
+			compile_error(parent_fs.filepath, "Comptime evaluation error: unresolved symbol during comptime run")
 		}
 		return -1, false
 	}
 
+	step_limit := 50_000 if tok.is_diagnostic_capture_mode() else 2_000_000
 	temp_vm := vm.VM {
 		program               = bytecode,
 		methods               = label_map,
 		const_pool            = c.consts[:],
 		comptime_mode         = true,
-		comptime_step_limit   = 2_000_000,
+		comptime_step_limit   = step_limit,
 		keep_alive_after_halt = true,
 	}
 	vm.run_vm(&temp_vm, c.arena)
@@ -503,8 +507,7 @@ try_eval_comptime_expr :: proc(
 
 	if temp_vm.comptime_aborted || temp_vm.sp < 1 {
 		if must_succeed {
-			fmt.eprintfln("%s: Comptime evaluation aborted (performed runtime I/O or exceeded step limit)", src_loc(parent_fs.filepath))
-			compile_exit(parent_fs.filepath)
+			compile_error(parent_fs.filepath, "Comptime evaluation aborted (performed runtime I/O or exceeded step limit)")
 		}
 		return -1, false
 	}
@@ -513,8 +516,7 @@ try_eval_comptime_expr :: proc(
 	const_idx, ser_ok := vm.serialize_value_to_pool(&temp_vm, res_val, pc_to_closure_lbl, c.consts, c.arena)
 	if !ser_ok {
 		if must_succeed {
-			fmt.eprintfln("%s: Comptime evaluation error: result cannot be serialized into constant pool", src_loc(parent_fs.filepath))
-			compile_exit(parent_fs.filepath)
+			compile_error(parent_fs.filepath, "Comptime evaluation error: result cannot be serialized into constant pool")
 		}
 		return -1, false
 	}

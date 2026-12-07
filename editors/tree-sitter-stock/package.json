@@ -1,0 +1,13 @@
+{
+  "name": "tree-sitter-stock",
+  "version": "0.1.0",
+  "description": "Tree-sitter grammar for the StOck programming language (.st)",
+  "main": "grammar.js",
+  "tree-sitter": [
+    {
+      "scope": "source.stock",
+      "file-types": ["st"],
+      "highlights": ["../../editors/helix/queries/stock/highlights.scm"]
+    }
+  ]
+}

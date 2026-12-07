@@ -1,0 +1,19 @@
+[language-server.stock-lsp]
+command = "stock"
+args = ["lsp"]
+
+[[language]]
+name = "stock"
+scope = "source.stock"
+file-types = ["st"]
+roots = [".git"]
+comment-token = "//"
+block-comment-tokens = { start = "/*", end = "*/" }
+indent = { tab-width = 4, unit = "\t" }
+language-servers = ["stock-lsp"]
+grammar = "stock"
+auto-format = false
+
+[[grammar]]
+name = "stock"
+source = { path = "/home/blandlogic/code/StOck/editors/tree-sitter-stock" }

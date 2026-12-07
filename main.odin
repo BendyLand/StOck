@@ -9,6 +9,7 @@ import "ast"
 import "compile"
 import "heap"
 import "instructions"
+import "lsp"
 import "parser"
 import "tests"
 import "tokens"
@@ -88,6 +89,7 @@ print_usage :: proc() {
 	fmt.eprintln("Usage: stock <filepath.st | filepath.star | pkg_dir> [args...]")
 	fmt.eprintln("       stock <filepath.st | filepath.star | pkg_dir> -- [args...]")
 	fmt.eprintln("       stock test [--star] [--quiet] [--filter <substr>] [file_or_dir...]")
+	fmt.eprintln("       stock lsp [--stdio]")
 	fmt.eprintln("       stock --emit [-o <out.star>] <filepath.st | pkg_dir>")
 	fmt.eprintln("       stock --disasm <filepath.st | filepath.star>")
 	fmt.eprintln("       stock --test")
@@ -97,6 +99,21 @@ main :: proc() {
 	if len(os.args) < 2 {
 		print_usage()
 		os.exit(1)
+	}
+
+	if os.args[1] == "lsp" {
+		LspJob :: struct {
+			args: []string,
+			code: ^int,
+		}
+		code := 0
+		vm.run_on_large_stack(LspJob{args = os.args[2:], code = &code}, proc(job: LspJob) {
+			job.code^ = lsp.run_stdio_cli(job.args)
+		})
+		if code != 0 {
+			os.exit(code)
+		}
+		return
 	}
 
 	if os.args[1] == "test" {

@@ -1,0 +1,1161 @@
+package lsp
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:mem"
+import "core:os"
+import "core:strings"
+
+import "../ast"
+import "../compile"
+
+// ============================================================================
+// LSP SymbolKind & CompletionItemKind Constants (LSP 3.17)
+// ============================================================================
+
+LSP_SYM_MODULE        :: 2
+LSP_SYM_PACKAGE       :: 4
+LSP_SYM_CLASS         :: 5
+LSP_SYM_METHOD        :: 6
+LSP_SYM_FIELD         :: 8
+LSP_SYM_CONSTRUCTOR   :: 9
+LSP_SYM_ENUM          :: 10
+LSP_SYM_INTERFACE     :: 11
+LSP_SYM_FUNCTION      :: 12
+LSP_SYM_VARIABLE      :: 13
+LSP_SYM_CONSTANT      :: 14
+LSP_SYM_ENUM_MEMBER   :: 22
+LSP_SYM_TYPE_PARAM    :: 26
+
+LSP_COMP_METHOD       :: 2
+LSP_COMP_FUNCTION     :: 3
+LSP_COMP_CONSTRUCTOR  :: 4
+LSP_COMP_FIELD        :: 5
+LSP_COMP_VARIABLE     :: 6
+LSP_COMP_CLASS        :: 7
+LSP_COMP_INTERFACE    :: 8
+LSP_COMP_MODULE       :: 9
+LSP_COMP_ENUM         :: 13
+LSP_COMP_KEYWORD      :: 14
+LSP_COMP_ENUM_MEMBER  :: 20
+LSP_COMP_CONSTANT     :: 21
+
+STOCK_KEYWORDS := [?]string{
+	"def", "val", "var", "class", "case", "trait", "object", "enum", "type",
+	"package", "import", "using", "private", "override", "extends", "with",
+	"match", "if", "then", "else", "for", "yield", "while", "do",
+	"return", "break", "continue", "defer", "comptime", "new",
+	"true", "false", "Nil", "null",
+}
+
+STOCK_BUILTIN_TYPES := [?]string{
+	"Int", "Long", "Short", "Byte", "Double", "Float", "Boolean", "Char", "String", "Unit", "Any",
+}
+
+// ============================================================================
+// Shared Parameter Extraction Helpers
+// ============================================================================
+
+extract_doc_path :: proc(params: json.Object, alloc: mem.Allocator) -> (string, bool) {
+	td, ok := json_get_obj(params, "textDocument")
+	if !ok do return "", false
+	uri, ok_u := json_get_str(td, "uri")
+	if !ok_u || uri == "" do return "", false
+	return file_uri_to_path(uri, alloc), true
+}
+
+extract_doc_path_and_pos :: proc(params: json.Object, alloc: mem.Allocator) -> (string, compile.LspPos, bool) {
+	path, ok := extract_doc_path(params, alloc)
+	if !ok do return "", {}, false
+	pobj, ok_p := json_get_obj(params, "position")
+	if !ok_p do return "", {}, false
+	line, ok_l := json_get_int(pobj, "line")
+	chr, ok_c := json_get_int(pobj, "character")
+	if !ok_l || !ok_c do return "", {}, false
+	return path, compile.LspPos{line = line, character = chr}, true
+}
+
+sanitize_symbol_spans :: proc(full_span: ast.ByteSpan, name_span: ast.ByteSpan) -> (ast.ByteSpan, ast.ByteSpan) {
+	sel := name_span
+	full := full_span
+	if sel.end < sel.start {
+		sel.end = sel.start
+	}
+	if full.end < full.start {
+		full = sel
+	}
+	if sel.start < full.start {
+		full.start = sel.start
+	}
+	if sel.end > full.end {
+		full.end = sel.end
+	}
+	return full, sel
+}
+
+format_markdown_hover_card :: proc(sig: string, doc: string, alloc: mem.Allocator) -> string {
+	b := strings.builder_make(alloc)
+	if sig != "" {
+		strings.write_string(&b, "```st\n")
+		strings.write_string(&b, sig)
+		strings.write_string(&b, "\n```")
+	}
+	if doc != "" {
+		if sig != "" {
+			strings.write_string(&b, "\n\n---\n\n")
+		}
+		strings.write_string(&b, doc)
+	}
+	return strings.to_string(b)
+}
+
+// ============================================================================
+// 1. `textDocument/documentSymbol`
+// ============================================================================
+
+DocSymbolNode :: struct {
+	name:      string,
+	detail:    string,
+	kind:      int,
+	full_span: ast.ByteSpan,
+	sel_span:  ast.ByteSpan,
+	children:  []DocSymbolNode,
+}
+
+write_doc_symbol_json :: proc(b: ^strings.Builder, li: compile.LineIndex, node: DocSymbolNode) {
+	full, sel := sanitize_symbol_spans(node.full_span, node.sel_span)
+	full_rng := compile.byte_span_to_lsp_range(li, full)
+	sel_rng := compile.byte_span_to_lsp_range(li, sel)
+
+	sym_name := node.name if node.name != "" && node.name != "$error" else "<anonymous>"
+	strings.write_string(b, "{\"name\":")
+	write_json_escaped_string(b, sym_name)
+	if node.detail != "" {
+		strings.write_string(b, ",\"detail\":")
+		write_json_escaped_string(b, node.detail)
+	}
+	strings.write_string(b, ",\"kind\":")
+	strings.write_int(b, node.kind)
+	strings.write_string(b, ",\"range\":")
+	write_lsp_range_json(b, full_rng)
+	strings.write_string(b, ",\"selectionRange\":")
+	write_lsp_range_json(b, sel_rng)
+	if len(node.children) > 0 {
+		strings.write_string(b, ",\"children\":[")
+		for ch, idx in node.children {
+			if idx > 0 do strings.write_byte(b, ',')
+			write_doc_symbol_json(b, li, ch)
+		}
+		strings.write_byte(b, ']')
+	}
+	strings.write_byte(b, '}')
+}
+
+build_method_doc_symbol :: proc(m: ast.StMethodDecl, is_top: bool, is_ctor: bool, alloc: mem.Allocator) -> (DocSymbolNode, bool) {
+	if m.Name == "" || m.Name == "$error" do return {}, false
+	kind := LSP_SYM_CONSTRUCTOR if is_ctor else (LSP_SYM_FUNCTION if is_top else LSP_SYM_METHOD)
+	detail := ""
+	if m.IsTest && m.TestLabel != "" {
+		detail = fmt.aprintf("@test(\"%s\")", m.TestLabel, allocator = alloc)
+	} else if m.ReturnType != nil {
+		detail = compile.format_clean_type(m.ReturnType, alloc)
+	}
+	return DocSymbolNode{
+		name      = m.Name,
+		detail    = detail,
+		kind      = kind,
+		full_span = m.Span,
+		sel_span  = m.NameSpan,
+	}, true
+}
+
+build_field_doc_symbol :: proc(f: ast.StFieldDecl, is_top: bool, alloc: mem.Allocator) -> (DocSymbolNode, bool) {
+	if f.Name == "" || f.Name == "$error" do return {}, false
+	kind := (LSP_SYM_VARIABLE if f.IsVar else LSP_SYM_CONSTANT) if is_top else LSP_SYM_FIELD
+	detail := compile.format_clean_type(f.Type, alloc) if f.Type != nil else ""
+	return DocSymbolNode{
+		name      = f.Name,
+		detail    = detail,
+		kind      = kind,
+		full_span = f.Span,
+		sel_span  = f.NameSpan,
+	}, true
+}
+
+handle_document_symbol :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: mem.Allocator) {
+	path, ok := extract_doc_path(params, alloc)
+	if !ok {
+		send_rpc_result(&s.transport, id, "[]", alloc)
+		return
+	}
+	_, ifile := ensure_file_in_snapshot(s, path)
+	if ifile == nil || ifile.prog == nil {
+		send_rpc_result(&s.transport, id, "[]", alloc)
+		return
+	}
+
+	nodes := make([dynamic]DocSymbolNode, 0, len(ifile.prog.Decls), alloc)
+	for decl in ifile.prog.Decls {
+		switch d in decl {
+		case ast.StClassDecl:
+			if d.Name == "" || d.Name == "$error" do continue
+			kids := make([dynamic]DocSymbolNode, 0, len(d.Params) + len(d.Fields) + len(d.AuxCtors) + len(d.Methods), alloc)
+			for p in d.Params {
+				if (d.IsCase || p.IsVal || p.IsVar) && p.Name != "" && p.Name != "$error" {
+					append(&kids, DocSymbolNode{
+						name      = p.Name,
+						detail    = compile.format_clean_type(p.Type, alloc) if p.Type != nil else "",
+						kind      = LSP_SYM_FIELD,
+						full_span = p.Span,
+						sel_span  = p.NameSpan,
+					})
+				}
+			}
+			for f in d.Fields {
+				if fn, ok_f := build_field_doc_symbol(f, false, alloc); ok_f do append(&kids, fn)
+			}
+			for aux in d.AuxCtors {
+				if mn, ok_m := build_method_doc_symbol(aux, false, true, alloc); ok_m do append(&kids, mn)
+			}
+			for m in d.Methods {
+				if mn, ok_m := build_method_doc_symbol(m, false, false, alloc); ok_m do append(&kids, mn)
+			}
+			append(&nodes, DocSymbolNode{
+				name      = d.Name,
+				detail    = "case class" if d.IsCase else "class",
+				kind      = LSP_SYM_CLASS,
+				full_span = d.Span,
+				sel_span  = d.NameSpan,
+				children  = kids[:],
+			})
+
+		case ast.StTraitDecl:
+			if d.Name == "" || d.Name == "$error" do continue
+			kids := make([dynamic]DocSymbolNode, 0, len(d.Fields) + len(d.Methods), alloc)
+			for f in d.Fields {
+				if fn, ok_f := build_field_doc_symbol(f, false, alloc); ok_f do append(&kids, fn)
+			}
+			for m in d.Methods {
+				if mn, ok_m := build_method_doc_symbol(m, false, false, alloc); ok_m do append(&kids, mn)
+			}
+			append(&nodes, DocSymbolNode{
+				name      = d.Name,
+				detail    = "trait",
+				kind      = LSP_SYM_INTERFACE,
+				full_span = d.Span,
+				sel_span  = d.NameSpan,
+				children  = kids[:],
+			})
+
+		case ast.StObjectDecl:
+			if d.Name == "" || d.Name == "$error" do continue
+			kids := make([dynamic]DocSymbolNode, 0, len(d.Fields) + len(d.Methods), alloc)
+			for f in d.Fields {
+				if fn, ok_f := build_field_doc_symbol(f, false, alloc); ok_f do append(&kids, fn)
+			}
+			for m in d.Methods {
+				if mn, ok_m := build_method_doc_symbol(m, false, false, alloc); ok_m do append(&kids, mn)
+			}
+			append(&nodes, DocSymbolNode{
+				name      = d.Name,
+				detail    = "object",
+				kind      = LSP_SYM_MODULE,
+				full_span = d.Span,
+				sel_span  = d.NameSpan,
+				children  = kids[:],
+			})
+
+		case ast.StEnumDecl:
+			if d.Name == "" || d.Name == "$error" do continue
+			kids := make([dynamic]DocSymbolNode, 0, len(d.Cases) + len(d.Fields) + len(d.Methods), alloc)
+			for ec in d.Cases {
+				if ec.Name == "" || ec.Name == "$error" do continue
+				append(&kids, DocSymbolNode{
+					name      = ec.Name,
+					kind      = LSP_SYM_ENUM_MEMBER,
+					full_span = ec.Span,
+					sel_span  = ec.NameSpan,
+				})
+			}
+			for f in d.Fields {
+				if fn, ok_f := build_field_doc_symbol(f, false, alloc); ok_f do append(&kids, fn)
+			}
+			for m in d.Methods {
+				if mn, ok_m := build_method_doc_symbol(m, false, false, alloc); ok_m do append(&kids, mn)
+			}
+			append(&nodes, DocSymbolNode{
+				name      = d.Name,
+				detail    = "enum",
+				kind      = LSP_SYM_ENUM,
+				full_span = d.Span,
+				sel_span  = d.NameSpan,
+				children  = kids[:],
+			})
+
+		case ast.StTypeAliasDecl:
+			if d.Name == "" || d.Name == "$error" do continue
+			append(&nodes, DocSymbolNode{
+				name      = d.Name,
+				detail    = compile.format_clean_type(d.Target, alloc),
+				kind      = LSP_SYM_TYPE_PARAM,
+				full_span = d.Span,
+				sel_span  = d.NameSpan,
+			})
+
+		case ast.StMethodDecl:
+			if mn, ok_m := build_method_doc_symbol(d, true, false, alloc); ok_m do append(&nodes, mn)
+
+		case ast.StFieldDecl:
+			if fn, ok_f := build_field_doc_symbol(d, true, alloc); ok_f do append(&nodes, fn)
+
+		case ast.StTopExpr:
+		}
+	}
+
+	b := strings.builder_make(alloc)
+	strings.write_byte(&b, '[')
+	for n, idx in nodes {
+		if idx > 0 do strings.write_byte(&b, ',')
+		write_doc_symbol_json(&b, ifile.line_index, n)
+	}
+	strings.write_byte(&b, ']')
+	send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+}
+
+// ============================================================================
+// 2. `textDocument/hover`
+// ============================================================================
+
+find_best_ref_at_byte :: proc(ifile: ^compile.IndexedFile, byte_off: int) -> (compile.SymRef, bool) {
+	best: compile.SymRef
+	best_len := max(int)
+	found := false
+	for r in ifile.refs {
+		if r.span.end <= r.span.start do continue
+		if byte_off >= r.span.start && byte_off <= r.span.end {
+			// Prefer exact interior hit (`< end`) over trailing boundary hit (`== end`)
+			eff_len := (r.span.end - r.span.start) * 2 + (1 if byte_off == r.span.end else 0)
+			if eff_len < best_len {
+				best = r
+				best_len = eff_len
+				found = true
+			}
+		}
+	}
+	return best, found
+}
+
+find_def_at_name_byte :: proc(snap: ^compile.AnalysisSnapshot, ifile: ^compile.IndexedFile, byte_off: int) -> (compile.SymDef, bool) {
+	best: compile.SymDef
+	best_len := max(int)
+	found := false
+	for did in ifile.file_defs {
+		d, ok := snap.defs[did]
+		if !ok || d.name_span.end <= d.name_span.start do continue
+		if byte_off >= d.name_span.start && byte_off <= d.name_span.end {
+			eff_len := (d.name_span.end - d.name_span.start) * 2 + (1 if byte_off == d.name_span.end else 0)
+			if eff_len < best_len {
+				best = d
+				best_len = eff_len
+				found = true
+			}
+		}
+	}
+	return best, found
+}
+
+write_hover_response :: proc(b: ^strings.Builder, li: compile.LineIndex, markdown: string, span: ast.ByteSpan) {
+	strings.write_string(b, "{\"contents\":{\"kind\":\"markdown\",\"value\":")
+	write_json_escaped_string(b, markdown)
+	strings.write_byte(b, '}')
+	if span.end > span.start {
+		strings.write_string(b, ",\"range\":")
+		write_lsp_range_json(b, compile.byte_span_to_lsp_range(li, span))
+	}
+	strings.write_byte(b, '}')
+}
+
+handle_hover :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: mem.Allocator) {
+	path, pos, ok := extract_doc_path_and_pos(params, alloc)
+	if !ok {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+	snap, ifile := ensure_file_in_snapshot(s, path)
+	if snap == nil || ifile == nil {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+
+	byte_off := compile.lsp_pos_to_byte_offset(ifile.line_index, pos)
+
+	// 1. Check direct symbol references (identifiers, member accesses, types, stdlib calls)
+	if ref, has_ref := find_best_ref_at_byte(ifile, byte_off); has_ref {
+		sig := ref.hover_sig
+		doc := ref.hover_doc
+		if ref.target_id != "" {
+			if d, has_d := snap.defs[ref.target_id]; has_d {
+				sig = d.signature
+				doc = d.doc
+			}
+		}
+		if sig != "" || doc != "" {
+			md := format_markdown_hover_card(sig, doc, alloc)
+			b := strings.builder_make(alloc)
+			write_hover_response(&b, ifile.line_index, md, ref.span)
+			send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+			return
+		}
+	}
+
+	// 2. Check declaration names (classes, methods, fields, params, locals)
+	if d, has_def := find_def_at_name_byte(snap, ifile, byte_off); has_def {
+		md := format_markdown_hover_card(d.signature, d.doc, alloc)
+		b := strings.builder_make(alloc)
+		write_hover_response(&b, ifile.line_index, md, d.name_span)
+		send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+		return
+	}
+
+	// 3. Check innermost expression static type ( only when cursor is on a non-whitespace token )
+	src := ifile.line_index.source
+	if byte_off < len(src) && src[byte_off] != ' ' && src[byte_off] != '\t' && src[byte_off] != '\n' && src[byte_off] != '\r' {
+		best_et: compile.ExprTypeSpan
+		best_len := max(int)
+		found_et := false
+		for et in ifile.expr_types {
+			if et.type_str == "" || et.type_str == "Any" || et.type_str == "Unit" do continue
+			if byte_off >= et.span.start && byte_off < et.span.end {
+				elen := et.span.end - et.span.start
+				if elen < best_len {
+					best_et = et
+					best_len = elen
+					found_et = true
+				}
+			}
+		}
+		if found_et {
+			md := format_markdown_hover_card(best_et.type_str, "", alloc)
+			b := strings.builder_make(alloc)
+			write_hover_response(&b, ifile.line_index, md, best_et.span)
+			send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+			return
+		}
+	}
+
+	send_rpc_result(&s.transport, id, "null", alloc)
+}
+
+// ============================================================================
+// 3. `textDocument/definition`
+// ============================================================================
+
+write_location_json :: proc(b: ^strings.Builder, snap: ^compile.AnalysisSnapshot, target_fp: string, span: ast.ByteSpan, alloc: mem.Allocator) -> bool {
+	if target_fp == "" || target_fp == "<input>" do return false
+	uri := path_to_file_uri(target_fp, alloc)
+	rng := compile.LspRange{start = {0, 0}, end = {0, 0}}
+	if tfile, ok := snap.files[target_fp]; ok {
+		rng = compile.byte_span_to_lsp_range(tfile.line_index, span)
+	}
+	strings.write_string(b, "{\"uri\":")
+	write_json_escaped_string(b, uri)
+	strings.write_string(b, ",\"range\":")
+	write_lsp_range_json(b, rng)
+	strings.write_byte(b, '}')
+	return true
+}
+
+handle_definition :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: mem.Allocator) {
+	path, pos, ok := extract_doc_path_and_pos(params, alloc)
+	if !ok {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+	snap, ifile := ensure_file_in_snapshot(s, path)
+	if snap == nil || ifile == nil {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+
+	byte_off := compile.lsp_pos_to_byte_offset(ifile.line_index, pos)
+
+	// 1. Symbol reference -> target SymDef
+	if ref, has_ref := find_best_ref_at_byte(ifile, byte_off); has_ref && ref.target_id != "" {
+		if d, has_d := snap.defs[ref.target_id]; has_d && d.filepath != "" {
+			b := strings.builder_make(alloc)
+			if write_location_json(&b, snap, d.filepath, d.name_span, alloc) {
+				send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+				return
+			}
+		}
+	}
+
+	// 2. Declaration site itself -> self Location
+	if d, has_def := find_def_at_name_byte(snap, ifile, byte_off); has_def && d.filepath != "" {
+		b := strings.builder_make(alloc)
+		if write_location_json(&b, snap, d.filepath, d.name_span, alloc) {
+			send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+			return
+		}
+	}
+
+	// 3. Import declaration path -> jump to first file of imported user package
+	if ifile.prog != nil {
+		for imp in ifile.prog.Imports {
+			if byte_off >= imp.PathSpan.start && byte_off <= imp.PathSpan.end {
+				dir := compile.path_dir(ifile.filepath, alloc)
+				if ck, rkind, sibs, found := compile.try_resolve_import_location(ifile.filepath, dir, imp.Path, imp.Line, alloc); found {
+					target_file := ""
+					switch rkind {
+					case .SingleFile:
+						target_file = ck
+					case .SiblingPackage:
+						if len(sibs) > 0 do target_file = sibs[0]
+					case .Directory:
+						st_files := compile.list_st_files_in_dir(ck, alloc)
+						if len(st_files) > 0 do target_file = st_files[0]
+					}
+					if target_file != "" {
+						b := strings.builder_make(alloc)
+						if write_location_json(&b, snap, target_file, ast.ByteSpan{0, 0}, alloc) {
+							send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+							return
+						}
+					}
+				}
+			}
+		}
+	}
+
+	send_rpc_result(&s.transport, id, "null", alloc)
+}
+
+// ============================================================================
+// 4. `textDocument/completion`
+// ============================================================================
+
+CompEntry :: struct {
+	label:       string,
+	kind:        int,
+	detail:      string,
+	doc:         string,
+	insert_text: string,
+	sort_prefix: string,
+}
+
+is_ident_byte :: proc(c: u8) -> bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+has_case_insensitive_prefix :: proc(label: string, prefix: string) -> bool {
+	if len(prefix) == 0 do return true
+	if len(label) < len(prefix) do return false
+	for i := 0; i < len(prefix); i += 1 {
+		a := label[i]
+		b := prefix[i]
+		if a >= 'A' && a <= 'Z' do a += 32
+		if b >= 'A' && b <= 'Z' do b += 32
+		if a != b do return false
+	}
+	return true
+}
+
+sym_kind_to_comp_kind :: proc(sk: compile.SymKind) -> int {
+	switch sk {
+	case .Package:     return LSP_COMP_MODULE
+	case .Class:       return LSP_COMP_CLASS
+	case .Trait:       return LSP_COMP_INTERFACE
+	case .Object:      return LSP_COMP_MODULE
+	case .Enum:        return LSP_COMP_ENUM
+	case .EnumCase:    return LSP_COMP_ENUM_MEMBER
+	case .TypeAlias:   return LSP_COMP_INTERFACE
+	case .Constructor: return LSP_COMP_CONSTRUCTOR
+	case .Method:      return LSP_COMP_METHOD
+	case .Function:    return LSP_COMP_FUNCTION
+	case .Field:       return LSP_COMP_FIELD
+	case .Param:       return LSP_COMP_VARIABLE
+	case .LocalVal:    return LSP_COMP_CONSTANT
+	case .LocalVar:    return LSP_COMP_VARIABLE
+	}
+	return LSP_COMP_VARIABLE
+}
+
+append_sym_def_comp :: proc(items: ^[dynamic]CompEntry, seen: ^map[string]bool, sd: compile.SymDef, prefix: string, sort_prefix: string) {
+	if sd.name == "" || sd.name == "$error" || seen[sd.name] do return
+	if !has_case_insensitive_prefix(sd.name, prefix) do return
+	seen[sd.name] = true
+	append(items, CompEntry{
+		label       = sd.name,
+		kind        = sym_kind_to_comp_kind(sd.kind),
+		detail      = sd.signature if sd.signature != "" else sd.type_str,
+		doc         = sd.doc,
+		sort_prefix = sort_prefix,
+	})
+}
+
+append_std_member_comp :: proc(items: ^[dynamic]CompEntry, seen: ^map[string]bool, sm: compile.StdMemberInfo, prefix: string, sort_prefix: string) {
+	if sm.name == "" || seen[sm.name] do return
+	if !has_case_insensitive_prefix(sm.name, prefix) do return
+	seen[sm.name] = true
+	append(items, CompEntry{
+		label       = sm.name,
+		kind        = LSP_COMP_METHOD if sm.is_method else LSP_COMP_FIELD,
+		detail      = sm.signature,
+		doc         = sm.doc,
+		sort_prefix = sort_prefix,
+	})
+}
+
+write_completion_list_json :: proc(b: ^strings.Builder, items: []CompEntry) {
+	strings.write_string(b, "{\"isIncomplete\":false,\"items\":[")
+	for it, idx in items {
+		if idx > 0 do strings.write_byte(b, ',')
+		strings.write_string(b, "{\"label\":")
+		write_json_escaped_string(b, it.label)
+		strings.write_string(b, ",\"kind\":")
+		strings.write_int(b, it.kind)
+		if it.sort_prefix != "" {
+			strings.write_string(b, ",\"sortText\":")
+			write_json_escaped_string(b, fmt.tprintf("%s_%s", it.sort_prefix, it.label))
+		}
+		if it.insert_text != "" {
+			strings.write_string(b, ",\"insertText\":")
+			write_json_escaped_string(b, it.insert_text)
+		}
+		if it.detail != "" {
+			strings.write_string(b, ",\"detail\":")
+			write_json_escaped_string(b, it.detail)
+		}
+		if it.doc != "" {
+			strings.write_string(b, ",\"documentation\":{\"kind\":\"markdown\",\"value\":")
+			write_json_escaped_string(b, it.doc)
+			strings.write_byte(b, '}')
+		}
+		strings.write_byte(b, '}')
+	}
+	strings.write_string(b, "]}")
+}
+
+find_enclosing_owner_at_byte :: proc(ifile: ^compile.IndexedFile, byte_off: int) -> string {
+	best_owner := ""
+	best_len := max(int)
+	for os_entry in ifile.owner_spans {
+		if byte_off >= os_entry.span.start && byte_off <= os_entry.span.end {
+			l := os_entry.span.end - os_entry.span.start
+			if l < best_len {
+				best_len = l
+				best_owner = os_entry.owner_qkey
+			}
+		}
+	}
+	return best_owner
+}
+
+collect_import_completions :: proc(
+	s: ^LspServer,
+	ifile: ^compile.IndexedFile,
+	after_import: string,
+	items: ^[dynamic]CompEntry,
+	alloc: mem.Allocator,
+) {
+	seen := make(map[string]bool, allocator = alloc)
+	q := strings.trim_space(after_import)
+	if len(q) > 0 && q[0] == '"' {
+		q = q[1:]
+	}
+
+	// `import std.<subprefix>` vs `import <prefix>`
+	if strings.has_prefix(q, "std.") || strings.has_prefix(q, "std/") {
+		sub_prefix := q[4:]
+		for m in compile.STDLIB_IMPORT_MODULES {
+			short_name := m.name[4:] if strings.has_prefix(m.name, "std.") else m.name
+			if has_case_insensitive_prefix(short_name, sub_prefix) && !seen[short_name] {
+				seen[short_name] = true
+				append(items, CompEntry{
+					label       = short_name,
+					kind        = LSP_COMP_MODULE,
+					detail      = m.signature,
+					doc         = m.doc,
+					sort_prefix = "0",
+				})
+			}
+		}
+		return
+	}
+
+	for m in compile.STDLIB_IMPORT_MODULES {
+		if has_case_insensitive_prefix(m.name, q) && !seen[m.name] {
+			seen[m.name] = true
+			append(items, CompEntry{
+				label       = m.name,
+				kind        = LSP_COMP_MODULE,
+				detail      = m.signature,
+				doc         = m.doc,
+				sort_prefix = "0",
+			})
+		}
+	}
+
+	// Discover sibling `.st` files and package directories in file's directory and workspace root
+	search_dirs := [2]string{compile.path_dir(ifile.filepath, alloc), s.root_path}
+	self_base := compile.path_base(ifile.filepath, alloc)
+	for sdir in search_dirs {
+		if sdir == "" || !os.is_dir(sdir) do continue
+		fd, err := os.open(sdir)
+		if err != nil do continue
+		entries, rerr := os.read_dir(fd, -1, alloc)
+		os.close(fd)
+		if rerr != nil do continue
+		for e in entries {
+			if len(e.name) == 0 || e.name[0] == '.' do continue
+			cand := ""
+			detail := ""
+			if e.type == .Directory {
+				sub_st := compile.list_st_files_in_dir(compile.path_join(sdir, e.name, alloc), alloc)
+				if len(sub_st) > 0 {
+					cand = e.name
+					detail = fmt.aprintf("package %s", e.name, allocator = alloc)
+				}
+			} else if strings.has_suffix(e.name, ".st") {
+				stem := e.name[:len(e.name) - 3]
+				if stem != self_base {
+					pkg := compile.peek_file_package_name(compile.path_join(sdir, e.name, alloc), alloc)
+					cand = pkg if pkg != "" else stem
+					detail = fmt.aprintf("package %s (%s)", cand, e.name, allocator = alloc)
+				}
+			}
+			if cand != "" && !seen[cand] && has_case_insensitive_prefix(cand, q) {
+				seen[cand] = true
+				append(items, CompEntry{
+					label       = cand,
+					kind        = LSP_COMP_MODULE,
+					detail      = detail,
+					sort_prefix = "1",
+				})
+			}
+		}
+	}
+}
+
+populate_dot_site_completions :: proc(
+	snap: ^compile.AnalysisSnapshot,
+	ifile: ^compile.IndexedFile,
+	ds: compile.DotCompletionSite,
+	prefix: string,
+	items: ^[dynamic]CompEntry,
+	alloc: mem.Allocator,
+) {
+	seen := make(map[string]bool, allocator = alloc)
+
+	if ds.is_pkg_alias {
+		syms := compile.collect_package_completion_symbols(snap, ds.receiver_pkg_id, ds.caller_pkg_id, alloc)
+		for sd in syms do append_sym_def_comp(items, &seen, sd, prefix, "0")
+		return
+	}
+
+	if ds.stdlib_module != "" {
+		for sm in compile.get_stdlib_module_members(ds.stdlib_module) {
+			append_std_member_comp(items, &seen, sm, prefix, "0")
+		}
+		return
+	}
+
+	is_static := ds.receiver_type == nil && ds.receiver_qkey != ""
+	if ds.receiver_qkey != "" {
+		members := compile.collect_owner_completion_members(snap, ds.receiver_qkey, is_static, ds.enclosing_owner, alloc)
+		for sd in members do append_sym_def_comp(items, &seen, sd, prefix, "0")
+	}
+
+	if ds.receiver_type != nil {
+		type_head := ""
+		if nt, is_nt := ds.receiver_type^.(ast.StNamedType); is_nt {
+			type_head = compile.clean_qkey_display(nt.Name)
+		}
+		if type_head != "" {
+			for sm in compile.get_stdlib_extra_instance_members(type_head) {
+				append_std_member_comp(items, &seen, sm, prefix, "0")
+			}
+			for sm in compile.get_stdlib_instance_members(type_head) {
+				append_std_member_comp(items, &seen, sm, prefix, "1")
+			}
+		}
+	}
+}
+
+try_Synthesize_fallback_dot_site :: proc(
+	snap: ^compile.AnalysisSnapshot,
+	ifile: ^compile.IndexedFile,
+	recv_ident: string,
+	byte_off: int,
+) -> (compile.DotCompletionSite, bool) {
+	c := snap.compiler
+	enclosing := find_enclosing_owner_at_byte(ifile, byte_off)
+	ds := compile.DotCompletionSite{
+		caller_pkg_id   = ifile.pkg_id,
+		enclosing_owner = enclosing,
+	}
+
+	if recv_ident == "this" && enclosing != "" {
+		ds.receiver_qkey = enclosing
+		t := new(ast.StType, context.temp_allocator)
+		t^ = ast.StNamedType{Name = enclosing}
+		ds.receiver_type = t
+		return ds, true
+	}
+
+	// Search innermost visible scope variable
+	best_from := -1
+	best_sv: compile.ScopeVarEntry
+	found_sv := false
+	for sv in ifile.scope_vars {
+		if sv.name == recv_ident && byte_off >= sv.visible_from && byte_off <= sv.visible_until {
+			if sv.visible_from >= best_from {
+				best_from = sv.visible_from
+				best_sv = sv
+				found_sv = true
+			}
+		}
+	}
+	if found_sv && best_sv.raw_type != nil {
+		ds.receiver_type = best_sv.raw_type
+		if nt, is_nt := best_sv.raw_type^.(ast.StNamedType); is_nt {
+			q := compile.pkg_qual(ifile.pkg_id, nt.Name, context.temp_allocator)
+			if q in c.classes || q in c.traits || q in c.enum_decls || q in c.objects {
+				ds.receiver_qkey = q
+			} else if nt.Name in c.classes || nt.Name in c.traits || nt.Name in c.enum_decls || nt.Name in c.objects {
+				ds.receiver_qkey = nt.Name
+			}
+		}
+		return ds, true
+	}
+
+	if tpkg, is_pkg := ifile.imports.aliases[recv_ident]; is_pkg {
+		ds.is_pkg_alias = true
+		ds.receiver_pkg_id = tpkg
+		return ds, true
+	}
+	if ssym, is_sel := ifile.imports.selective_syms[recv_ident]; is_sel && ssym.pkg_id == "$builtin$" {
+		ds.stdlib_module = ssym.orig_name
+		return ds, true
+	}
+
+	q := compile.pkg_qual(ifile.pkg_id, recv_ident, context.temp_allocator)
+	if q in c.objects || q in c.enum_decls {
+		ds.receiver_qkey = q
+		return ds, true
+	}
+	if _, is_std := compile.lookup_stdlib_module_doc(recv_ident); is_std {
+		ds.stdlib_module = recv_ident
+		return ds, true
+	}
+	return {}, false
+}
+
+handle_completion :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: mem.Allocator) {
+	path, pos, ok := extract_doc_path_and_pos(params, alloc)
+	if !ok {
+		send_rpc_result(&s.transport, id, "{\"isIncomplete\":false,\"items\":[]}", alloc)
+		return
+	}
+	snap, ifile := ensure_file_in_snapshot(s, path)
+	if snap == nil || ifile == nil {
+		send_rpc_result(&s.transport, id, "{\"isIncomplete\":false,\"items\":[]}", alloc)
+		return
+	}
+
+	li := ifile.line_index
+	byte_off := compile.lsp_pos_to_byte_offset(li, pos)
+	lstart, _ := compile.line_bounds(li, pos.line)
+	line_prefix := li.source[lstart:clamp(byte_off, lstart, len(li.source))]
+	trimmed_line := strings.trim_left_space(line_prefix)
+
+	items := make([dynamic]CompEntry, 0, 32, alloc)
+
+	// Case 1: `import <cursor>` or `using import <cursor>`
+	if strings.has_prefix(trimmed_line, "import ") || strings.has_prefix(trimmed_line, "using import ") {
+		after := trimmed_line[7:] if strings.has_prefix(trimmed_line, "import ") else trimmed_line[13:]
+		if strings.index_byte(after, '{') < 0 {
+			collect_import_completions(s, ifile, after, &items, alloc)
+			b := strings.builder_make(alloc)
+			write_completion_list_json(&b, items[:])
+			send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+			return
+		}
+	}
+
+	// Extract identifier prefix right before cursor
+	id_start := len(line_prefix)
+	for id_start > 0 && is_ident_byte(line_prefix[id_start - 1]) {
+		id_start -= 1
+	}
+	ident_prefix := line_prefix[id_start:]
+
+	// Case 2: Dot completion (`expr.<ident_prefix>`)
+	if id_start > 0 && line_prefix[id_start - 1] == '.' {
+		dot_end_byte := lstart + id_start
+		matched_ds: compile.DotCompletionSite
+		found_ds := false
+		for ds in ifile.dot_sites {
+			if ds.dot_end_byte == dot_end_byte {
+				matched_ds = ds
+				found_ds = true
+				break
+			}
+		}
+		if !found_ds {
+			// Fallback lexical receiver scan (`recv_ident.`)
+			r_end := id_start - 1
+			for r_end > 0 && (line_prefix[r_end - 1] == ' ' || line_prefix[r_end - 1] == '\t') {
+				r_end -= 1
+			}
+			r_start := r_end
+			for r_start > 0 && is_ident_byte(line_prefix[r_start - 1]) {
+				r_start -= 1
+			}
+			if r_end > r_start {
+				matched_ds, found_ds = try_Synthesize_fallback_dot_site(snap, ifile, line_prefix[r_start:r_end], byte_off)
+			}
+		}
+
+		if found_ds {
+			populate_dot_site_completions(snap, ifile, matched_ds, ident_prefix, &items, alloc)
+		}
+		b := strings.builder_make(alloc)
+		write_completion_list_json(&b, items[:])
+		send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+		return
+	}
+
+	// Case 3: Lexical scope, enclosing class/object, package, stdlib & keyword completion
+	seen := make(map[string]bool, allocator = alloc)
+
+	// 3a. Visible local variables and parameters (innermost first)
+	for idx := len(ifile.scope_vars) - 1; idx >= 0; idx -= 1 {
+		sv := ifile.scope_vars[idx]
+		if byte_off >= sv.visible_from && byte_off <= sv.visible_until {
+			if !seen[sv.name] && has_case_insensitive_prefix(sv.name, ident_prefix) {
+				seen[sv.name] = true
+				append(&items, CompEntry{
+					label       = sv.name,
+					kind        = LSP_COMP_VARIABLE if (sv.is_var || sv.is_param) else LSP_COMP_CONSTANT,
+					detail      = sv.signature,
+					sort_prefix = "0",
+				})
+			}
+		}
+	}
+
+	// 3b. Enclosing class / trait / object / enum members
+	enclosing := find_enclosing_owner_at_byte(ifile, byte_off)
+	if enclosing != "" {
+		for sd in compile.collect_owner_completion_members(snap, enclosing, false, enclosing, alloc) {
+			append_sym_def_comp(&items, &seen, sd, ident_prefix, "1")
+		}
+	}
+
+	// 3c. Current package top-level symbols
+	for sd in compile.collect_package_completion_symbols(snap, ifile.pkg_id, ifile.pkg_id, alloc) {
+		append_sym_def_comp(&items, &seen, sd, ident_prefix, "2")
+	}
+
+	// 3d. Imported package aliases, wildcard packages, and selective symbols
+	for alias_name, target_pkg in ifile.imports.aliases {
+		if !seen[alias_name] && has_case_insensitive_prefix(alias_name, ident_prefix) {
+			seen[alias_name] = true
+			pdisp := snap.compiler.pkg_display[target_pkg]
+			append(&items, CompEntry{
+				label       = alias_name,
+				kind        = LSP_COMP_MODULE,
+				detail      = fmt.aprintf("package %s", pdisp, allocator = alloc),
+				sort_prefix = "2",
+			})
+		}
+	}
+	for upkg in ifile.imports.using_pkgs {
+		for sd in compile.collect_package_completion_symbols(snap, upkg, ifile.pkg_id, alloc) {
+			append_sym_def_comp(&items, &seen, sd, ident_prefix, "2")
+		}
+	}
+	for local_name, ssym in ifile.imports.selective_syms {
+		if ssym.pkg_id == "$builtin$" {
+			if mdoc, ok_m := compile.lookup_stdlib_module_doc(ssym.orig_name); ok_m && !seen[local_name] && has_case_insensitive_prefix(local_name, ident_prefix) {
+				seen[local_name] = true
+				append(&items, CompEntry{
+					label       = local_name,
+					kind        = LSP_COMP_MODULE,
+					detail      = mdoc.signature,
+					doc         = mdoc.doc,
+					sort_prefix = "2",
+				})
+			}
+		} else {
+			q := compile.pkg_qual(ssym.pkg_id, ssym.orig_name, alloc)
+			if tid := compile.find_top_sym_id(snap, q, alloc); tid != "" {
+				if sd, ok_d := snap.defs[tid]; ok_d {
+					renamed := sd
+					renamed.name = local_name
+					append_sym_def_comp(&items, &seen, renamed, ident_prefix, "2")
+				}
+			}
+		}
+	}
+
+	// 3e. Built-in prelude functions, stdlib modules, core types, and language keywords
+	for pf in compile.PRELUDE_FUNCTIONS {
+		append_std_member_comp(&items, &seen, pf, ident_prefix, "3")
+	}
+	for smod in compile.STDLIB_MODULE_DOCS {
+		if !seen[smod.name] && has_case_insensitive_prefix(smod.name, ident_prefix) {
+			seen[smod.name] = true
+			append(&items, CompEntry{
+				label       = smod.name,
+				kind        = LSP_COMP_MODULE,
+				detail      = smod.signature,
+				doc         = smod.doc,
+				sort_prefix = "4",
+			})
+		}
+	}
+	for bt in STOCK_BUILTIN_TYPES {
+		if !seen[bt] && has_case_insensitive_prefix(bt, ident_prefix) {
+			seen[bt] = true
+			append(&items, CompEntry{
+				label       = bt,
+				kind        = LSP_COMP_CLASS,
+				detail      = fmt.aprintf("type %s", bt, allocator = alloc),
+				sort_prefix = "4",
+			})
+		}
+	}
+	for kw in STOCK_KEYWORDS {
+		if !seen[kw] && has_case_insensitive_prefix(kw, ident_prefix) {
+			seen[kw] = true
+			append(&items, CompEntry{
+				label       = kw,
+				kind        = LSP_COMP_KEYWORD,
+				sort_prefix = "5",
+			})
+		}
+	}
+
+	b := strings.builder_make(alloc)
+	write_completion_list_json(&b, items[:])
+	send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+}
+
+// ============================================================================
+// 5. `textDocument/signatureHelp`
+// ============================================================================
+
+count_top_level_commas :: proc(src: string, open_paren_byte: int, cursor_byte: int) -> int {
+	lo := clamp(open_paren_byte + 1, 0, len(src))
+	hi := clamp(cursor_byte, lo, len(src))
+	commas := 0
+	depth := 0
+	in_str := false
+	i := lo
+	for i < hi {
+		ch := src[i]
+		if in_str {
+			if ch == '\\' {
+				i += 2
+				continue
+			}
+			if ch == '"' do in_str = false
+			i += 1
+			continue
+		}
+		switch ch {
+		case '"':
+			in_str = true
+		case '(', '[', '{':
+			depth += 1
+		case ')', ']', '}':
+			if depth > 0 do depth -= 1
+		case ',':
+			if depth == 0 do commas += 1
+		}
+		i += 1
+	}
+	return commas
+}
+
+handle_signature_help :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: mem.Allocator) {
+	path, pos, ok := extract_doc_path_and_pos(params, alloc)
+	if !ok {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+	_, ifile := ensure_file_in_snapshot(s, path)
+	if ifile == nil {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+
+	src := ifile.line_index.source
+	byte_off := compile.lsp_pos_to_byte_offset(ifile.line_index, pos)
+
+	best: compile.CallSignatureSite
+	best_span := max(int)
+	found := false
+
+	for cs in ifile.call_sites {
+		// Allow cursor anywhere inside `( ... )` (or right after `,` in an unclosed call on the same line)
+		effective_end := cs.call_span.end
+		if effective_end < len(src) && src[max(effective_end - 1, 0)] != ')' {
+			_, lend := compile.line_bounds(ifile.line_index, pos.line)
+			effective_end = max(effective_end, lend)
+		}
+		if byte_off > cs.open_paren_byte && byte_off <= effective_end {
+			// Verify the `(` at `cs.open_paren_byte` hasn't been closed before `byte_off`
+			depth := 1
+			closed_before := false
+			for i := cs.open_paren_byte + 1; i < min(byte_off, len(src)); i += 1 {
+				if src[i] == '(' do depth += 1
+				else if src[i] == ')' {
+					depth -= 1
+					if depth == 0 {
+						closed_before = true
+						break
+					}
+				}
+			}
+			if !closed_before {
+				slen := effective_end - cs.open_paren_byte
+				if slen < best_span {
+					best = cs
+					best_span = slen
+					found = true
+				}
+			}
+		}
+	}
+
+	if !found || len(best.params) == 0 {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+
+	active_param := clamp(count_top_level_commas(src, best.open_paren_byte, byte_off), 0, len(best.params) - 1)
+
+	b := strings.builder_make(alloc)
+	strings.write_string(&b, "{\"signatures\":[{\"label\":")
+	write_json_escaped_string(&b, best.signature)
+	if best.doc != "" {
+		strings.write_string(&b, ",\"documentation\":{\"kind\":\"markdown\",\"value\":")
+		write_json_escaped_string(&b, best.doc)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, ",\"parameters\":[")
+	for p, idx in best.params {
+		if idx > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, "{\"label\":")
+		write_json_escaped_string(&b, p.label)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, "]}],\"activeSignature\":0,\"activeParameter\":")
+	strings.write_int(&b, active_param)
+	strings.write_byte(&b, '}')
+
+	send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+}

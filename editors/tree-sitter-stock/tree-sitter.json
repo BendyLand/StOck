@@ -1,0 +1,18 @@
+{
+  "grammars": [
+    {
+      "name": "stock",
+      "camelcase": "Stock",
+      "scope": "source.stock",
+      "path": ".",
+      "file-types": ["st"],
+      "highlights": "../../editors/helix/queries/stock/highlights.scm",
+      "indents": "../../editors/helix/queries/stock/indents.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tree-sitter grammar for the StOck programming language"
+  }
+}

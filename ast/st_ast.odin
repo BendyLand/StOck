@@ -11,6 +11,7 @@ StType :: union {
 StNamedType :: struct {
 	Name:     string,
 	TypeArgs: []^StType,
+	NameSpan: ByteSpan,
 }
 
 StFuncType :: struct {
@@ -23,11 +24,13 @@ StTupleType :: struct {
 }
 
 StParam :: struct {
-	Name:    string,
-	Type:    ^StType,
-	Default: ^StExpr,
-	IsVal:   bool,
-	IsVar:   bool,
+	Name:     string,
+	Type:     ^StType,
+	Default:  ^StExpr,
+	IsVal:    bool,
+	IsVar:    bool,
+	NameSpan: ByteSpan,
+	Span:     ByteSpan,
 }
 
 StFieldDecl :: struct {
@@ -37,6 +40,8 @@ StFieldDecl :: struct {
 	IsPrivate: bool,
 	Type:      ^StType,
 	Init:      ^StExpr,
+	NameSpan:  ByteSpan,
+	Span:      ByteSpan,
 }
 
 StMethodDecl :: struct {
@@ -51,6 +56,8 @@ StMethodDecl :: struct {
 	Params:     []StParam,
 	ReturnType: ^StType,
 	Body:       ^StExpr, // nil for abstract trait method declarations
+	NameSpan:   ByteSpan,
+	Span:       ByteSpan,
 }
 
 StClassDecl :: struct {
@@ -64,6 +71,8 @@ StClassDecl :: struct {
 	Fields:         []StFieldDecl,
 	AuxCtors:       []StMethodDecl,
 	Methods:        []StMethodDecl,
+	NameSpan:       ByteSpan,
+	Span:           ByteSpan,
 }
 
 StTraitDecl :: struct {
@@ -73,6 +82,8 @@ StTraitDecl :: struct {
 	Extends:    []string,
 	Fields:     []StFieldDecl,
 	Methods:    []StMethodDecl,
+	NameSpan:   ByteSpan,
+	Span:       ByteSpan,
 }
 
 StObjectDecl :: struct {
@@ -81,12 +92,16 @@ StObjectDecl :: struct {
 	Extends:   []string,
 	Fields:    []StFieldDecl,
 	Methods:   []StMethodDecl,
+	NameSpan:  ByteSpan,
+	Span:      ByteSpan,
 }
 
 StEnumCase :: struct {
 	Name:      string,
 	Params:    []StParam,
 	HasParens: bool,
+	NameSpan:  ByteSpan,
+	Span:      ByteSpan,
 }
 
 StEnumDecl :: struct {
@@ -97,6 +112,8 @@ StEnumDecl :: struct {
 	Cases:      []StEnumCase,
 	Fields:     []StFieldDecl,
 	Methods:    []StMethodDecl,
+	NameSpan:   ByteSpan,
+	Span:       ByteSpan,
 }
 
 StTypeAliasDecl :: struct {
@@ -104,12 +121,15 @@ StTypeAliasDecl :: struct {
 	IsPrivate:  bool,
 	TypeParams: []string,
 	Target:     ^StType,
+	NameSpan:   ByteSpan,
+	Span:       ByteSpan,
 }
 
 StImportSelector :: struct {
 	OrigName:   string,
 	LocalName:  string,
 	IsWildcard: bool,
+	Span:       ByteSpan,
 }
 
 StImportDecl :: struct {
@@ -118,6 +138,8 @@ StImportDecl :: struct {
 	IsUsing:   bool,   // `using import "graph"` or `import pkg.*`
 	Selectors: []StImportSelector,
 	Line:      int,
+	PathSpan:  ByteSpan,
+	Span:      ByteSpan,
 }
 
 StTopExpr :: struct {
@@ -151,11 +173,13 @@ StStmt :: union {
 }
 
 StValVarStmt :: struct {
-	Name:    string,
-	Pattern: ^StPattern,
-	IsVar:   bool,
-	Type:    ^StType,
-	Init:    ^StExpr,
+	Name:     string,
+	Pattern:  ^StPattern,
+	IsVar:    bool,
+	Type:     ^StType,
+	Init:     ^StExpr,
+	NameSpan: ByteSpan,
+	Span:     ByteSpan,
 }
 
 StLocalDefStmt :: struct {
@@ -189,11 +213,13 @@ StVariantPattern :: struct {
 	TagName:     string,
 	SubPatterns: []StPattern,
 	HasParens:   bool,
+	TagSpan:     ByteSpan,
 }
 
 StWildcardPattern :: struct {
 	Name:       string,
 	TypeFilter: ^StType,
+	NameSpan:   ByteSpan,
 }
 
 StLitPattern :: struct {
@@ -311,8 +337,9 @@ StAssign :: struct {
 }
 
 StMember :: struct {
-	Object: ^StExpr,
-	Member: string,
+	Object:     ^StExpr,
+	Member:     string,
+	MemberSpan: ByteSpan,
 }
 
 StCall :: struct {
@@ -345,10 +372,11 @@ StForClauseKind :: enum {
 }
 
 StForClause :: struct {
-	Kind:    StForClauseKind,
-	VarName: string,
-	Pattern: ^StPattern,
-	Expr:    ^StExpr,
+	Kind:     StForClauseKind,
+	VarName:  string,
+	Pattern:  ^StPattern,
+	Expr:     ^StExpr,
+	NameSpan: ByteSpan,
 }
 
 StFor :: struct {
@@ -386,19 +414,32 @@ StBlock :: struct {
 box_st_expr :: proc(val: StExpr, arena: mem.Allocator) -> ^StExpr {
 	res := new(StExpr, arena)
 	res^ = val
-	pos := last_token_pos
+	end_tok := last_token_pos
+	pos := end_tok
 	if child := leading_child(val); child != nil {
 		if cp, ok := node_pos(child); ok {
 			pos = cp
 		}
 	}
 	record_node_pos(res, pos)
+	start_byte := pos.byte_offset
+	if m, is_mem := val.(StMember); is_mem && m.Object != nil {
+		if fs, ok := node_full_span(m.Object); ok {
+			start_byte = min(start_byte, fs.start)
+		}
+	}
+	end_byte := max(pos.byte_offset + pos.byte_len, end_tok.byte_offset + end_tok.byte_len)
+	if m, is_mem := val.(StMember); is_mem && m.MemberSpan.end > end_byte {
+		end_byte = m.MemberSpan.end
+	}
+	record_node_full_span(res, ByteSpan{start = start_byte, end = end_byte})
 	return res
 }
 
 box_st_type :: proc(val: StType, arena: mem.Allocator) -> ^StType {
 	res := new(StType, arena)
 	res^ = val
+	record_node_pos(res, last_token_pos)
 	return res
 }
 

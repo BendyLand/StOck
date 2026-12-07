@@ -757,7 +757,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 		case .Add, .Sub, .Mult, .Div, .Mod:
 			rhs := pop(vm, allocator)
 			lhs := pop(vm, allocator)
-			res, ok := handle_values(lhs, rhs, op, allocator)
+			res, ok := handle_values(lhs, rhs, op, allocator, vm.comptime_mode)
 			if !ok {
 				if vm.comptime_mode {
 					vm.comptime_aborted = true
@@ -3191,7 +3191,7 @@ handle_float_opcode :: proc(a, b: f64, op: ops.OpCode) -> (bool, f64) {
 
 handle_opcode :: proc{handle_int_opcode, handle_float_opcode}
 
-handle_values :: proc(a, b: types.Data, op: ops.OpCode, arena: mem.Allocator) -> (types.Data, bool) {
+handle_values :: proc(a, b: types.Data, op: ops.OpCode, arena: mem.Allocator, quiet: bool = false) -> (types.Data, bool) {
 	// Promote Char (rune) arithmetic with Char/Int to Int (i64)
 	if (a.kind == rune || a.kind == i64) && (b.kind == rune || b.kind == i64) && (a.kind == rune || b.kind == rune) {
 		a_int := i64(utils.to_char(a.value)) if a.kind == rune else utils.to_int(a.value)
@@ -3211,7 +3211,9 @@ handle_values :: proc(a, b: types.Data, op: ops.OpCode, arena: mem.Allocator) ->
 		}
 	}
 	if a.kind != b.kind {
-		fmt.printfln("Error: mismatched types: '%v' and '%v'", a, b)
+		if !quiet {
+			fmt.eprintfln("Error: mismatched types: '%v' and '%v'", a, b)
+		}
 		return types.Data{}, false
 	}
 	res: types.Data
@@ -3242,7 +3244,9 @@ handle_values :: proc(a, b: types.Data, op: ops.OpCode, arena: mem.Allocator) ->
 			res.kind = f64
 		}
 	} else {
-		fmt.printfln("Unsupported operation '%v' on type '%v'", op, a.kind)
+		if !quiet {
+			fmt.eprintfln("Unsupported operation '%v' on type '%v'", op, a.kind)
+		}
 		return types.Data{}, false
 	}
 	return res, true

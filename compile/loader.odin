@@ -9,6 +9,7 @@ import "core:strings"
 
 import "../ast"
 import "../parser"
+import tok "../tokens"
 
 SelectiveSym :: struct {
 	pkg_id:    string,
@@ -177,15 +178,15 @@ path_join :: proc(a, b: string, arena: mem.Allocator) -> string {
 list_st_files_in_dir :: proc(dir_path: string, arena: mem.Allocator) -> []string {
 	fd, open_err := os.open(dir_path)
 	if open_err != nil {
-		fmt.eprintfln("Failed to open package directory '%s': %v", dir_path, open_err)
-		os.exit(1)
+		loader_error("", 0, 0, "Failed to open package directory '%s': %v", dir_path, open_err)
+		return nil
 	}
 	defer os.close(fd)
 
 	entries, read_err := os.read_dir(fd, -1, arena)
 	if read_err != nil {
-		fmt.eprintfln("Failed to read package directory '%s': %v", dir_path, read_err)
-		os.exit(1)
+		loader_error("", 0, 0, "Failed to read package directory '%s': %v", dir_path, read_err)
+		return nil
 	}
 
 	files := make([dynamic]string, 0, arena)
@@ -224,8 +225,8 @@ load_package_graph_from_entry :: proc(entry_path: string, arena: mem.Allocator) 
 		root_unit.dir_path = cleaned
 		st_files := list_st_files_in_dir(cleaned, arena)
 		if len(st_files) == 0 {
-			fmt.eprintfln("No .st source files found in directory '%s'", cleaned)
-			os.exit(1)
+			loader_error("", 0, 0, "No .st source files found in directory '%s'", cleaned)
+			return nil
 		}
 		pkg_name := ""
 		for fp in st_files {
@@ -234,11 +235,11 @@ load_package_graph_from_entry :: proc(entry_path: string, arena: mem.Allocator) 
 				if pkg_name == "" {
 					pkg_name = prog.PackageName
 				} else if pkg_name != prog.PackageName {
-					fmt.eprintfln(
-						"%s: Conflicting package declaration '%s' (expected '%s' in directory '%s')",
-						fp, prog.PackageName, pkg_name, cleaned,
+					loader_error(
+						fp, 0, 0,
+						"Conflicting package declaration '%s' (expected '%s' in directory '%s')",
+						prog.PackageName, pkg_name, cleaned,
 					)
-					os.exit(1)
 				}
 			}
 			append(&root_unit.files, LoadedFile{
@@ -255,6 +256,51 @@ load_package_graph_from_entry :: proc(entry_path: string, arena: mem.Allocator) 
 			prog    = prog,
 			imports = make_file_imports(arena),
 		})
+	}
+
+	loader.by_key[root_unit.canon_key] = root_unit
+	resolve_package_imports(&loader, root_unit)
+	return loader.topo_order[:]
+}
+
+// Loads the package containing `entry_file` for LSP analysis, automatically pulling in
+// same-directory sibling `.st` files that declare the same non-`main` `package <name>`.
+load_package_graph_for_lsp :: proc(entry_file: string, arena: mem.Allocator) -> []^PackageUnit {
+	loader := PackageLoader {
+		arena       = arena,
+		by_key      = make(map[string]^PackageUnit, allocator = arena),
+		visit_state = make(map[string]int, allocator = arena),
+		topo_order  = make([dynamic]^PackageUnit, 0, arena),
+	}
+
+	cleaned := path_clean(entry_file, arena)
+	root_unit := new(PackageUnit, arena)
+	root_unit.id = ""
+	root_unit.canon_key = fmt.aprintf("__root__:%s", cleaned, allocator = arena)
+	root_unit.is_root = true
+	root_unit.files = make([dynamic]LoadedFile, 0, arena)
+
+	if os.is_dir(cleaned) {
+		return load_package_graph_from_entry(cleaned, arena)
+	}
+
+	root_unit.dir_path = path_dir(cleaned, arena)
+	prog := parser.parse_file(cleaned, arena)
+	root_unit.declared_pkg = prog.PackageName if prog.PackageName != "" else "main"
+	append(&root_unit.files, LoadedFile{
+		prog    = prog,
+		imports = make_file_imports(arena),
+	})
+
+	if prog.PackageName != "" && prog.PackageName != "main" {
+		sibs := find_sibling_package_files(root_unit.dir_path, prog.PackageName, cleaned, arena)
+		for sib_fp in sibs {
+			sib_prog := parser.parse_file(sib_fp, arena)
+			append(&root_unit.files, LoadedFile{
+				prog    = sib_prog,
+				imports = make_file_imports(arena),
+			})
+		}
 	}
 
 	loader.by_key[root_unit.canon_key] = root_unit
@@ -296,11 +342,10 @@ ImportResolutionKind :: enum {
 }
 
 peek_file_package_name :: proc(filepath: string, arena: mem.Allocator) -> string {
-	raw, err := os.read_entire_file(filepath, arena)
-	if err != nil {
+	src, ok := tok.read_source_file(filepath, arena)
+	if !ok {
 		return ""
 	}
-	src := string(raw)
 	i := 0
 	if len(src) >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF {
 		i = 3
@@ -395,8 +440,8 @@ try_resolve_import_location :: proc(
 ) -> (canon_key: string, kind: ImportResolutionKind, matched_files: []string, ok: bool) {
 	raw := strings.trim_right(raw_path, "/")
 	if raw == "" {
-		fmt.eprintfln("%s:%d: Empty import path", importer_file, imp_line)
-		os.exit(1)
+		loader_error(importer_file, imp_line, 0, "Empty import path")
+		return "", .Directory, nil, false
 	}
 
 	is_rel := strings.has_prefix(raw, "./") || strings.has_prefix(raw, "../")
@@ -407,18 +452,20 @@ try_resolve_import_location :: proc(
 		return rel_cand, .Directory, nil, true
 	}
 	rel_file := fmt.aprintf("%s.st", rel_cand, allocator = arena)
-	if os.exists(rel_file) && !os.is_dir(rel_file) {
+	if tok.source_file_exists(rel_file) {
 		return rel_file, .SingleFile, nil, true
 	}
 
 	// 2. Relative to project/workspace root (unless explicitly `./` or `../`)
 	if !is_rel {
-		ws_cand := path_clean(raw, arena)
+		ws_root := tok.get_workspace_root_override()
+		ws_base := ws_root if ws_root != "" else "."
+		ws_cand := path_join(ws_base, raw, arena)
 		if os.is_dir(ws_cand) {
 			return ws_cand, .Directory, nil, true
 		}
 		ws_file := fmt.aprintf("%s.st", ws_cand, allocator = arena)
-		if os.exists(ws_file) && !os.is_dir(ws_file) {
+		if tok.source_file_exists(ws_file) {
 			return ws_file, .SingleFile, nil, true
 		}
 
@@ -428,10 +475,10 @@ try_resolve_import_location :: proc(
 			key := fmt.aprintf("%s#pkg:%s", path_clean(importer_dir, arena), raw, allocator = arena)
 			return key, .SiblingPackage, sibs, true
 		}
-		if path_clean(importer_dir, arena) != "." {
-			ws_sibs := find_sibling_package_files(".", raw, importer_file, arena)
+		if path_clean(importer_dir, arena) != path_clean(ws_base, arena) {
+			ws_sibs := find_sibling_package_files(ws_base, raw, importer_file, arena)
 			if len(ws_sibs) > 0 {
-				key := fmt.aprintf(".#pkg:%s", raw, allocator = arena)
+				key := fmt.aprintf("%s#pkg:%s", path_clean(ws_base, arena), raw, allocator = arena)
 				return key, .SiblingPackage, ws_sibs, true
 			}
 		}
@@ -445,13 +492,13 @@ resolve_import_location :: proc(
 	importer_dir: string,
 	imp: ast.StImportDecl,
 	arena: mem.Allocator,
-) -> (canon_key: string, kind: ImportResolutionKind, matched_files: []string) {
-	ck, k, mf, ok := try_resolve_import_location(importer_file, importer_dir, imp.Path, imp.Line, arena)
-	if !ok {
-		fmt.eprintfln("%s:%d: Cannot find imported package '%s'", importer_file, imp.Line, imp.Path)
-		os.exit(1)
+) -> (canon_key: string, kind: ImportResolutionKind, matched_files: []string, ok: bool) {
+	ck, k, mf, found := try_resolve_import_location(importer_file, importer_dir, imp.Path, imp.Line, arena)
+	if !found {
+		loader_error(importer_file, imp.Line, 0, "Cannot find imported package '%s'", imp.Path)
+		return "", .Directory, nil, false
 	}
-	return ck, k, mf
+	return ck, k, mf, true
 }
 
 load_or_get_imported_package :: proc(
@@ -461,14 +508,17 @@ load_or_get_imported_package :: proc(
 	imp: ast.StImportDecl,
 ) -> ^PackageUnit {
 	arena := loader.arena
-	canon_key, res_kind, sib_files := resolve_import_location(importer_file, importer_dir, imp, arena)
+	canon_key, res_kind, sib_files, found := resolve_import_location(importer_file, importer_dir, imp, arena)
+	if !found {
+		return nil
+	}
 	// Deduplicate on an absolute key so `../core` (from one package) and `fixtures/core`
 	// (from another) resolve to the same compiled/initialized package instance.
 	dedupe_key := absolute_package_key(canon_key, arena)
 
 	if state, seen := loader.visit_state[dedupe_key]; seen && state == 1 {
-		fmt.eprintfln("%s:%d: Import cycle detected involving package '%s'", importer_file, imp.Line, canon_key)
-		os.exit(1)
+		loader_error(importer_file, imp.Line, 0, "Import cycle detected involving package '%s'", canon_key)
+		return nil
 	}
 	if existing, ok := loader.by_key[dedupe_key]; ok {
 		if loader.visit_state[dedupe_key] == 0 {
@@ -487,40 +537,37 @@ load_or_get_imported_package :: proc(
 		unit.dir_path = canon_key
 		st_files := list_st_files_in_dir(canon_key, arena)
 		if len(st_files) == 0 {
-			fmt.eprintfln("%s:%d: Imported directory '%s' contains no .st files", importer_file, imp.Line, canon_key)
-			os.exit(1)
+			loader_error(importer_file, imp.Line, 0, "Imported directory '%s' contains no .st files", canon_key)
+			return nil
 		}
 		pkg_name := ""
 		for fp in st_files {
 			prog := parser.parse_file(fp, arena)
 			if prog.PackageName == "" {
-				fmt.eprintfln("%s:1:1: Imported file in '%s' must declare 'package <name>'", fp, canon_key)
-				os.exit(1)
-			}
-			if pkg_name == "" {
+				loader_error(fp, 1, 1, "Imported file in '%s' must declare 'package <name>'", canon_key)
+			} else if pkg_name == "" {
 				pkg_name = prog.PackageName
 			} else if pkg_name != prog.PackageName {
-				fmt.eprintfln(
-					"%s:1:1: Conflicting package declaration '%s' (expected '%s' in '%s')",
-					fp, prog.PackageName, pkg_name, canon_key,
+				loader_error(
+					fp, 1, 1,
+					"Conflicting package declaration '%s' (expected '%s' in '%s')",
+					prog.PackageName, pkg_name, canon_key,
 				)
-				os.exit(1)
 			}
 			append(&unit.files, LoadedFile{
 				prog    = prog,
 				imports = make_file_imports(arena),
 			})
 		}
-		unit.declared_pkg = pkg_name
+		unit.declared_pkg = pkg_name if pkg_name != "" else path_base(canon_key, arena)
 
 	case .SingleFile:
 		unit.dir_path = path_dir(canon_key, arena)
 		prog := parser.parse_file(canon_key, arena)
 		if prog.PackageName == "" {
-			fmt.eprintfln("%s:1:1: Imported file must declare 'package <name>'", canon_key)
-			os.exit(1)
+			loader_error(canon_key, 1, 1, "Imported file must declare 'package <name>'")
 		}
-		unit.declared_pkg = prog.PackageName
+		unit.declared_pkg = prog.PackageName if prog.PackageName != "" else path_base(canon_key, arena)
 		append(&unit.files, LoadedFile{
 			prog    = prog,
 			imports = make_file_imports(arena),
@@ -778,7 +825,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 					if _, _, _, parent_ok := try_resolve_import_location(fp, unit.dir_path, pkg_part, imp.Line, arena); parent_ok {
 						parent_imp := ast.StImportDecl{Path = pkg_part, Line = imp.Line}
 						dep := load_or_get_imported_package(loader, fp, unit.dir_path, parent_imp)
-						if unit_declares_enum_or_object(dep, owner_name) {
+						if dep != nil && unit_declares_enum_or_object(dep, owner_name) {
 							owner_qkey := pkg_qual(dep.id, owner_name, arena)
 							register_owner_member_import(&lf.imports, owner_qkey, imp)
 							continue
@@ -789,6 +836,9 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 
 			// 3. Standard package / wildcard / selective import
 			dep := alias_dep if alias_dep != nil else load_or_get_imported_package(loader, fp, unit.dir_path, imp)
+			if dep == nil {
+				continue
+			}
 			if len(imp.Selectors) > 0 {
 				for sel in imp.Selectors {
 					if sel.IsWildcard {

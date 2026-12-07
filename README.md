@@ -23,8 +23,9 @@ It combines algebraic data types, deep pattern matching, classes and traits, lex
   - Per-VM mark-and-sweep collector (`vm/gc.odin`) with re-entrant `temp_roots` tracking across native higher-order callbacks, cleanly collecting cyclic object graphs and short-lived closures.
 - **Clean Failure Modes & Located Diagnostics**
   - Lexer, parser, and type errors report `file:line:col`, then echo the offending source line with a caret. Runaway recursion stops with a `StackOverflowError` and a collapsed backtrace instead of crashing (heap-allocated VM frames; set the limit with `STOCK_MAX_CALL_DEPTH`, default 200,000).
-- **Built-in `@test` Runner**
+- **Built-in `@test` Runner & Native Language Server (`stock lsp`)**
   - Native `@test` annotations and `std.test` (`Assert`) structural assertions executed in isolated VM instances via `stock test` (on `.st` sources or `.star` archives).
+  - Built-in JSON-RPC 2.0 Language Server (`./stock lsp`) providing live syntax/type diagnostics, hierarchical document outlines, type & doc-comment hover cards, cross-file go-to-definition, signature help, and type-directed dot/`import`/scope completion.
 
 ---
 
@@ -68,6 +69,9 @@ chmod +x path/to/script.st
 ./stock test
 ./stock test --star
 ./stock test --filter regex tests/stock/
+
+# Start the built-in Language Server over stdio (for Neovim, Helix, VS Code, etc.)
+./stock lsp
 ```
 
 ---
@@ -156,7 +160,9 @@ Open [`docs/index.html`](docs/index.html) in any browser for the full standalone
 
 ```text
 .
-├── main.odin          # CLI entrypoint (run, --emit, --disasm, test)
+├── main.odin          # CLI entrypoint (run, --emit, --disasm, test, lsp)
+├── lsp/               # Native JSON-RPC 2.0 Language Server (stdio transport, sync & editor intelligence)
+├── editors/           # First-party Tree-sitter grammar (parser.c + scanner.c) & Helix editor queries
 ├── tokens/            # Lexer, indentation layout tracker, string interpolation & unit tests
 ├── ast/               # Front-end (.st) and IR AST node definitions
 ├── parser/            # Recursive-descent & Pratt expression/pattern parser
@@ -184,4 +190,55 @@ StOck is verified at both the **language level** (`.st` and `.star` suites) and 
 
 # 2. Run Odin compiler, serializer, and VM suites with leak/bad-free detection
 odin test . -all-packages -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+```
+
+---
+
+## Editor Setup (`stock lsp`)
+
+`./stock lsp` speaks standard LSP 3.17 over `stdin`/`stdout` (defaulting to `--stdio`).
+
+### Helix (`editors/helix/` + `editors/tree-sitter-stock/`)
+
+Run the bundled installer to symlink `stock` onto `~/.local/bin`, compile the native Tree-sitter grammar (`stock.so`) with `cc`, link the highlight/indent/textobject/tag/rainbow queries, and register `stock-lsp`:
+
+```sh
+./editors/helix/install.sh
+hx --health stock
+```
+
+Or configure `~/.config/helix/languages.toml` manually (also see [`editors/helix/languages.toml`](editors/helix/languages.toml)):
+
+```toml
+[language-server.stock-lsp]
+command = "stock"
+args = ["lsp"]
+
+[[language]]
+name = "stock"
+scope = "source.stock"
+file-types = ["st"]
+roots = [".git"]
+comment-token = "//"
+block-comment-tokens = { start = "/*", end = "*/" }
+indent = { tab-width = 4, unit = "\t" }
+language-servers = ["stock-lsp"]
+grammar = "stock"
+```
+
+### Neovim (`init.lua`)
+
+```lua
+vim.filetype.add({ extension = { st = "stock" } })
+
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "stock",
+  callback = function(args)
+    vim.lsp.start({
+      name = "stock-lsp",
+      cmd = { "stock", "lsp" },
+      root_dir = vim.fs.root(args.buf, { ".git" }) or vim.fn.getcwd(),
+    })
+  end,
+})
 ```

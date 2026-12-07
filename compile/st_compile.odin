@@ -226,6 +226,11 @@ method_uses_pkg_vars :: proc(c: ^StCompiler, pkg_id: string, m: ast.StMethodDecl
 }
 
 compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^BytecodeEmitter {
+	em, _ := compile_package_units_detailed(units, arena)
+	return em
+}
+
+compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocator) -> (^BytecodeEmitter, ^StCompiler) {
 	b := new(BytecodeEmitter, arena)
 	b.code = make([dynamic]^inst.LabeledInstruction, 0, arena)
 	b.consts = make([dynamic]heap.ConstEntry, 0, arena)
@@ -295,8 +300,7 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 						for m in d.Methods {
 							if m.IsTest {
 								if len(m.Params) != 0 {
-									fmt.eprintfln("%s: @test method '%s.%s' must take 0 parameters", src_loc(fp), d.Name, m.Name)
-									compile_exit(fp)
+									compile_error(fp, "@test method '%s.%s' must take 0 parameters", d.Name, m.Name)
 								}
 								disp := fmt.aprintf("%s :: %s", d.Name, m.TestLabel, allocator = arena) if m.TestLabel != "" else fmt.aprintf("%s.%s", d.Name, m.Name, allocator = arena)
 								tkey := fmt.aprintf("obj$%s.%s", q, m.Name, allocator = arena)
@@ -331,8 +335,7 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 					}
 					if unit.is_root && d.IsTest {
 						if len(d.Params) != 0 {
-							fmt.eprintfln("%s: @test function '%s' must take 0 parameters", src_loc(fp), d.Name)
-							compile_exit(fp)
+							compile_error(fp, "@test function '%s' must take 0 parameters", d.Name)
 						}
 						disp := d.TestLabel if d.TestLabel != "" else d.Name
 						tkey := fmt.aprintf("top$%s", q, allocator = arena)
@@ -668,7 +671,9 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 	st_emit(&c, .Halt, nil)
 
 	emit_remaining_lambdas(&c, emitted_lambdas)
-	return b
+	out_c := new(StCompiler, arena)
+	out_c^ = c
+	return b, out_c
 }
 
 emit_remaining_lambdas :: proc(c: ^StCompiler, start_idx: int) {
@@ -851,8 +856,7 @@ lookup_local_def :: proc(fs: ^FuncScope, name: string) -> (ast.StMethodDecl, boo
 check_pkg_visibility :: proc(c: ^StCompiler, fs: ^FuncScope, target_pkg_id: string, qkey: string, raw_name: string) {
 	if fs.pkg_id != target_pkg_id && c.private_syms[qkey] {
 		pkg_disp := c.pkg_display[target_pkg_id]
-		fmt.eprintfln("%s: Compile error: '%s' is private to package '%s'", src_loc(fs.filepath), raw_name, pkg_disp)
-		compile_exit(fs.filepath)
+		compile_error(fs.filepath, "Compile error: '%s' is private to package '%s'", raw_name, pkg_disp)
 	}
 }
 
@@ -1415,8 +1419,8 @@ emit_load_this :: proc(c: ^StCompiler, fs: ^FuncScope) {
 		st_emit(c, .LoadUpvalue, types.data(i64(uv), nil))
 		return
 	}
-	fmt.eprintfln("%s: Compile error: 'this' is not available in current scope", src_loc(fs.filepath))
-	compile_exit(fs.filepath)
+	compile_error(fs.filepath, "Compile error: 'this' is not available in current scope")
+	st_emit(c, .Push, types.data(nil, nil))
 }
 
 // ============================================================================
@@ -1434,8 +1438,8 @@ collect_all_traits_rec :: proc(
 	for raw_parent in extends_list {
 		qtr, ok := resolve_pkg_trait(c, pkg_id, file_imports, raw_parent)
 		if !ok {
-			fmt.eprintfln("%s: Compile error: unknown parent trait '%s'", src_loc(filepath), raw_parent)
-			compile_exit(filepath)
+			compile_error(filepath, "Compile error: unknown parent trait '%s'", raw_parent)
+			continue
 		}
 		if !slice.contains(out[:], qtr) {
 			rt := c.traits[qtr]
@@ -1551,11 +1555,11 @@ emit_trait_inheritance_for_owner :: proc(
 		rt := c.traits[qtr]
 		for tm in rt.decl.Methods {
 			if tm.Body == nil && !implemented[tm.Name] {
-				fmt.eprintfln(
-					"%s: Compile error: '%s' must implement abstract method '%s' from trait '%s'",
-					src_loc(filepath), owner_type, tm.Name, rt.decl.Name,
+				compile_error(
+					filepath,
+					"Compile error: '%s' must implement abstract method '%s' from trait '%s'",
+					owner_type, tm.Name, rt.decl.Name,
 				)
-				compile_exit(filepath)
 			}
 		}
 	}
@@ -2227,8 +2231,8 @@ pick_matching_ctor :: proc(
 			return aux.Params, len(aux.Params)
 		}
 	}
-	fmt.eprintfln("%s: Compile error: no constructor on '%s' matches %d argument(s)", src_loc(filepath), cls.Name, len(call.Args))
-	compile_exit(filepath)
+	compile_error(filepath, "Compile error: no constructor on '%s' matches %d argument(s)", cls.Name, len(call.Args))
+	return nil, 0
 }
 
 emit_resolved_args :: proc(
@@ -2253,11 +2257,19 @@ emit_resolved_args :: proc(
 	}
 
 	if !can_match_params(params, call.Args, call.ArgNames) {
-		fmt.eprintfln(
-			"%s: Compile error: invalid arguments in call to '%s' (got %d, expected up to %d)",
-			src_loc(caller_fs.filepath), callee_name, len(call.Args), len(params),
+		compile_error(
+			caller_fs.filepath,
+			"Compile error: invalid arguments in call to '%s' (got %d, expected up to %d)",
+			callee_name, len(call.Args), len(params),
 		)
-		compile_exit(caller_fs.filepath)
+		for arg in call.Args {
+			emit_st_expr(c, caller_fs, arg)
+			st_emit(c, .Pop, nil)
+		}
+		for _ in 0 ..< len(params) {
+			st_emit(c, .Push, types.data(nil, nil))
+		}
+		return
 	}
 	check_resolved_call_arg_types(c, caller_fs, call, params, def_site, callee_name, owner_class, owner_object, owner_enum)
 
@@ -2777,8 +2789,7 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		case "~":
 			st_emit(c, .BitNot, nil)
 		case:
-			fmt.eprintfln("%s: Unsupported unary operator: %s", src_loc(fs.filepath), e.Op)
-			compile_exit(fs.filepath)
+			compile_error(fs.filepath, "Unsupported unary operator: %s", e.Op)
 		}
 	case ast.StBinary:
 		if e.Op == "&&" {
@@ -2827,8 +2838,7 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		case ">=":  st_emit(c, .Ge, nil)
 		case "::":  st_emit(c, .ListCons, nil)
 		case:
-			fmt.eprintfln("%s: Unsupported binary operator: %s", src_loc(fs.filepath), e.Op)
-			compile_exit(fs.filepath)
+			compile_error(fs.filepath, "Unsupported binary operator: %s", e.Op)
 		}
 	case ast.StAssign:
 		emit_assign(c, fs, e)
@@ -2908,8 +2918,11 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		if c.in_comptime_eval {
 			emit_st_expr(c, fs, e.Body)
 		} else {
-			cidx, _ := try_eval_comptime_expr(c, fs, e.Body, true)
-			st_emit(c, .PushConst, types.data(i64(cidx), nil))
+			if cidx, ok := try_eval_comptime_expr(c, fs, e.Body, true); ok {
+				st_emit(c, .PushConst, types.data(i64(cidx), nil))
+			} else {
+				st_emit(c, .Push, types.data(nil, nil))
+			}
 		}
 	case ast.StReturn:
 		if e.Value != nil {
@@ -2929,8 +2942,9 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		st_emit(c, .Return, nil)
 	case ast.StBreak:
 		if len(fs.loop_break_labels) == 0 {
-			fmt.eprintfln("%s: Compile error: 'break' outside of a loop", src_loc(fs.filepath))
-			compile_exit(fs.filepath)
+			compile_error(fs.filepath, "Compile error: 'break' outside of a loop")
+			st_emit(c, .Push, types.data(nil, nil))
+			return
 		}
 		if len(fs.loop_defer_depths) > 0 {
 			emit_unwind_defers(c, fs, fs.loop_defer_depths[len(fs.loop_defer_depths) - 1])
@@ -2939,8 +2953,9 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		st_emit(c, .Push, types.data(nil, nil))
 	case ast.StContinue:
 		if len(fs.loop_continue_labels) == 0 {
-			fmt.eprintfln("%s: Compile error: 'continue' outside of a loop", src_loc(fs.filepath))
-			compile_exit(fs.filepath)
+			compile_error(fs.filepath, "Compile error: 'continue' outside of a loop")
+			st_emit(c, .Push, types.data(nil, nil))
+			return
 		}
 		if len(fs.loop_defer_depths) > 0 {
 			emit_unwind_defers(c, fs, fs.loop_defer_depths[len(fs.loop_defer_depths) - 1])
@@ -3096,11 +3111,35 @@ emit_ident_read :: proc(c: ^StCompiler, fs: ^FuncScope, name: string) {
 		st_emit(c, .GetMember, types.data(io_mem, c.arena))
 		return
 	}
-	fmt.eprintfln("%s: Compile error: undefined identifier '%s'", src_loc(fs.filepath), name)
-	compile_exit(fs.filepath)
+	if name == "$error" {
+		st_emit(c, .Push, types.data(nil, nil))
+		return
+	}
+	compile_error(fs.filepath, "Compile error: undefined identifier '%s'", name)
+	st_emit(c, .Push, types.data(nil, nil))
 }
 
 emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
+	if m.Member == "" {
+		if id, is_id := m.Object^.(ast.StIdent); is_id {
+			if _, is_pkg := resolve_import_alias(c, fs, id.Name); is_pkg {
+				st_emit(c, .Push, types.data(nil, nil))
+				return
+			}
+			if !is_shadowed(c, fs, id.Name) {
+				if _, _, is_enum := resolve_pkg_enum(c, fs, id.Name); is_enum {
+					st_emit(c, .Push, types.data(nil, nil))
+					return
+				}
+				if _, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
+					st_emit(c, .Push, types.data(nil, nil))
+					return
+				}
+			}
+		}
+		emit_st_expr(c, fs, m.Object)
+		return
+	}
 	// 1. `pkg.Member` (imported package value/object/function)
 	if id, is_id := m.Object^.(ast.StIdent); is_id {
 		if target_pkg, is_pkg := resolve_import_alias(c, fs, id.Name); is_pkg {
@@ -3124,8 +3163,9 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 				emit_top_func_eta(c, fs, q, md)
 				return
 			}
-			fmt.eprintfln("%s: Compile error: '%s' not found in package '%s'", src_loc(fs.filepath), m.Member, id.Name)
-			compile_exit(fs.filepath)
+			compile_error(fs.filepath, "Compile error: '%s' not found in package '%s'", m.Member, id.Name)
+			st_emit(c, .Push, types.data(nil, nil))
+			return
 		}
 		// Unqualified `Enum.Case` or pure `Object.valField`
 		if !is_shadowed(c, fs, id.Name) {
@@ -3505,8 +3545,21 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 			st_emit(c, .InvokeMethod, types.data(spec, c.arena))
 			return
 		}
-		fmt.eprintfln("%s: Compile error: unknown function or constructor '%s'", src_loc(fs.filepath), name)
-		compile_exit(fs.filepath)
+		if name == "$error" {
+			for arg in call.Args {
+				emit_st_expr(c, fs, arg)
+				st_emit(c, .Pop, nil)
+			}
+			st_emit(c, .Push, types.data(nil, nil))
+			return
+		}
+		compile_error(fs.filepath, "Compile error: unknown function or constructor '%s'", name)
+		for arg in call.Args {
+			emit_st_expr(c, fs, arg)
+			st_emit(c, .Pop, nil)
+		}
+		st_emit(c, .Push, types.data(nil, nil))
+		return
 	}
 
 	// 2. Member call `obj.method(args...)` / `pkg.Symbol(args...)` / `pkg.Enum.Case(args...)`
@@ -3554,8 +3607,13 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 					st_emit(c, .CallValue, types.data(i64(len(call.Args)), nil))
 					return
 				}
-				fmt.eprintfln("%s: Compile error: unknown function or class '%s' in package '%s'", src_loc(fs.filepath), mem_callee.Member, id.Name)
-				compile_exit(fs.filepath)
+				compile_error(fs.filepath, "Compile error: unknown function or class '%s' in package '%s'", mem_callee.Member, id.Name)
+				for arg in call.Args {
+					emit_st_expr(c, fs, arg)
+					st_emit(c, .Pop, nil)
+				}
+				st_emit(c, .Push, types.data(nil, nil))
+				return
 			}
 			// 2b. `Math.sqrt(x)`, `Option.Some(x)`, unqualified `Enum.Case(args...)`, and `Obj.method(...)`
 			if !is_shadowed(c, fs, id.Name) {
@@ -3654,8 +3712,8 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 					b := strings.builder_make(c.arena)
 					for an, idx in call.ArgNames {
 						if an == "" {
-							fmt.eprintfln("%s: Compile error: cannot mix positional and named arguments in .copy(...)", src_loc(fs.filepath))
-							compile_exit(fs.filepath)
+							compile_error(fs.filepath, "Compile error: cannot mix positional and named arguments in .copy(...)")
+							return
 						}
 						if idx > 0 do strings.write_byte(&b, ',')
 						strings.write_string(&b, an)
@@ -3731,8 +3789,7 @@ emit_compound_op :: proc(c: ^StCompiler, op: string) {
 	case ">>=":  st_emit(c, .Shr, nil)
 	case ">>>=": st_emit(c, .UShr, nil)
 	case:
-		fmt.eprintfln("Unsupported assignment op: %s", op)
-		os.exit(1)
+		compile_error("", "Unsupported assignment op: %s", op)
 	}
 }
 
@@ -3742,8 +3799,7 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 		name := t.Name
 		if b, ok := lookup_local(fs, name); ok {
 			if !b.is_var {
-				fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' '%s'", src_loc(fs.filepath), name)
-				compile_exit(fs.filepath)
+				compile_error(fs.filepath, "Compile error: cannot reassign immutable 'val' '%s'", name)
 			}
 			if b.static_type != nil && a.Op == "=" {
 				check_type_assignable(c, fs, b.static_type, a.Value, fmt.aprintf("assignment to '%s'", name, allocator = c.arena))
@@ -3805,8 +3861,7 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 		}
 		if qvar, vd, ok := resolve_pkg_var(c, fs, name); ok {
 			if !vd.IsVar {
-				fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' '%s'", src_loc(fs.filepath), name)
-				compile_exit(fs.filepath)
+				compile_error(fs.filepath, "Compile error: cannot reassign immutable 'val' '%s'", name)
 			}
 			gname := fmt.aprintf("topvar$%s", qvar, allocator = c.arena)
 			if a.Op == "=" {
@@ -3821,8 +3876,11 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 			st_emit(c, .Push, types.data(nil, nil))
 			return
 		}
-		fmt.eprintfln("%s: Compile error: invalid assignment to '%s'", src_loc(fs.filepath), name)
-		compile_exit(fs.filepath)
+		if name != "$error" {
+			compile_error(fs.filepath, "Compile error: invalid assignment to '%s'", name)
+		}
+		emit_st_expr(c, fs, a.Value)
+		return
 
 	case ast.StMember:
 		if id, is_id := t.Object^.(ast.StIdent); is_id {
@@ -3831,8 +3889,7 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 				check_pkg_visibility(c, fs, target_pkg, qvar, t.Member)
 				if vd_pkg, is_tv := c.top_vars[qvar]; is_tv {
 					if !vd_pkg.IsVar {
-						fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' '%s'", src_loc(fs.filepath), t.Member)
-						compile_exit(fs.filepath)
+						compile_error(fs.filepath, "Compile error: cannot reassign immutable 'val' '%s'", t.Member)
 					}
 					gname := fmt.aprintf("topvar$%s", qvar, allocator = c.arena)
 					if a.Op == "=" {
@@ -3882,8 +3939,9 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 
 	case ast.StCall:
 		if len(t.Args) == 0 {
-			fmt.eprintfln("%s: Compile error: indexed assignment requires at least 1 index", src_loc(fs.filepath))
-			compile_exit(fs.filepath)
+			compile_error(fs.filepath, "Compile error: indexed assignment requires at least 1 index")
+			emit_st_expr(c, fs, a.Value)
+			return
 		}
 		if len(t.Args) > 1 {
 			if a.Op == "=" {
@@ -3948,8 +4006,8 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 		st_emit(c, .Push, types.data(nil, nil))
 
 	case:
-		fmt.eprintfln("%s: Compile error: unsupported assignment target", src_loc(fs.filepath))
-		compile_exit(fs.filepath)
+		compile_error(fs.filepath, "Compile error: unsupported assignment target")
+		emit_st_expr(c, fs, a.Value)
 	}
 }
 

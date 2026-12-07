@@ -11,8 +11,14 @@ import "core:unicode/utf8"
 @(thread_local) allocated_dyn_arrs: [dynamic][dynamic]Token
 @(thread_local) current_lex_filepath: string
 
-// Prints `file:line:col: msg` followed by the offending source line and a caret, then exits.
-lex_error :: proc(filepath: string, line, col: int, msg: string) -> ! {
+// Prints `file:line:col: msg` followed by the offending source line and a caret, then exits
+// (or records into `captured_diagnostics` when diagnostic capture mode is active).
+lex_error :: proc(filepath: string, line, col: int, msg: string, byte_offset: int = -1, byte_len: int = 0) {
+	if diagnostic_capture_enabled {
+		record_diagnostic(filepath, line, col, msg, byte_offset, byte_len, .Error)
+		lex_aborted = true
+		return
+	}
 	if col > 0 {
 		fmt.eprintfln("%s:%d:%d: %s", filepath, line, col, msg)
 	} else {
@@ -28,11 +34,10 @@ print_source_excerpt :: proc(filepath: string, line: int, col: int) {
 	if filepath == "" || filepath == "<input>" || line <= 0 {
 		return
 	}
-	data, err := os.read_entire_file(filepath, context.temp_allocator)
-	if err != nil {
+	src, ok := read_source_file(filepath, context.temp_allocator)
+	if !ok {
 		return
 	}
-	src := string(data)
 	cur := 1
 	start := 0
 	for idx := 0; idx < len(src) && cur < line; idx += 1 {
@@ -183,6 +188,8 @@ Token :: struct {
 	is_backtick: bool,
 	line:        int,
 	col:         int,
+	byte_offset: int,
+	byte_len:    int,
 }
 
 // Caller must free returned slice pointer with free(toks)
@@ -195,14 +202,18 @@ lex :: proc(source: string, arena: mem.Allocator, filepath: string = "<input>") 
 	return result
 }
 
-// Reads `filepath` from disk and lexes its contents. Caller must free returned slice pointer.
+// Reads `filepath` (from overlay or disk) and lexes its contents. Caller must free returned slice pointer.
 lex_file :: proc(filepath: string, arena: mem.Allocator) -> ^[]Token {
-	data, err := os.read_entire_file(filepath, arena)
-	if err != nil {
-		fmt.eprintfln("Failed to read file '%s': %v", filepath, err)
+	src, ok := read_source_file(filepath, arena)
+	if !ok {
+		if diagnostic_capture_enabled {
+			record_diagnostic(filepath, 1, 1, fmt.tprintf("Failed to read file '%s'", filepath))
+			return lex("", arena, filepath)
+		}
+		fmt.eprintfln("Failed to read file '%s'", filepath)
 		os.exit(1)
 	}
-	return lex(string(data), arena, filepath)
+	return lex(src, arena, filepath)
 }
 
 is_indent_opener :: proc(kind: TokenKind) -> bool {
@@ -502,6 +513,8 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 		}
 
 		start_col := col
+		tok_start := i
+		len_before := len(tokens^)
 		c := source[i]
 		i += 1
 		col += 1
@@ -698,25 +711,31 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				col += 1
 			}
 			if i >= len(source) || source[i] != '`' || i == bt_start {
-				lex_error(filepath, line, start_col, "Unterminated or empty backtick identifier")
+				if i < len(source) && source[i] == '`' {
+					i += 1
+					col += 1
+				}
+				lex_error(filepath, line, start_col, "Unterminated or empty backtick identifier", tok_start, max(i - tok_start, 1))
+				append(tokens, Token{kind = .Ident, lexeme = "$error", is_backtick = true, line = line, col = start_col, byte_offset = tok_start, byte_len = max(i - tok_start, 1)})
+			} else {
+				bt_lex := source[bt_start:i]
+				i += 1
+				col += 1
+				append(tokens, Token{kind = .Ident, lexeme = bt_lex, is_backtick = true, line = line, col = start_col, byte_offset = tok_start, byte_len = i - tok_start})
 			}
-			bt_lex := source[bt_start:i]
-			i += 1
-			col += 1
-			append(tokens, Token{kind = .Ident, lexeme = bt_lex, is_backtick = true, line = line, col = start_col})
 		case '"':
 			if peek(source, i) == '"' && peek(source, i + 1) == '"' {
 				i += 2
 				col += 2
 				str_val := lex_raw_triple_string(source, &i, &line, &col, arena, filepath)
-				append(tokens, Token{kind = .StringLit, lexeme = str_val, line = line, col = start_col})
+				append(tokens, Token{kind = .StringLit, lexeme = str_val, line = line, col = start_col, byte_offset = tok_start, byte_len = i - tok_start})
 			} else {
 				str_val := lex_string_literal(source, &i, &line, &col, arena, start_col)
-				append(tokens, Token{kind = .StringLit, lexeme = str_val, line = line, col = start_col})
+				append(tokens, Token{kind = .StringLit, lexeme = str_val, line = line, col = start_col, byte_offset = tok_start, byte_len = i - tok_start})
 			}
 		case '\'':
 			r := lex_char_literal(source, &i, line, &col, start_col)
-			append(tokens, Token{kind = .CharLit, rune_val = r, line = line, col = start_col})
+			append(tokens, Token{kind = .CharLit, rune_val = r, line = line, col = start_col, byte_offset = tok_start, byte_len = i - tok_start})
 		case:
 			if is_alpha(c) {
 				start := i - 1
@@ -739,7 +758,7 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 					continue
 				}
 				kind := keyword_or_ident(lexeme)
-				append(tokens, Token{kind = kind, lexeme = lexeme, line = line, col = start_col})
+				append(tokens, Token{kind = kind, lexeme = lexeme, line = line, col = start_col, byte_offset = start, byte_len = i - start})
 				continue
 			}
 			if is_digit(c) {
@@ -805,13 +824,27 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				}
 				lexeme := source[start:i]
 				kind: TokenKind = .FloatLit if is_float else .IntLit
-				append(tokens, Token{kind = kind, lexeme = lexeme, line = line, col = start_col})
+				append(tokens, Token{kind = kind, lexeme = lexeme, line = line, col = start_col, byte_offset = start, byte_len = i - start})
 				continue
 			}
 			if c < 0x20 || c == 0x7f {
-				lex_error(filepath, line, start_col, fmt.tprintf("Unexpected control character (byte 0x%02x)", c))
+				lex_error(filepath, line, start_col, fmt.tprintf("Unexpected control character (byte 0x%02x)", c), tok_start, 1)
+			} else {
+				lex_error(filepath, line, start_col, fmt.tprintf("Unexpected character '%c'", c), tok_start, 1)
 			}
-			lex_error(filepath, line, start_col, fmt.tprintf("Unexpected character '%c'", c))
+		}
+
+		// Record exact byte span on punctuation/operator tokens appended in `switch c`
+		for tidx := len_before; tidx < len(tokens^); tidx += 1 {
+			if tokens[tidx].byte_len == 0 {
+				#partial switch tokens[tidx].kind {
+				case .Indent, .Dedent, .Newline, .Eof:
+					tokens[tidx].byte_offset = tok_start
+				case:
+					tokens[tidx].byte_offset = tok_start
+					tokens[tidx].byte_len = i - tok_start
+				}
+			}
 		}
 	}
 
@@ -819,22 +852,23 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 		if len(tokens) > 0 {
 			last_k := tokens[len(tokens) - 1].kind
 			if last_k != .Newline && last_k != .Indent && last_k != .Dedent {
-				append(tokens, Token{kind = .Newline, lexeme = "\n", line = line, col = col})
+				append(tokens, Token{kind = .Newline, lexeme = "\n", line = line, col = col, byte_offset = len(source), byte_len = 0})
 			}
 		}
 		for len(region_stack) > 1 {
 			r := builtin.pop(&region_stack)
 			if r.kind == .Indented {
-				append(tokens, Token{kind = .Dedent, lexeme = "", line = line, col = col})
+				append(tokens, Token{kind = .Dedent, lexeme = "", line = line, col = col, byte_offset = len(source), byte_len = 0})
 			}
 		}
-		append(tokens, Token{kind = .Eof, lexeme = "", line = line, col = col})
+		append(tokens, Token{kind = .Eof, lexeme = "", line = line, col = col, byte_offset = len(source), byte_len = 0})
 	}
 }
 
 parse_escape_rune :: proc(source: string, i: ^int, col: ^int, line: int) -> rune {
 	if i^ >= len(source) {
 		lex_error(current_lex_filepath, line, col^, "Unterminated escape sequence")
+		return 0
 	}
 	esc := source[i^]
 	i^ += 1
@@ -860,6 +894,7 @@ parse_escape_rune :: proc(source: string, i: ^int, col: ^int, line: int) -> rune
 		}
 		if !hex_ok {
 			lex_error(current_lex_filepath, line, esc_col, "Invalid unicode escape: expected '\\u' followed by exactly 4 hex digits")
+			return '?'
 		}
 		hex := source[i^ : i^ + 4]
 		i^ += 4
@@ -896,14 +931,19 @@ lex_string_literal :: proc(source: string, i: ^int, line: ^int, col: ^int, arena
 		}
 	}
 	lex_error(current_lex_filepath, start_line, start_col, "Unterminated string literal")
+	return strings.to_string(b)
 }
 
 lex_char_literal :: proc(source: string, i: ^int, line: int, col: ^int, start_col: int = 0) -> rune {
 	if i^ >= len(source) || source[i^] == '\n' || source[i^] == '\r' {
 		lex_error(current_lex_filepath, line, start_col, "Unterminated char literal")
+		return 0
 	}
 	if source[i^] == '\'' {
+		i^ += 1
+		col^ += 1
 		lex_error(current_lex_filepath, line, start_col, "Empty char literal")
+		return 0
 	}
 	ch := source[i^]
 	i^ += 1
@@ -921,6 +961,7 @@ lex_char_literal :: proc(source: string, i: ^int, line: int, col: ^int, start_co
 	}
 	if i^ >= len(source) || source[i^] != '\'' {
 		lex_error(current_lex_filepath, line, start_col, "Unterminated char literal (expected closing ')")
+		return r
 	}
 	i^ += 1
 	col^ += 1
@@ -962,6 +1003,7 @@ lex_raw_triple_string :: proc(
 		strings.write_byte(&b, ch)
 	}
 	lex_error(filepath, start_line, 0, "Unterminated triple-quoted string literal (missing closing \"\"\")")
+	return strings.to_string(b)
 }
 
 scan_interpolation_expr :: proc(
@@ -1117,6 +1159,7 @@ scan_interpolation_expr :: proc(
 	}
 
 	lex_error(filepath, start_line, 0, "Unterminated '${...}' in string interpolation (missing '}')")
+	return source[expr_start:i^]
 }
 
 lex_interpolated_string :: proc(
@@ -1203,6 +1246,7 @@ lex_interpolated_string :: proc(
 				}
 				i^ += 1 // skip '{'
 				col^ += 1
+				expr_byte_start := i^
 				expr_line, expr_col := line^, col^
 				inner_src := scan_interpolation_expr(source, i, line, col, filepath)
 
@@ -1219,6 +1263,7 @@ lex_interpolated_string :: proc(
 						adj.col += expr_col - 2
 					}
 					adj.line += expr_line - 1
+					adj.byte_offset += expr_byte_start - 1
 					append(tokens, adj)
 				}
 				append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^})
@@ -1231,6 +1276,7 @@ lex_interpolated_string :: proc(
 					append(tokens, Token{kind = .Plus, lexeme = "+", line = line^, col = col^})
 				}
 				id_start := i^
+				id_col := col^
 				for is_alnum(peek(source, i^)) {
 					i^ += 1
 					col^ += 1
@@ -1238,7 +1284,7 @@ lex_interpolated_string :: proc(
 				id_lex := source[id_start:i^]
 				append(tokens, Token{kind = .Ident, lexeme = "__str", line = line^, col = col^})
 				append(tokens, Token{kind = .LParen, lexeme = "(", line = line^, col = col^})
-				append(tokens, Token{kind = .Ident, lexeme = id_lex, line = line^, col = col^})
+				append(tokens, Token{kind = .Ident, lexeme = id_lex, line = line^, col = id_col, byte_offset = id_start, byte_len = i^ - id_start})
 				append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^})
 				part_count += 1
 				continue
@@ -1254,6 +1300,11 @@ lex_interpolated_string :: proc(
 		strings.write_byte(&lit, ch)
 	}
 	lex_error(filepath, start_line, start_col, "Unterminated interpolated string")
+	flush_lit(&lit, &part_count, line^, col^, arena, tokens)
+	if part_count == 0 {
+		append(tokens, Token{kind = .StringLit, lexeme = "", line = line^, col = col^})
+	}
+	append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^})
 }
 
 is_alpha :: proc(c: u8) -> bool {
