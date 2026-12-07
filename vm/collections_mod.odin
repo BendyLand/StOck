@@ -32,6 +32,10 @@ fnv1a_bytes :: proc(raw: []u8) -> u64 {
 }
 
 hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
+	if host_stack_exhausted() {
+		_ = raise_stack_overflow(vm, "value nesting", effective_call_depth_limit(vm), context.temp_allocator)
+		return 0
+	}
 	switch v in d.value {
 	case nil:
 		return 0x517cc1b727220a95
@@ -333,7 +337,9 @@ format_map :: proc(vm: ^VM, m: ^heap.Map, allocator: mem.Allocator) -> string {
 			fmt.sbprint(&b, ", ")
 		}
 		first = false
-		fmt.sbprintf(&b, "%s -> %s", format_data(vm, e.key, allocator), format_data(vm, e.value, allocator))
+		format_data_into(vm, &b, e.key, allocator)
+		fmt.sbprint(&b, " -> ")
+		format_data_into(vm, &b, e.value, allocator)
 	}
 	fmt.sbprint(&b, ")")
 	return strings.to_string(b)
@@ -474,7 +480,7 @@ format_set :: proc(vm: ^VM, s: ^heap.Set, allocator: mem.Allocator) -> string {
 			fmt.sbprint(&b, ", ")
 		}
 		first = false
-		fmt.sbprint(&b, format_data(vm, e.elem, allocator))
+		format_data_into(vm, &b, e.elem, allocator)
 	}
 	fmt.sbprint(&b, ")")
 	return strings.to_string(b)
@@ -537,7 +543,7 @@ handle_collection_module_get_member :: proc(vm: ^VM, tag: string, member: string
 		return false
 	}
 	fmt.eprintfln("Unknown %s member '%s'", tag, member)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 handle_collection_module_invoke :: proc(
@@ -657,7 +663,7 @@ handle_collection_module_invoke :: proc(
 	}
 
 	fmt.eprintfln("Unknown %s method: %s/%d", tag, method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 // ============================================================================
@@ -881,7 +887,7 @@ handle_map_invoke_method :: proc(
 	}
 
 	fmt.eprintfln("Unknown Map method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 eval_set_property :: proc(
@@ -1078,7 +1084,7 @@ handle_set_invoke_method :: proc(
 	}
 
 	fmt.eprintfln("Unknown Set method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 // ============================================================================
@@ -1124,6 +1130,13 @@ invoke_extra_seq_method :: proc(
 			s, r := alloc_set_obj(vm, false)
 			for el in elems do _ = set_add_internal(vm, s, el)
 			return r, true
+		case "toMap":
+			m, r := alloc_map_obj(vm, false)
+			for el in elems {
+				k, v := extract_tuple2(vm, el, allocator)
+				_, _ = map_put_internal(vm, m, k, v)
+			}
+			return r, true
 		case "zipWithIndex":
 			out := make([]types.Data, len(elems), allocator)
 			for el, idx in elems {
@@ -1163,19 +1176,20 @@ invoke_extra_seq_method :: proc(
 			}
 			return wrap_seq_slice(vm, out[:], kind), true
 		case "sorted":
-			out := make([]types.Data, len(elems), allocator)
-			copy(out, elems)
-			// Insertion/merge sort using natural order
-			for i := 1; i < len(out); i += 1 {
-				cur := out[i]
-				j := i - 1
-				for j >= 0 && compare_data_natural(vm, cur, out[j], allocator) < 0 {
-					out[j + 1] = out[j]
-					j -= 1
-				}
-				out[j + 1] = cur
+			ctx := SortCtx{vm = vm, allocator = allocator, elems = elems}
+			perm := stable_sort_indices(&ctx)
+			return wrap_seq_slice(vm, permute_elems(elems, perm, allocator), kind), true
+		case "min", "max":
+			if len(elems) == 0 {
+				fmt.eprintfln("%s on empty sequence", method_name)
+				vm_fatal_exit(vm)
 			}
-			return wrap_seq_slice(vm, out, kind), true
+			best := elems[0]
+			for i in 1 ..< len(elems) {
+				c := compare_data_natural(vm, elems[i], best, allocator)
+				if (method_name == "min" && c < 0) || (method_name == "max" && c > 0) do best = elems[i]
+			}
+			return best, true
 		case "sum":
 			if len(elems) == 0 {
 				return types.data(i64(0), nil), true
@@ -1306,52 +1320,44 @@ invoke_extra_seq_method :: proc(
 				}
 			}
 			return groups_r, true
-		case "sortBy":
+		case "sortBy", "minBy", "maxBy":
 			rm := gc_mark_root_point(vm)
 			defer gc_restore_roots(vm, rm)
 			keys := make([]types.Data, len(elems), allocator)
-			out := make([]types.Data, len(elems), allocator)
-			copy(out, elems)
 			call_arg := [1]types.Data{}
-			for el, idx in out {
+			for el, idx in elems {
 				call_arg[0] = el
 				kv, ok_c := eval_callable_sync(vm, args[0], call_arg[:], allocator)
 				if !ok_c do return types.Data{}, false
 				keys[idx] = kv
 				gc_push_root(vm, kv)
 			}
-			for i := 1; i < len(out); i += 1 {
-				cur_el := out[i]
-				cur_k := keys[i]
-				j := i - 1
-				for j >= 0 && compare_data_natural(vm, cur_k, keys[j], allocator) < 0 {
-					out[j + 1] = out[j]
-					keys[j + 1] = keys[j]
-					j -= 1
+			if method_name != "sortBy" {
+				if len(elems) == 0 {
+					fmt.eprintfln("%s on empty sequence", method_name)
+					vm_fatal_exit(vm)
 				}
-				out[j + 1] = cur_el
-				keys[j + 1] = cur_k
+				best := 0
+				for i in 1 ..< len(elems) {
+					c := compare_data_natural(vm, keys[i], keys[best], allocator)
+					if (method_name == "minBy" && c < 0) || (method_name == "maxBy" && c > 0) do best = i
+				}
+				return elems[best], true
 			}
-			return wrap_seq_slice(vm, out, kind), true
+			ctx := SortCtx{vm = vm, allocator = allocator, elems = elems, keys = keys}
+			perm := stable_sort_indices(&ctx)
+			return wrap_seq_slice(vm, permute_elems(elems, perm, allocator), kind), true
 		case "sortWith":
-			out := make([]types.Data, len(elems), allocator)
-			copy(out, elems)
-			call_args := [2]types.Data{}
-			for i := 1; i < len(out); i += 1 {
-				cur := out[i]
-				j := i - 1
-				for j >= 0 {
-					call_args[0] = cur
-					call_args[1] = out[j]
-					lt_res, ok_c := eval_callable_sync(vm, args[0], call_args[:], allocator)
-					if !ok_c do return types.Data{}, false
-					if !utils.to_bool(lt_res.value) do break
-					out[j + 1] = out[j]
-					j -= 1
-				}
-				out[j + 1] = cur
-			}
-			return wrap_seq_slice(vm, out, kind), true
+			ctx := SortCtx{vm = vm, allocator = allocator, elems = elems, less_fn = args[0], use_fn = true}
+			perm := stable_sort_indices(&ctx)
+			if ctx.failed do return types.Data{}, false
+			return wrap_seq_slice(vm, permute_elems(elems, perm, allocator), kind), true
+		case "takeRight":
+			n := clamp(int(utils.to_int(args[0].value)), 0, len(elems))
+			return wrap_seq_slice(vm, elems[len(elems) - n:], kind), true
+		case "dropRight":
+			n := clamp(int(utils.to_int(args[0].value)), 0, len(elems))
+			return wrap_seq_slice(vm, elems[:len(elems) - n], kind), true
 		}
 	}
 
@@ -1486,5 +1492,81 @@ handle_array_buffer_invoke :: proc(
 	if vm.comptime_aborted || vm.test_failed do return false
 
 	fmt.eprintfln("Unknown ArrayBuffer method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
+}
+
+// ============================================================================
+// Stable O(n log n) merge sort shared by `sorted`, `sortBy`, and `sortWith`
+// ============================================================================
+
+SortCtx :: struct {
+	vm:        ^VM,
+	allocator: mem.Allocator,
+	elems:     []types.Data,
+	keys:      []types.Data, // `sortBy` keys (natural order); nil otherwise
+	less_fn:   types.Data,   // `sortWith` comparator `(a, b) => a < b`
+	use_fn:    bool,
+	failed:    bool,
+}
+
+// True when element `a` must be ordered strictly before element `b`.
+sort_ctx_less :: proc(ctx: ^SortCtx, a, b: int) -> bool {
+	if ctx.failed do return false
+	if ctx.use_fn {
+		call_args := [2]types.Data{ctx.elems[a], ctx.elems[b]}
+		res, ok := eval_callable_sync(ctx.vm, ctx.less_fn, call_args[:], ctx.allocator)
+		if !ok {
+			ctx.failed = true
+			return false
+		}
+		return utils.to_bool(res.value)
+	}
+	if ctx.keys != nil {
+		return compare_data_natural(ctx.vm, ctx.keys[a], ctx.keys[b], ctx.allocator) < 0
+	}
+	return compare_data_natural(ctx.vm, ctx.elems[a], ctx.elems[b], ctx.allocator) < 0
+}
+
+stable_sort_indices :: proc(ctx: ^SortCtx) -> []int {
+	n := len(ctx.elems)
+	src := make([]int, n, ctx.allocator)
+	dst := make([]int, n, ctx.allocator)
+	for i in 0 ..< n do src[i] = i
+	for width := 1; width < n; width *= 2 {
+		for lo := 0; lo < n; lo += 2 * width {
+			mid := min(lo + width, n)
+			hi := min(lo + 2 * width, n)
+			i, j, k := lo, mid, lo
+			for i < mid && j < hi {
+				// Take from the right run only when strictly smaller (keeps the sort stable)
+				if sort_ctx_less(ctx, src[j], src[i]) {
+					dst[k] = src[j]
+					j += 1
+				} else {
+					dst[k] = src[i]
+					i += 1
+				}
+				k += 1
+			}
+			for i < mid {
+				dst[k] = src[i]
+				i += 1
+				k += 1
+			}
+			for j < hi {
+				dst[k] = src[j]
+				j += 1
+				k += 1
+			}
+		}
+		src, dst = dst, src
+		if ctx.failed do break
+	}
+	return src
+}
+
+permute_elems :: proc(elems: []types.Data, perm: []int, allocator: mem.Allocator) -> []types.Data {
+	out := make([]types.Data, len(perm), allocator)
+	for p, idx in perm do out[idx] = elems[p]
+	return out
 }

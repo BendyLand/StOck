@@ -21,6 +21,8 @@ It combines algebraic data types, deep pattern matching, classes and traits, lex
   - Pure expressions and `comptime` blocks execute on a sandboxed VM during compilation and serialize resulting primitives, structs, variants, closures, `List`s, `Map`s, `Set`s, `Bytes`, and compiled `Regex`es directly into `.star` constant pools.
 - **Mark-and-Sweep Garbage Collection**
   - Per-VM mark-and-sweep collector (`vm/gc.odin`) with re-entrant `temp_roots` tracking across native higher-order callbacks, cleanly collecting cyclic object graphs and short-lived closures.
+- **Clean Failure Modes & Located Diagnostics**
+  - Lexer, parser, and type errors report `file:line:col`, then echo the offending source line with a caret. Runaway recursion stops with a `StackOverflowError` and a collapsed backtrace instead of crashing (heap-allocated VM frames; set the limit with `STOCK_MAX_CALL_DEPTH`, default 200,000).
 - **Built-in `@test` Runner**
   - Native `@test` annotations and `std.test` (`Assert`) structural assertions executed in isolated VM instances via `stock test` (on `.st` sources or `.star` archives).
 
@@ -50,6 +52,9 @@ odin build . -o:speed -out:stock
 # Or run directly as an executable script with `#!/usr/bin/env stock` at line 1
 chmod +x path/to/script.st
 ./path/to/script.st [args...]
+
+# Try the bundled log analyzer (text report, or --format csv / --min-level warn / ...)
+./stock examples/logscope.st examples/logscope_sample.log
 
 # Compile to a standalone .star bytecode archive and run it directly
 ./stock --emit -o app.star path/to/program.st
@@ -162,8 +167,8 @@ Open [`docs/index.html`](docs/index.html) in any browser for the full standalone
 ├── heap/              # Heap object definitions & .star constant-pool schemas
 ├── vm/                # Stack VM execution loop, mark-and-sweep GC & built-in stdlib modules
 ├── utils/             # Arena & value conversion utilities
-├── tests/             # Odin core:testing suites, native @test runner & 13 StOck (.st) test suites
-├── examples/          # 35 example StOck programs & multi-file packages
+├── tests/             # Odin core:testing suites, native @test runner & 16 StOck (.st) test suites
+├── examples/          # Example StOck programs, multi-file packages & logscope.st (a ~430-line log analyzer)
 └── docs/index.html    # Standalone offline HTML standard library reference
 ```
 
@@ -174,7 +179,7 @@ Open [`docs/index.html`](docs/index.html) in any browser for the full standalone
 StOck is verified at both the **language level** (`.st` and `.star` suites) and the **compiler/VM host level** (Odin `core:testing` with strict memory-leak tracking):
 
 ```sh
-# 1. Run all 13 StOck language & stdlib suites (.st source + .star archive round-trip)
+# 1. Run all 16 StOck language & stdlib suites (.st source + .star archive round-trip)
 ./run_tests.sh
 
 # 2. Run Odin compiler, serializer, and VM suites with leak/bad-free detection

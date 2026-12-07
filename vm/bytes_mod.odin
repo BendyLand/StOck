@@ -198,7 +198,7 @@ handle_result_invoke_method :: proc(
 	}
 
 	fmt.eprintfln("Unknown Result method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 handle_error_variant_member :: proc(
@@ -310,7 +310,7 @@ handle_bytes_module_get_member :: proc(vm: ^VM, member: string, allocator: mem.A
 		return false
 	}
 	fmt.eprintfln("Unknown Bytes module member '%s'", member)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 handle_bytes_module_invoke :: proc(
@@ -382,7 +382,7 @@ handle_bytes_module_invoke :: proc(
 	}
 
 	fmt.eprintfln("Unknown Bytes module method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 eval_bytes_property :: proc(
@@ -727,5 +727,5 @@ handle_bytes_invoke_method :: proc(
 	}
 
 	fmt.eprintfln("Unknown Bytes method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }

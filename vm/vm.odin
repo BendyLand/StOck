@@ -16,8 +16,6 @@ import "../ops"
 import "../types"
 import "../utils"
 
-MAX_STACK_SIZE :: 4096
-CALL_STACK_LIMIT :: 1024
 STACK_LIMIT :: 4096
 
 CallFrame :: struct {
@@ -26,6 +24,9 @@ CallFrame :: struct {
 	slots:     [dynamic]types.Data,
 	env:       ^heap.Closure,
 	env_ref:   i64,
+	// pc + 1 of the instruction in the caller frame that re-entered the
+	// interpreter from native code (0 = not a native re-entry). Used for backtraces.
+	native_caller_pc: int,
 }
 
 VM :: struct {
@@ -60,13 +61,12 @@ VM :: struct {
 	test_mode:             bool,
 	test_failed:           bool,
 	test_failure_msg:      string,
+	max_call_depth:        int, // 0 = resolve lazily (DEFAULT_MAX_CALL_DEPTH / STOCK_MAX_CALL_DEPTH)
+	max_operand_depth:     int,
 }
 
 push :: proc(vm: ^VM, val: types.Data) {
-	if vm.sp >= MAX_STACK_SIZE {
-		fmt.eprintln("VM operand stack overflow")
-		os.exit(1)
-	}
+	// Operand-stack overflow is detected (with a backtrace) by `check_stack_limits` at the next step.
 	if vm.sp >= len(vm.stack) {
 		append(&vm.stack, val)
 	} else {
@@ -127,14 +127,14 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 			return true
 		}
 		fmt.eprintfln("Struct %s does not define 'apply'", x.type_name)
-		os.exit(1)
+		vm_fatal_exit(vm)
 	case ^heap.Array:
 		assert_msg(arity == 1, "Array indexing expects 1 argument", vm, allocator)
 		idx := int(utils.to_int(pop(vm, allocator).value))
 		_ = pop(vm, allocator)
 		if idx < 0 || idx >= len(x) {
 			fmt.eprintfln("Array index out of bounds: %d", idx)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		}
 		push(vm, x[idx])
 		return false
@@ -144,7 +144,7 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		_ = pop(vm, allocator)
 		if idx < 0 || idx >= len(x) {
 			fmt.eprintfln("List index out of bounds: %d", idx)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		}
 		push(vm, x[idx])
 		return false
@@ -154,7 +154,7 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		_ = pop(vm, allocator)
 		if idx < 0 || idx >= len(x) {
 			fmt.eprintfln("Bytes index out of bounds: %d", idx)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		}
 		push(vm, types.data(i64(x[idx]), nil))
 		return false
@@ -164,7 +164,7 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		_ = pop(vm, allocator)
 		if idx < 0 || idx >= len(x.elems) {
 			fmt.eprintfln("ArrayBuffer index out of bounds: %d", idx)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		}
 		push(vm, x.elems[idx])
 		return false
@@ -188,7 +188,7 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		_ = pop(vm, allocator)
 		if idx < 0 || idx >= x.count {
 			fmt.eprintfln("Deque index out of bounds: %d", idx)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		}
 		push(vm, deque_get(x, idx))
 		return false
@@ -206,10 +206,10 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 			return handle_time_or_datetime_invoke(vm, x.tag, "apply", arity, allocator)
 		}
 		fmt.eprintln("CallValue unsupported variant object")
-		os.exit(1)
+		vm_fatal_exit(vm)
 	case:
 		fmt.eprintln("CallValue unsupported heap object")
-		os.exit(1)
+		vm_fatal_exit(vm)
 	}
 	return false
 }
@@ -337,11 +337,12 @@ eval_callable_sync :: proc(
 		push(vm, a)
 	}
 	append(&vm.frames, CallFrame{
-		return_pc = sentinel_pc,
-		ret_sp    = -1,
-		slots     = make([dynamic]types.Data, 0),
-		env       = closure,
-		env_ref   = ref,
+		return_pc        = sentinel_pc,
+		ret_sp           = -1,
+		slots            = make([dynamic]types.Data, 0),
+		env              = closure,
+		env_ref          = ref,
+		native_caller_pc = saved_pc + 1,
 	})
 	vm.pc = int(closure.func_pc)
 
@@ -376,9 +377,10 @@ eval_method_sync :: proc(
 
 	push(vm, receiver)
 	append(&vm.frames, CallFrame{
-		return_pc = sentinel_pc,
-		ret_sp    = -1,
-		slots     = make([dynamic]types.Data, 0),
+		return_pc        = sentinel_pc,
+		ret_sp           = -1,
+		slots            = make([dynamic]types.Data, 0),
+		native_caller_pc = saved_pc + 1,
 	})
 	vm.pc = target_pc
 
@@ -425,6 +427,14 @@ run_vm :: proc(vm: ^VM, allocator: mem.Allocator) {
 }
 
 step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
+	if len(vm.frames) > vm.max_call_depth || vm.sp > vm.max_operand_depth {
+		if check_stack_limits(vm, allocator) {
+			return true
+		}
+	}
+	if host_stack_exhausted() {
+		return raise_stack_overflow(vm, "native callback nesting", effective_call_depth_limit(vm), allocator)
+	}
 	if vm.gc_inhibit == 0 && len(vm.heap.objects) >= vm.gc_threshold {
 		collect_garbage(vm)
 	}
@@ -479,7 +489,7 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				push(vm, types.data(-utils.to_float(val.value), nil))
 			} else {
 				fmt.eprintfln("Unsupported Neg on type '%v'", val.kind)
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 		case .Not:
 			val := pop(vm, allocator)
@@ -540,7 +550,7 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			is_mixed_num := (lhs.kind == i64 || lhs.kind == f64) && (rhs.kind == i64 || rhs.kind == f64) && lhs.kind != rhs.kind
 			if lhs.kind != rhs.kind && !is_mixed_num {
 				fmt.eprintfln("Invalid comparison: '%v' (%v) and '%v' (%v)", lhs.value, lhs.kind, rhs.value, rhs.kind)
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			result := false
 			if is_mixed_num || lhs.kind == f64 {
@@ -581,7 +591,7 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				}
 			} else {
 				fmt.eprintfln("Unsupported relational operation '%v' on type '%v'", op, lhs.kind)
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			push(vm, types.data(result, nil))
 		case .And:
@@ -605,7 +615,7 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					record_user_assertion_failure(vm, fmt.aprintf("Type mismatch in '%v' between %v and %v", op, lhs.kind, rhs.kind, allocator = allocator), allocator)
 					return true
 				}
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			push(vm, res)
 		case .Sqrt:
@@ -695,20 +705,12 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				return false
 			}
 		case .Call:
-			if len(vm.frames) >= CALL_STACK_LIMIT {
-				fmt.eprintln("Call stack overflow")
-				os.exit(1)
-			}
 			operand := instr.operand.?
 			addr := utils.to_int(operand.value)
 			append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = make([dynamic]types.Data, 0)})
 			vm.pc = int(addr)
 			return false
 		case .CallClosure:
-			if len(vm.frames) >= CALL_STACK_LIMIT {
-				fmt.eprintln("Call stack overflow")
-				os.exit(1)
-			}
 			closure_val := pop(vm, allocator)
 			ref, ok := utils.to_ref(closure_val.value)
 			assert_msg(ok, "CallClosure target is not a heap reference", vm, allocator)
@@ -1070,19 +1072,19 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				index := utils.to_int(head)
 				if index < 0 || index >= i64(len(x)) {
 					fmt.eprintfln("Array index out of bounds: %d", index)
-					os.exit(1)
+					vm_fatal_exit(vm)
 				}
 				push(vm, x[index])
 			case ^heap.List:
 				index := utils.to_int(head)
 				if index < 0 || index >= i64(len(x)) {
 					fmt.eprintfln("List index out of bounds: %d", index)
-					os.exit(1)
+					vm_fatal_exit(vm)
 				}
 				push(vm, x[index])
 			case:
 				fmt.eprintln("Invalid field access")
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 		case .SetField:
 			value := pop(vm, allocator)
@@ -1092,7 +1094,7 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			obj, exists := vm.heap.objects[ref]
 			if !exists {
 				fmt.eprintfln("Invalid heap reference: %d", ref)
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			#partial switch x in obj {
 			case ^heap.Map:
@@ -1106,12 +1108,12 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				index := utils.to_int(key_data.value)
 				if index < 0 || index >= i64(len(x)) {
 					fmt.eprintfln("Array index out of bounds: %d", index)
-					os.exit(1)
+					vm_fatal_exit(vm)
 				}
 				x[index] = value
 			case:
 				fmt.eprintfln("Object at %d does not support SetField", ref)
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 		case .GetMember:
 			assert_msg(instr.operand != nil, "GetMember requires member name", vm, allocator)
@@ -1155,7 +1157,7 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				s := utils.to_string(target.value)
 				if index < 0 || index >= len(s) {
 					fmt.eprintfln("String index out of bounds: %d", index)
-					os.exit(1)
+					vm_fatal_exit(vm)
 				}
 				push(vm, types.data(rune(s[index]), nil))
 			} else {
@@ -1167,50 +1169,50 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				case ^heap.Array:
 					if index < 0 || index >= len(x) {
 						fmt.eprintfln("Array index out of bounds: %d", index)
-						os.exit(1)
+						vm_fatal_exit(vm)
 					}
 					push(vm, x[index])
 				case ^heap.List:
 					if index < 0 || index >= len(x) {
 						fmt.eprintfln("List index out of bounds: %d", index)
-						os.exit(1)
+						vm_fatal_exit(vm)
 					}
 					push(vm, x[index])
 				case ^heap.Bytes:
 					if index < 0 || index >= len(x) {
 						fmt.eprintfln("Bytes index out of bounds: %d", index)
-						os.exit(1)
+						vm_fatal_exit(vm)
 					}
 					push(vm, types.data(i64(x[index]), nil))
 				case ^heap.ArrayBuffer:
 					if index < 0 || index >= len(x.elems) {
 						fmt.eprintfln("ArrayBuffer index out of bounds: %d", index)
-						os.exit(1)
+						vm_fatal_exit(vm)
 					}
 					push(vm, x.elems[index])
 				case ^heap.Deque:
 					if index < 0 || index >= x.count {
 						fmt.eprintfln("Deque index out of bounds: %d", index)
-						os.exit(1)
+						vm_fatal_exit(vm)
 					}
 					push(vm, deque_get(x, index))
 				case ^heap.Set:
 					set_ensure_dense(vm, x)
 					if index < 0 || index >= len(x.elems) {
 						fmt.eprintfln("Set index out of bounds: %d", index)
-						os.exit(1)
+						vm_fatal_exit(vm)
 					}
 					push(vm, x.elems[index].elem)
 				case ^heap.Map:
 					map_ensure_dense(vm, x)
 					if index < 0 || index >= len(x.entries) {
 						fmt.eprintfln("Map index out of bounds: %d", index)
-						os.exit(1)
+						vm_fatal_exit(vm)
 					}
 					push(vm, alloc_tuple2(vm, x.entries[index].key, x.entries[index].value))
 				case:
 					fmt.eprintln("GetIndex unsupported heap object")
-					os.exit(1)
+					vm_fatal_exit(vm)
 				}
 			}
 		case .SetIndex:
@@ -1225,28 +1227,28 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				index := int(utils.to_int(key_or_idx.value))
 				if index < 0 || index >= len(x) {
 					fmt.eprintfln("SetIndex array out of bounds: %d", index)
-					os.exit(1)
+					vm_fatal_exit(vm)
 				}
 				x[index] = value
 			case ^heap.ArrayBuffer:
 				index := int(utils.to_int(key_or_idx.value))
 				if index < 0 || index >= len(x.elems) {
 					fmt.eprintfln("SetIndex ArrayBuffer out of bounds: %d", index)
-					os.exit(1)
+					vm_fatal_exit(vm)
 				}
 				x.elems[index] = value
 			case ^heap.Deque:
 				index := int(utils.to_int(key_or_idx.value))
 				if index < 0 || index >= x.count {
 					fmt.eprintfln("SetIndex Deque out of bounds: %d", index)
-					os.exit(1)
+					vm_fatal_exit(vm)
 				}
 				deque_set(x, index, value)
 			case ^heap.Bytes:
 				index := int(utils.to_int(key_or_idx.value))
 				if index < 0 || index >= len(x) {
 					fmt.eprintfln("SetIndex Bytes out of bounds: %d", index)
-					os.exit(1)
+					vm_fatal_exit(vm)
 				}
 				x[index] = coerce_byte_val(value)
 			case ^heap.Map:
@@ -1263,9 +1265,10 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					push(vm, key_or_idx)
 					push(vm, value)
 					append(&vm.frames, CallFrame{
-						return_pc = sentinel_pc,
-						ret_sp    = -1,
-						slots     = make([dynamic]types.Data, 0),
+						return_pc        = sentinel_pc,
+						ret_sp           = -1,
+						slots            = make([dynamic]types.Data, 0),
+						native_caller_pc = saved_pc + 1,
 					})
 					vm.pc = pc_addr
 					for len(vm.frames) > target_depth && vm.pc < sentinel_pc {
@@ -1284,11 +1287,11 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					_ = pop(vm, allocator)
 				} else {
 					fmt.eprintfln("Struct %s does not define 'update'", x.type_name)
-					os.exit(1)
+					vm_fatal_exit(vm)
 				}
 			case:
 				fmt.eprintln("SetIndex unsupported heap object")
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 		case .Len:
 			target := pop(vm, allocator)
@@ -1329,18 +1332,18 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					push(vm, types.data(i64(len(x.fields)), nil))
 				case:
 					fmt.eprintln("Len unsupported on heap object")
-					os.exit(1)
+					vm_fatal_exit(vm)
 				}
 			} else {
 				fmt.eprintln("Len unsupported on value")
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 		case .StrCharAt:
 			idx := int(utils.to_int(pop(vm, allocator).value))
 			s := utils.to_string(pop(vm, allocator).value)
 			if idx < 0 || idx >= len(s) {
 				fmt.eprintfln("StrCharAt index out of bounds: %d (len %d)", idx, len(s))
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			push(vm, types.data(rune(s[idx]), nil))
 		case .StrSlice:
@@ -1349,7 +1352,7 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			s := utils.to_string(pop(vm, allocator).value)
 			if start_idx < 0 || end_idx < start_idx || end_idx > len(s) {
 				fmt.eprintfln("StrSlice bounds error: [%d:%d] (len %d)", start_idx, end_idx, len(s))
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			push(vm, types.data(s[start_idx:end_idx], allocator))
 		case .ToString:
@@ -1392,7 +1395,7 @@ step_vm :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				res = parsed
 			case:
 				fmt.eprintfln("Cannot convert %v to float", val.kind)
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			push(vm, types.data(res, nil))
 		case .Noop:
@@ -1586,19 +1589,19 @@ handle_seq_property :: proc(vm: ^VM, elems: []types.Data, is_array: bool, member
 	case "head":
 		if n == 0 {
 			fmt.eprintln("head on empty sequence")
-			os.exit(1)
+			vm_fatal_exit(vm)
 		}
 		return elems[0], true
 	case "last":
 		if n == 0 {
 			fmt.eprintln("last on empty sequence")
-			os.exit(1)
+			vm_fatal_exit(vm)
 		}
 		return elems[n - 1], true
 	case "tail":
 		if n == 0 {
 			fmt.eprintln("tail on empty sequence")
-			os.exit(1)
+			vm_fatal_exit(vm)
 		}
 		return make_array_from_slice(vm, elems[1:]) if is_array else make_list_from_slice(vm, elems[1:]), true
 	case "reverse":
@@ -1623,6 +1626,16 @@ handle_seq_property :: proc(vm: ^VM, elems: []types.Data, is_array: bool, member
 		return make_list_from_slice(vm, elems), true
 	case "toArray":
 		return make_array_from_slice(vm, elems), true
+	case "headOption":
+		return alloc_some_variant(vm, elems[0]) if n > 0 else alloc_none_variant(vm), true
+	case "lastOption":
+		return alloc_some_variant(vm, elems[n - 1]) if n > 0 else alloc_none_variant(vm), true
+	case "init":
+		if n == 0 {
+			fmt.eprintln("init on empty sequence")
+			vm_fatal_exit(vm)
+		}
+		return make_array_from_slice(vm, elems[:n - 1]) if is_array else make_list_from_slice(vm, elems[:n - 1]), true
 	}
 	return types.Data{}, false
 }
@@ -1642,7 +1655,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			return false
 		}
 		fmt.eprintfln("Unknown Char member: %s", member)
-		os.exit(1)
+		vm_fatal_exit(vm)
 	}
 	if receiver.kind == string {
 		s := utils.to_string(receiver.value)
@@ -1668,7 +1681,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			return false
 		}
 		fmt.eprintfln("Unknown String member: %s", member)
-		os.exit(1)
+		vm_fatal_exit(vm)
 	}
 	if receiver.kind == types.ref {
 		ref := i64(receiver.value.(types.ref))
@@ -1689,7 +1702,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				return false
 			}
 			fmt.eprintfln("Unknown List member: %s", member)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case ^heap.Array:
 			if member == "toString" {
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
@@ -1704,14 +1717,14 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				return false
 			}
 			fmt.eprintfln("Unknown Array member: %s", member)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case ^heap.Bytes:
 			if val_b, ok_b := eval_bytes_property(vm, receiver, x, member, allocator); ok_b {
 				push(vm, val_b)
 				return false
 			}
 			fmt.eprintfln("Unknown Bytes member: %s", member)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case ^heap.ArrayBuffer:
 			if member == "toString" {
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
@@ -1738,7 +1751,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				return false
 			}
 			fmt.eprintfln("Unknown ArrayBuffer member: %s", member)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case ^heap.Map:
 			if val_m, ok_m := eval_map_property(vm, receiver, x, member, allocator); ok_m {
 				push(vm, val_m)
@@ -1754,7 +1767,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				return false
 			}
 			fmt.eprintfln("Unknown Set member: %s", member)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case ^heap.Deque:
 			if val_dq, ok_dq := eval_deque_property(vm, receiver, x, member, allocator); ok_dq {
 				push(vm, val_dq)
@@ -1770,7 +1783,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				return false
 			}
 			fmt.eprintfln("Unknown Deque member: %s", member)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case ^heap.PriorityQueue:
 			if val_pq, ok_pq := eval_priority_queue_property(vm, receiver, x, member, allocator); ok_pq {
 				if vm.comptime_aborted do return false
@@ -1778,35 +1791,35 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				return false
 			}
 			fmt.eprintfln("Unknown PriorityQueue member: %s", member)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case ^heap.StringBuilder:
 			if val_sb, ok_sb := eval_string_builder_property(vm, x, member, allocator); ok_sb {
 				push(vm, val_sb)
 				return false
 			}
 			fmt.eprintfln("Unknown StringBuilder member: %s", member)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case ^heap.Regex:
 			if val_re, ok_re := eval_regex_property(vm, receiver, x, member, allocator); ok_re {
 				push(vm, val_re)
 				return false
 			}
 			fmt.eprintfln("Unknown Regex member: %s", member)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case ^heap.FileHandle:
 			if val_fh, ok_fh := eval_file_property(vm, receiver, x, member, allocator); ok_fh {
 				push(vm, val_fh)
 				return false
 			}
 			fmt.eprintfln("Unknown File member: %s", member)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case ^heap.ChildProcess:
 			if val_cp, ok_cp := eval_child_process_property(vm, receiver, x, member, allocator); ok_cp {
 				push(vm, val_cp)
 				return false
 			}
 			fmt.eprintfln("Unknown ChildProcess member: %s", member)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case ^heap.Struct:
 			if val, has_field := x.fields[member]; has_field {
 				push(vm, val)
@@ -1831,7 +1844,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				return false
 			}
 			fmt.eprintfln("Unknown member '%s' on %s", member, x.type_name)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case ^heap.Variant:
 			if is_io_variant_tag(x.tag) {
 				return handle_io_get_member(vm, receiver, x, member, allocator)
@@ -1858,7 +1871,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 					return false
 				}
 				fmt.eprintfln("Unknown Sys member '%s'", member)
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			if x.tag == "Process#Module" {
 				if member == "toString" {
@@ -1866,7 +1879,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 					return false
 				}
 				fmt.eprintfln("Unknown Process member '%s'", member)
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			if x.tag == "Time#Module" || x.tag == "DateTime#Module" {
 				return handle_time_or_datetime_get_member(vm, x.tag, member, allocator)
@@ -1894,7 +1907,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 					return false
 				}
 				fmt.eprintfln("Unknown Result member '%s'", member)
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			// 1. Tuple `._1`, `._2`, ...
 			if x.tag == "$Tuple" {
@@ -1948,6 +1961,9 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 					assert_msg(short == "Some" && len(x.fields) == 1, "Option.get on None", vm, allocator)
 					push(vm, x.fields[0])
 					return false
+				case "toList":
+					push(vm, make_list_from_slice(vm, x.fields[:1] if short == "Some" && len(x.fields) == 1 else nil))
+					return false
 				}
 			}
 			if member == "toString" {
@@ -1955,14 +1971,14 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				return false
 			}
 			fmt.eprintfln("Unknown Variant member '%s' on %s", member, x.tag)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		case:
 			if member == "toString" {
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 				return false
 			}
 			fmt.eprintfln("Unsupported GetMember '%s'", member)
-			os.exit(1)
+			vm_fatal_exit(vm)
 		}
 	}
 	if member == "toString" {
@@ -1970,7 +1986,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 		return false
 	}
 	fmt.eprintfln("Cannot access member '%s' on '%v'", member, receiver.kind)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 invoke_seq_method :: proc(
@@ -2251,7 +2267,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				return dispatch_call_value(vm, arity, allocator)
 			}
 			fmt.eprintfln("Unknown method '%s' on %s", method_name, x.type_name)
-			os.exit(1)
+			vm_fatal_exit(vm)
 
 		case ^heap.Variant:
 			if is_io_variant_tag(x.tag) {
@@ -2349,10 +2365,44 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 					case "toString":
 						push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 						return false
+					case "toList":
+						if short == "Some" && len(x.fields) == 1 {
+							push(vm, make_list_from_slice(vm, x.fields[:1]))
+						} else {
+							push(vm, make_list_from_slice(vm, nil))
+						}
+						return false
 					}
 				}
 				if arity == 1 {
 					switch method_name {
+					case "forall", "exists":
+						if short == "None" {
+							push(vm, types.data(method_name == "forall", nil))
+							return false
+						}
+						gc_mark := gc_mark_root_point(vm)
+						defer gc_restore_roots(vm, gc_mark)
+						gc_push_root(vm, receiver)
+						call_arg := [1]types.Data{x.fields[0]}
+						verdict, ok_c := eval_callable_sync(vm, args[0], call_arg[:], allocator)
+						if !ok_c do return false
+						push(vm, types.data(utils.to_bool(verdict.value), nil))
+						return false
+					case "foreach":
+						if short == "Some" {
+							gc_mark := gc_mark_root_point(vm)
+							defer gc_restore_roots(vm, gc_mark)
+							gc_push_root(vm, receiver)
+							call_arg := [1]types.Data{x.fields[0]}
+							_, ok_c := eval_callable_sync(vm, args[0], call_arg[:], allocator)
+							if !ok_c do return false
+						}
+						push(vm, types.data(nil, nil))
+						return false
+					case "orElse":
+						push(vm, receiver if short == "Some" else args[0])
+						return false
 					case "getOrElse":
 						push(vm, x.fields[0] if short == "Some" && len(x.fields) == 1 else args[0])
 						return false
@@ -2392,7 +2442,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 					}
 				}
 				fmt.eprintfln("Unknown Option method: %s/%d", method_name, arity)
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			if arity == 0 && method_name == "toString" {
 				_ = pop(vm, allocator)
@@ -2400,7 +2450,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				return false
 			}
 			fmt.eprintfln("Unknown Variant method '%s' on %s", method_name, x.tag)
-			os.exit(1)
+			vm_fatal_exit(vm)
 
 		case ^heap.List:
 			args := make([]types.Data, arity, allocator)
@@ -2423,7 +2473,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			}
 			if vm.comptime_aborted || vm.test_failed do return false
 			fmt.eprintfln("Unknown List method: %s/%d", method_name, arity)
-			os.exit(1)
+			vm_fatal_exit(vm)
 
 		case ^heap.Array:
 			args := make([]types.Data, arity, allocator)
@@ -2446,7 +2496,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			}
 			if vm.comptime_aborted || vm.test_failed do return false
 			fmt.eprintfln("Unknown Array method: %s/%d", method_name, arity)
-			os.exit(1)
+			vm_fatal_exit(vm)
 
 		case ^heap.Bytes:
 			return handle_bytes_invoke_method(vm, receiver, x, method_name, arity, allocator)
@@ -2510,7 +2560,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			idx := int(utils.to_int(args[0].value))
 			if idx < 0 || idx >= len(s) {
 				fmt.eprintfln("String.charAt out of bounds: %d", idx)
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			push(vm, types.data(rune(s[idx]), nil))
 			return false
@@ -2519,7 +2569,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			end_idx := int(utils.to_int(args[1].value))
 			if start_idx < 0 || end_idx < start_idx || end_idx > len(s) {
 				fmt.eprintfln("String.substring out of bounds: [%d:%d]", start_idx, end_idx)
-				os.exit(1)
+				vm_fatal_exit(vm)
 			}
 			push(vm, types.data(s[start_idx:end_idx], allocator))
 			return false
@@ -2553,7 +2603,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			return false
 		}
 		fmt.eprintfln("Unknown String method: %s/%d", method_name, arity)
-		os.exit(1)
+		vm_fatal_exit(vm)
 	}
 
 	if rec.kind == i64 && arity == 1 && (method_name == "until" || method_name == "to") {
@@ -2573,10 +2623,14 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 	}
 
 	fmt.eprintfln("Cannot invoke method '%s'/%d on '%v'", method_name, arity, rec.kind)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
+	if host_stack_exhausted() {
+		_ = raise_stack_overflow(vm, "value nesting", effective_call_depth_limit(vm), context.temp_allocator)
+		return false
+	}
 	if lhs.kind != rhs.kind {
 		return false
 	}
@@ -2693,213 +2747,249 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 }
 
 format_data :: proc(vm: ^VM, val: types.Data, allocator: mem.Allocator) -> string {
+	b := strings.builder_make(allocator)
+	format_data_into(vm, &b, val, allocator)
+	return strings.to_string(b)
+}
+
+// Streams `val`'s display form into `b` (no intermediate per-level strings, so deep
+// structures format in linear time). Fails with a clean StackOverflowError instead
+// of exhausting the host stack on pathologically deep values.
+format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocator: mem.Allocator) {
+	if host_stack_exhausted() {
+		_ = raise_stack_overflow(vm, "value nesting", effective_call_depth_limit(vm), allocator)
+		strings.write_string(b, "...")
+		return
+	}
 	switch v in val.value {
 	case nil:
-		return strings.clone("()", allocator)
+		strings.write_string(b, strings.clone("()", allocator))
+		return
 	case string:
-		return strings.clone(v, allocator)
+		strings.write_string(b, strings.clone(v, allocator))
+		return
 	case i64:
-		return fmt.aprintf("%d", v, allocator = allocator)
+		strings.write_string(b, fmt.aprintf("%d", v, allocator = allocator))
+		return
 	case f64:
 		if math.is_nan(v) {
-			return strings.clone("NaN", allocator)
+			strings.write_string(b, strings.clone("NaN", allocator))
+			return
 		}
 		if math.is_inf(v, 1) {
-			return strings.clone("Infinity", allocator)
+			strings.write_string(b, strings.clone("Infinity", allocator))
+			return
 		}
 		if math.is_inf(v, -1) {
-			return strings.clone("-Infinity", allocator)
+			strings.write_string(b, strings.clone("-Infinity", allocator))
+			return
 		}
 		raw := fmt.aprintf("%v", v, allocator = allocator)
 		if !strings.contains_any(raw, ".eE") {
-			return fmt.aprintf("%s.0", raw, allocator = allocator)
+			strings.write_string(b, fmt.aprintf("%s.0", raw, allocator = allocator))
+			return
 		}
-		return raw
+		strings.write_string(b, raw)
+		return
 	case bool:
-		return strings.clone("true" if v else "false", allocator)
+		strings.write_string(b, strings.clone("true" if v else "false", allocator))
+		return
 	case rune:
 		buf := [1]rune{v}
-		return utf8.runes_to_string(buf[:], allocator)
+		strings.write_string(b, utf8.runes_to_string(buf[:], allocator))
+		return
 	case types.ref:
 		obj, ok := vm.heap.objects[i64(v)]
 		if !ok {
-			return fmt.aprintf("<ref:%d>", i64(v), allocator = allocator)
+			strings.write_string(b, fmt.aprintf("<ref:%d>", i64(v), allocator = allocator))
+			return
 		}
 		switch x in obj {
 		case ^heap.Variant:
 			if is_io_variant_tag(x.tag) {
-				return strings.clone(format_io_variant(vm, x), allocator)
+				strings.write_string(b, strings.clone(format_io_variant(vm, x), allocator))
+				return
 			}
 			if is_math_variant_tag(x.tag) {
-				return strings.clone("Math", allocator)
+				strings.write_string(b, strings.clone("Math", allocator))
+				return
 			}
 			if is_bytes_module_tag(x.tag) {
-				return strings.clone("Bytes", allocator)
+				strings.write_string(b, strings.clone("Bytes", allocator))
+				return
 			}
 			if is_collection_module_tag(x.tag) || is_utils_module_tag(x.tag) || is_path_or_fs_module_tag(x.tag) || is_sys_process_time_module_tag(x.tag) {
-				return strings.clone(x.tag[:strings.index_byte(x.tag, '#')], allocator)
+				strings.write_string(b, strings.clone(x.tag[:strings.index_byte(x.tag, '#')], allocator))
+				return
 			}
 			if err_prefix, is_emod := is_error_module_tag(x.tag); is_emod {
-				return strings.clone(err_prefix, allocator)
+				strings.write_string(b, strings.clone(err_prefix, allocator))
+				return
 			}
 			if x.tag == "$Tuple" {
-				b := strings.builder_make(allocator)
-				fmt.sbprint(&b, "(")
+				fmt.sbprint(b, "(")
 				for i in 0 ..< len(x.fields) {
 					if i > 0 {
-						fmt.sbprint(&b, ", ")
+						fmt.sbprint(b, ", ")
 					}
-					fmt.sbprint(&b, format_data(vm, x.fields[i], allocator))
+					format_data_into(vm, b, x.fields[i], allocator)
 				}
-				fmt.sbprint(&b, ")")
-				return strings.to_string(b)
+				fmt.sbprint(b, ")")
+				return
 			}
 			if enum_owner, has_enum := variant_enum_owner(x.tag); has_enum {
 				p_key := fmt.aprintf("enum$%s.$get$toString", enum_owner, allocator = allocator)
 				if pc_addr, has_p := vm.methods[p_key]; has_p {
 					if custom, ok_c := eval_method_sync(vm, pc_addr, val, allocator); ok_c && custom.kind == string {
-						return utils.to_string(custom.value)
+						strings.write_string(b, utils.to_string(custom.value))
+						return
 					}
 				}
 				m_key := fmt.aprintf("enum$%s.toString", enum_owner, allocator = allocator)
 				if pc_addr, has_m := vm.methods[m_key]; has_m {
 					if custom, ok_c := eval_method_sync(vm, pc_addr, val, allocator); ok_c && custom.kind == string {
-						return utils.to_string(custom.value)
+						strings.write_string(b, utils.to_string(custom.value))
+						return
 					}
 				}
 			}
 			disp_tag := variant_short_tag(x.tag)
 			if len(x.fields) == 0 {
-				return strings.clone(disp_tag, allocator)
+				strings.write_string(b, strings.clone(disp_tag, allocator))
+				return
 			}
-			b := strings.builder_make(allocator)
-			fmt.sbprintf(&b, "%s(", disp_tag)
+			fmt.sbprintf(b, "%s(", disp_tag)
 			for i in 0 ..< len(x.fields) {
 				if i > 0 {
-					fmt.sbprint(&b, ", ")
+					fmt.sbprint(b, ", ")
 				}
-				fmt.sbprint(&b, format_data(vm, x.fields[i], allocator))
+				format_data_into(vm, b, x.fields[i], allocator)
 			}
-			fmt.sbprint(&b, ")")
-			return strings.to_string(b)
+			fmt.sbprint(b, ")")
+			return
 		case ^heap.Struct:
 			p_key := fmt.aprintf("%s.$get$toString", x.type_name, allocator = allocator)
 			if pc_addr, has_p := vm.methods[p_key]; has_p {
 				if custom, ok_c := eval_method_sync(vm, pc_addr, val, allocator); ok_c && custom.kind == string {
-					return utils.to_string(custom.value)
+					strings.write_string(b, utils.to_string(custom.value))
+					return
 				}
 			}
 			m_key := fmt.aprintf("%s.toString", x.type_name, allocator = allocator)
 			if pc_addr, has_m := vm.methods[m_key]; has_m {
 				if custom, ok_c := eval_method_sync(vm, pc_addr, val, allocator); ok_c && custom.kind == string {
-					return utils.to_string(custom.value)
+					strings.write_string(b, utils.to_string(custom.value))
+					return
 				}
 			}
 			if fcsv_data, is_case := x.fields["$fields"]; is_case {
 				fcsv := utils.to_string(fcsv_data.value)
-				b := strings.builder_make(allocator)
-				fmt.sbprintf(&b, "%s(", short_type_name(x.type_name))
+				fmt.sbprintf(b, "%s(", short_type_name(x.type_name))
 				if fcsv != "" {
 					fnames := strings.split(fcsv, ",", allocator)
 					for fname, idx in fnames {
 						if idx > 0 {
-							fmt.sbprint(&b, ", ")
+							fmt.sbprint(b, ", ")
 						}
 						if fv, has_f := x.fields[fname]; has_f {
-							fmt.sbprint(&b, format_data(vm, fv, allocator))
+							format_data_into(vm, b, fv, allocator)
 						}
 					}
 				}
-				fmt.sbprint(&b, ")")
-				return strings.to_string(b)
+				fmt.sbprint(b, ")")
+				return
 			}
-			return fmt.aprintf("%s(...)", short_type_name(x.type_name), allocator = allocator)
+			strings.write_string(b, fmt.aprintf("%s(...)", short_type_name(x.type_name), allocator = allocator))
+			return
 		case ^heap.List:
-			b := strings.builder_make(allocator)
-			fmt.sbprint(&b, "List(")
+			fmt.sbprint(b, "List(")
 			for i in 0 ..< len(x) {
 				if i > 0 {
-					fmt.sbprint(&b, ", ")
+					fmt.sbprint(b, ", ")
 				}
-				fmt.sbprint(&b, format_data(vm, x[i], allocator))
+				format_data_into(vm, b, x[i], allocator)
 			}
-			fmt.sbprint(&b, ")")
-			return strings.to_string(b)
+			fmt.sbprint(b, ")")
+			return
 		case ^heap.Array:
-			b := strings.builder_make(allocator)
-			fmt.sbprint(&b, "Array(")
+			fmt.sbprint(b, "Array(")
 			for i in 0 ..< len(x) {
 				if i > 0 {
-					fmt.sbprint(&b, ", ")
+					fmt.sbprint(b, ", ")
 				}
-				fmt.sbprint(&b, format_data(vm, x[i], allocator))
+				format_data_into(vm, b, x[i], allocator)
 			}
-			fmt.sbprint(&b, ")")
-			return strings.to_string(b)
+			fmt.sbprint(b, ")")
+			return
 		case ^heap.Bytes:
-			b := strings.builder_make(allocator)
-			fmt.sbprint(&b, "Bytes(")
+			fmt.sbprint(b, "Bytes(")
 			for i in 0 ..< len(x) {
 				if i > 0 {
-					fmt.sbprint(&b, ", ")
+					fmt.sbprint(b, ", ")
 				}
-				fmt.sbprintf(&b, "%d", x[i])
+				fmt.sbprintf(b, "%d", x[i])
 			}
-			fmt.sbprint(&b, ")")
-			return strings.to_string(b)
+			fmt.sbprint(b, ")")
+			return
 		case ^heap.ArrayBuffer:
-			b := strings.builder_make(allocator)
-			fmt.sbprint(&b, "ArrayBuffer(")
+			fmt.sbprint(b, "ArrayBuffer(")
 			for i in 0 ..< len(x.elems) {
 				if i > 0 {
-					fmt.sbprint(&b, ", ")
+					fmt.sbprint(b, ", ")
 				}
-				fmt.sbprint(&b, format_data(vm, x.elems[i], allocator))
+				format_data_into(vm, b, x.elems[i], allocator)
 			}
-			fmt.sbprint(&b, ")")
-			return strings.to_string(b)
+			fmt.sbprint(b, ")")
+			return
 		case ^heap.Map:
-			return format_map(vm, x, allocator)
+			strings.write_string(b, format_map(vm, x, allocator))
+			return
 		case ^heap.Set:
-			return format_set(vm, x, allocator)
+			strings.write_string(b, format_set(vm, x, allocator))
+			return
 		case ^heap.Deque:
-			b := strings.builder_make(allocator)
-			fmt.sbprint(&b, "Deque(")
+			fmt.sbprint(b, "Deque(")
 			for i in 0 ..< x.count {
 				if i > 0 {
-					fmt.sbprint(&b, ", ")
+					fmt.sbprint(b, ", ")
 				}
-				fmt.sbprint(&b, format_data(vm, deque_get(x, i), allocator))
+				format_data_into(vm, b, deque_get(x, i), allocator)
 			}
-			fmt.sbprint(&b, ")")
-			return strings.to_string(b)
+			fmt.sbprint(b, ")")
+			return
 		case ^heap.PriorityQueue:
-			b := strings.builder_make(allocator)
-			fmt.sbprint(&b, "PriorityQueue(")
+			fmt.sbprint(b, "PriorityQueue(")
 			for i in 0 ..< len(x.elems) {
 				if i > 0 {
-					fmt.sbprint(&b, ", ")
+					fmt.sbprint(b, ", ")
 				}
-				fmt.sbprint(&b, format_data(vm, x.elems[i], allocator))
+				format_data_into(vm, b, x.elems[i], allocator)
 			}
-			fmt.sbprint(&b, ")")
-			return strings.to_string(b)
+			fmt.sbprint(b, ")")
+			return
 		case ^heap.StringBuilder:
-			return strings.clone_from_bytes(x.buf[:], allocator)
+			strings.write_string(b, strings.clone_from_bytes(x.buf[:], allocator))
+			return
 		case ^heap.Regex:
-			return fmt.aprintf("Regex(/%s/%s)", x.pattern, x.flags, allocator = allocator)
+			strings.write_string(b, fmt.aprintf("Regex(/%s/%s)", x.pattern, x.flags, allocator = allocator))
+			return
 		case ^heap.FileHandle:
 			state_s := "closed" if x.closed else "open"
-			return fmt.aprintf("File(%s, %s)", x.path, state_s, allocator = allocator)
+			strings.write_string(b, fmt.aprintf("File(%s, %s)", x.path, state_s, allocator = allocator))
+			return
 		case ^heap.ChildProcess:
-			return fmt.aprintf("ChildProcess(pid=%d)", x.pid, allocator = allocator)
+			strings.write_string(b, fmt.aprintf("ChildProcess(pid=%d)", x.pid, allocator = allocator))
+			return
 		case ^heap.Closure:
-			return strings.clone("<closure>", allocator)
+			strings.write_string(b, strings.clone("<closure>", allocator))
+			return
 		case ^heap.Cell:
-			return format_data(vm, x.value, allocator)
+			format_data_into(vm, b, x.value, allocator)
+			return
 		}
 	}
-	return strings.clone("", allocator)
+	strings.write_string(b, strings.clone("", allocator))
+	return
 }
 
 handle_int_opcode :: proc(a, b: i64, op: ops.OpCode) -> (bool, i64) {
@@ -2998,22 +3088,29 @@ handle_values :: proc(a, b: types.Data, op: ops.OpCode, arena: mem.Allocator) ->
 }
 
 assert_msg :: proc(cond: bool, msg: string, vm: ^VM, arena: mem.Allocator) {
-	if !cond {
-		fmt.println("ASSERTION FAILED:")
-		fmt.println(msg)
-		fmt.printfln("pc:    %d", vm.pc)
-		fmt.printfln("sp:    %d", vm.sp)
-		fmt.printfln("top:   %v", vm.sp > 0 ? vm.stack[vm.sp - 1] : types.data("empty", arena))
-		for i in 0 ..< vm.sp {
-			fmt.printfln("  [%d]: %v", i, vm.stack[i])
-		}
-		fmt.println("memory:")
-		for name, index in vm.symbols {
-			val := vm.memory[index]
-			fmt.printfln("  %q → [%d] = %v", name, index, val)
-		}
-		os.exit(1)
+	if cond {
+		return
 	}
+	if vm.comptime_mode {
+		vm.comptime_aborted = true
+	}
+	flush_all_vm_outputs(vm)
+	fmt.eprintfln("RuntimeError: %s", msg)
+	// Internal VM state dump for interpreter debugging (`STOCK_DEBUG_VM=1`).
+	if dbg, found := os.lookup_env_alloc("STOCK_DEBUG_VM", context.temp_allocator); found && dbg != "" && dbg != "0" {
+		fmt.eprintfln("pc:    %d", vm.pc)
+		fmt.eprintfln("sp:    %d", vm.sp)
+		for i in 0 ..< vm.sp {
+			fmt.eprintfln("  [%d]: %v", i, vm.stack[i])
+		}
+		fmt.eprintln("memory:")
+		for name, index in vm.symbols {
+			if index < len(vm.memory) {
+				fmt.eprintfln("  %q -> [%d] = %v", name, index, vm.memory[index])
+			}
+		}
+	}
+	vm_fatal_exit(vm)
 }
 
 free_allocated_dyn_arrs :: proc() {

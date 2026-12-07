@@ -9,6 +9,67 @@ import "core:strings"
 import "core:unicode/utf8"
 
 @(thread_local) allocated_dyn_arrs: [dynamic][dynamic]Token
+@(thread_local) current_lex_filepath: string
+
+// Prints `file:line:col: msg` followed by the offending source line and a caret, then exits.
+lex_error :: proc(filepath: string, line, col: int, msg: string) -> ! {
+	if col > 0 {
+		fmt.eprintfln("%s:%d:%d: %s", filepath, line, col, msg)
+	} else {
+		fmt.eprintfln("%s:%d: %s", filepath, line, msg)
+	}
+	print_source_excerpt(filepath, line, col)
+	os.exit(1)
+}
+
+// Best-effort excerpt of `filepath` at `line`, with a caret under `col` (1-based).
+// Leading indentation counts tabs as 4 columns, matching the lexer's column numbering.
+print_source_excerpt :: proc(filepath: string, line: int, col: int) {
+	if filepath == "" || filepath == "<input>" || line <= 0 {
+		return
+	}
+	data, err := os.read_entire_file(filepath, context.temp_allocator)
+	if err != nil {
+		return
+	}
+	src := string(data)
+	cur := 1
+	start := 0
+	for idx := 0; idx < len(src) && cur < line; idx += 1 {
+		if src[idx] == '\n' {
+			cur += 1
+			start = idx + 1
+		}
+	}
+	if cur != line {
+		return
+	}
+	end := start
+	for end < len(src) && src[end] != '\n' && src[end] != '\r' {
+		end += 1
+	}
+	b := strings.builder_make(context.temp_allocator)
+	leading := true
+	for ch in transmute([]u8)src[start:end] {
+		if leading && ch == '\t' {
+			strings.write_string(&b, "    ")
+			continue
+		}
+		if ch != ' ' do leading = false
+		strings.write_byte(&b, ' ' if ch == '\t' else ch)
+	}
+	text := strings.to_string(b)
+	if len(strings.trim_space(text)) == 0 {
+		return
+	}
+	gutter := fmt.tprintf("%d", line)
+	fmt.eprintfln(" %s | %s", gutter, text)
+	if col > 0 {
+		pad := strings.repeat(" ", len(gutter), context.temp_allocator)
+		caret_pad := strings.repeat(" ", min(col - 1, len(text)), context.temp_allocator)
+		fmt.eprintfln(" %s | %s^", pad, caret_pad)
+	}
+}
 
 TokenKind :: enum {
 	Ident,
@@ -206,6 +267,7 @@ pop_indented_until_delimiter :: proc(stack: ^[dynamic]Region, tokens: ^[dynamic]
 
 skip_nested_block_comment :: proc(source: string, i: ^int, line: ^int, col: ^int, filepath: string) {
 	start_line := line^
+	start_col := col^ - 2
 	depth := 1
 	for i^ < len(source) && depth > 0 {
 		ch := source[i^]
@@ -234,12 +296,15 @@ skip_nested_block_comment :: proc(source: string, i: ^int, line: ^int, col: ^int
 		}
 	}
 	if depth != 0 {
-		fmt.eprintfln("%s:%d: Unterminated block comment", filepath, start_line)
-		os.exit(1)
+		lex_error(filepath, start_line, start_col, "Unterminated block comment (missing '*/')")
 	}
 }
 
 lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, emit_eof: bool = true, filepath: string = "<input>") {
+	saved_lex_filepath := current_lex_filepath
+	current_lex_filepath = filepath
+	defer current_lex_filepath = saved_lex_filepath
+
 	region_stack := make([dynamic]Region, 0, 16)
 	defer delete(region_stack)
 	append(&region_stack, Region{kind = .Indented, indent = 0})
@@ -249,6 +314,9 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 	col := 1
 	current_line_indent := 0
 	at_line_start := true
+	// Indentation style of significant (block-structuring) lines: 0 = unknown, 1 = tabs, 2 = spaces
+	indent_style := 0
+	indent_style_line := 0
 
 	if emit_eof {
 		// Optional UTF-8 BOM at start of file
@@ -278,14 +346,17 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 	for i < len(source) {
 		if at_line_start {
 			col_indent := 0
+			ws_tabs, ws_spaces := false, false
 			scan := i
 			for scan < len(source) {
 				ch := source[scan]
 				if ch == ' ' {
 					col_indent += 1
+					ws_spaces = true
 					scan += 1
 				} else if ch == '\t' {
 					col_indent += 4
+					ws_tabs = true
 					scan += 1
 				} else if ch == '/' && scan + 1 < len(source) && source[scan + 1] == '*' {
 					i = scan + 2
@@ -293,6 +364,7 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 					skip_nested_block_comment(source, &i, &line, &col, filepath)
 					scan = i
 					col_indent = col - 1
+					ws_tabs, ws_spaces = false, false
 				} else {
 					break
 				}
@@ -333,6 +405,25 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 			next_ch := source[i]
 			top_region := region_stack[len(region_stack) - 1]
 
+			// Indentation is only significant (and so only validated) outside (), [] and {}.
+			if top_region.kind == .Indented && emit_eof && (ws_tabs || ws_spaces) {
+				if ws_tabs && ws_spaces {
+					lex_error(filepath, line, 1, "Mixed tabs and spaces in indentation")
+				}
+				style := 1 if ws_tabs else 2
+				if indent_style == 0 {
+					indent_style = style
+					indent_style_line = line
+				} else if style != indent_style {
+					lex_error(filepath, line, 1, fmt.tprintf(
+						"Inconsistent indentation: this line is indented with %s, but line %d is indented with %s",
+						"tabs" if style == 1 else "spaces",
+						indent_style_line,
+						"tabs" if indent_style == 1 else "spaces",
+					))
+				}
+			}
+
 			switch top_region.kind {
 			case .Indented:
 				if next_ch == ')' || next_ch == ']' || next_ch == '}' {
@@ -364,6 +455,8 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 					}
 					if region_stack[len(region_stack) - 1].kind != .Indented {
 						region_stack[len(region_stack) - 1].indent = col_indent
+					} else if emit_eof && region_stack[len(region_stack) - 1].indent < col_indent {
+						lex_error(filepath, line, col, "Unindent does not match any outer indentation level")
 					}
 				} else {
 					if len(tokens) > 0 {
@@ -605,8 +698,7 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				col += 1
 			}
 			if i >= len(source) || source[i] != '`' || i == bt_start {
-				fmt.eprintfln("%s:%d:%d: Unterminated or empty backtick identifier", filepath, line, start_col)
-				os.exit(1)
+				lex_error(filepath, line, start_col, "Unterminated or empty backtick identifier")
 			}
 			bt_lex := source[bt_start:i]
 			i += 1
@@ -619,11 +711,11 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				str_val := lex_raw_triple_string(source, &i, &line, &col, arena, filepath)
 				append(tokens, Token{kind = .StringLit, lexeme = str_val, line = line, col = start_col})
 			} else {
-				str_val := lex_string_literal(source, &i, &line, &col, arena)
+				str_val := lex_string_literal(source, &i, &line, &col, arena, start_col)
 				append(tokens, Token{kind = .StringLit, lexeme = str_val, line = line, col = start_col})
 			}
 		case '\'':
-			r := lex_char_literal(source, &i, line, &col)
+			r := lex_char_literal(source, &i, line, &col, start_col)
 			append(tokens, Token{kind = .CharLit, rune_val = r, line = line, col = start_col})
 		case:
 			if is_alpha(c) {
@@ -716,8 +808,10 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				append(tokens, Token{kind = kind, lexeme = lexeme, line = line, col = start_col})
 				continue
 			}
-			fmt.eprintfln("%s:%d:%d: Unexpected character '%c'", filepath, line, start_col, c)
-			os.exit(1)
+			if c < 0x20 || c == 0x7f {
+				lex_error(filepath, line, start_col, fmt.tprintf("Unexpected control character (byte 0x%02x)", c))
+			}
+			lex_error(filepath, line, start_col, fmt.tprintf("Unexpected character '%c'", c))
 		}
 	}
 
@@ -740,8 +834,7 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 
 parse_escape_rune :: proc(source: string, i: ^int, col: ^int, line: int) -> rune {
 	if i^ >= len(source) {
-		fmt.eprintfln("Unterminated escape sequence at line %d", line)
-		os.exit(1)
+		lex_error(current_lex_filepath, line, col^, "Unterminated escape sequence")
 	}
 	esc := source[i^]
 	i^ += 1
@@ -755,25 +848,31 @@ parse_escape_rune :: proc(source: string, i: ^int, col: ^int, line: int) -> rune
 	case '\'': return '\''
 	case '0':  return 0
 	case 'u':
-		if i^ + 4 > len(source) {
-			fmt.eprintfln("Invalid unicode escape at line %d", line)
-			os.exit(1)
+		esc_col := col^ - 2
+		hex_ok := i^ + 4 <= len(source)
+		if hex_ok {
+			for k in 0 ..< 4 {
+				if !is_hex_digit(source[i^ + k]) {
+					hex_ok = false
+					break
+				}
+			}
+		}
+		if !hex_ok {
+			lex_error(current_lex_filepath, line, esc_col, "Invalid unicode escape: expected '\\u' followed by exactly 4 hex digits")
 		}
 		hex := source[i^ : i^ + 4]
 		i^ += 4
 		col^ += 4
-		val, ok := strconv.parse_u64_of_base(hex, 16)
-		if !ok {
-			fmt.eprintfln("Invalid hex digits in unicode escape '%s' at line %d", hex, line)
-			os.exit(1)
-		}
+		val, _ := strconv.parse_u64_of_base(hex, 16)
 		return rune(val)
 	case:
 		return rune(esc)
 	}
 }
 
-lex_string_literal :: proc(source: string, i: ^int, line: ^int, col: ^int, arena: mem.Allocator) -> string {
+lex_string_literal :: proc(source: string, i: ^int, line: ^int, col: ^int, arena: mem.Allocator, start_col: int = 0) -> string {
+	start_line := line^
 	b := strings.builder_make(arena)
 	for i^ < len(source) {
 		ch := source[i^]
@@ -796,14 +895,15 @@ lex_string_literal :: proc(source: string, i: ^int, line: ^int, col: ^int, arena
 			strings.write_byte(&b, ch)
 		}
 	}
-	fmt.eprintfln("Unterminated string literal at line %d", line^)
-	os.exit(1)
+	lex_error(current_lex_filepath, start_line, start_col, "Unterminated string literal")
 }
 
-lex_char_literal :: proc(source: string, i: ^int, line: int, col: ^int) -> rune {
-	if i^ >= len(source) {
-		fmt.eprintfln("Unterminated char literal at line %d", line)
-		os.exit(1)
+lex_char_literal :: proc(source: string, i: ^int, line: int, col: ^int, start_col: int = 0) -> rune {
+	if i^ >= len(source) || source[i^] == '\n' || source[i^] == '\r' {
+		lex_error(current_lex_filepath, line, start_col, "Unterminated char literal")
+	}
+	if source[i^] == '\'' {
+		lex_error(current_lex_filepath, line, start_col, "Empty char literal")
 	}
 	ch := source[i^]
 	i^ += 1
@@ -820,8 +920,7 @@ lex_char_literal :: proc(source: string, i: ^int, line: int, col: ^int) -> rune 
 		}
 	}
 	if i^ >= len(source) || source[i^] != '\'' {
-		fmt.eprintfln("Expected closing ''' for char literal at line %d", line)
-		os.exit(1)
+		lex_error(current_lex_filepath, line, start_col, "Unterminated char literal (expected closing ')")
 	}
 	i^ += 1
 	col^ += 1
@@ -862,8 +961,7 @@ lex_raw_triple_string :: proc(
 		}
 		strings.write_byte(&b, ch)
 	}
-	fmt.eprintfln("%s:%d: Unterminated triple-quoted string literal", filepath, start_line)
-	os.exit(1)
+	lex_error(filepath, start_line, 0, "Unterminated triple-quoted string literal (missing closing \"\"\")")
 }
 
 scan_interpolation_expr :: proc(
@@ -1018,8 +1116,7 @@ scan_interpolation_expr :: proc(
 		col^ += 1
 	}
 
-	fmt.eprintfln("%s:%d: Unterminated '${{...}}' in string interpolation", filepath, start_line)
-	os.exit(1)
+	lex_error(filepath, start_line, 0, "Unterminated '${...}' in string interpolation (missing '}')")
 }
 
 lex_interpolated_string :: proc(
@@ -1106,6 +1203,7 @@ lex_interpolated_string :: proc(
 				}
 				i^ += 1 // skip '{'
 				col^ += 1
+				expr_line, expr_col := line^, col^
 				inner_src := scan_interpolation_expr(source, i, line, col, filepath)
 
 				append(tokens, Token{kind = .Ident, lexeme = "__str", line = line^, col = col^})
@@ -1115,7 +1213,13 @@ lex_interpolated_string :: proc(
 				defer delete(sub_toks)
 				lex_into(wrapped_src, arena, &sub_toks, false, filepath)
 				for st in sub_toks {
-					append(tokens, st)
+					// Re-base sub-lexer positions (relative to the synthetic `{...}` snippet) onto the file
+					adj := st
+					if adj.line == 1 {
+						adj.col += expr_col - 2
+					}
+					adj.line += expr_line - 1
+					append(tokens, adj)
 				}
 				append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^})
 				part_count += 1
@@ -1149,8 +1253,7 @@ lex_interpolated_string :: proc(
 		}
 		strings.write_byte(&lit, ch)
 	}
-	fmt.eprintfln("%s:%d: Unterminated interpolated string", filepath, start_line)
-	os.exit(1)
+	lex_error(filepath, start_line, start_col, "Unterminated interpolated string")
 }
 
 is_alpha :: proc(c: u8) -> bool {

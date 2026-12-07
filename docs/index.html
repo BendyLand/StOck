@@ -1209,11 +1209,11 @@ stock app.star -- --flag target.st</code></pre>
             <p class="api-desc">Unwraps the inner value of <code>Some(v)</code>; halts if called on <code>None</code>.</p>
           </article>
 
-          <article class="api-card" id="opt-getOrElse" data-name="Option.getOrElse" data-module="Option" data-aliases="getOrElse">
+          <article class="api-card" id="opt-getOrElse" data-name="Option.getOrElse / orElse / toList" data-module="Option" data-aliases="getOrElse orElse toList">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">opt.</span><span class="fn-name">getOrElse</span>(default: T): <span class="fn-ret">T</span></div>
+              <div class="api-sig"><span class="fn-owner">opt.</span><span class="fn-name">getOrElse</span>(default: T): <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="fn-owner">opt.</span><span class="fn-name">orElse</span>(alt: Option[T]): <span class="fn-ret">Option[T]</span> &nbsp;|&nbsp; <span class="fn-owner">opt.</span><span class="fn-name">toList</span>: <span class="fn-ret">List[T]</span></div>
             </div>
-            <p class="api-desc">Returns <code>v</code> when <code>Some(v)</code>, or <code>default</code> when <code>None</code>.</p>
+            <p class="api-desc"><code>getOrElse</code> returns <code>v</code> or <code>default</code>; <code>orElse</code> falls back to <code>alt</code> when <code>None</code>; <code>toList</code> returns a 0- or 1-element <code>List[T]</code>.</p>
           </article>
         </div>
 
@@ -1233,11 +1233,11 @@ stock app.star -- --flag target.st</code></pre>
             <p class="api-desc">Applies <code>fn(v)</code> when <code>Some(v)</code> and returns its <code>Option[U]</code> result directly.</p>
           </article>
 
-          <article class="api-card" id="opt-filter-contains" data-name="Option.filter / contains" data-module="Option" data-aliases="filter contains">
+          <article class="api-card" id="opt-filter-contains" data-name="Option.filter / contains / exists / forall / foreach" data-module="Option" data-aliases="filter contains exists forall foreach">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">opt.</span><span class="fn-name">filter</span>(pred: T =&gt; Boolean): <span class="fn-ret">Option[T]</span> &nbsp;|&nbsp; <span class="fn-owner">opt.</span><span class="fn-name">contains</span>(elem: T): <span class="fn-ret">Boolean</span></div>
+              <div class="api-sig"><span class="fn-owner">opt.</span><span class="fn-name">filter</span>(pred: T =&gt; Boolean): <span class="fn-ret">Option[T]</span> &nbsp;|&nbsp; <span class="fn-name">contains</span>(elem: T) / <span class="fn-name">exists</span>(pred) / <span class="fn-name">forall</span>(pred): <span class="fn-ret">Boolean</span> &nbsp;|&nbsp; <span class="fn-name">foreach</span>(fn: T =&gt; Unit): <span class="fn-ret">Unit</span></div>
             </div>
-            <p class="api-desc"><code>filter</code> turns <code>Some(v)</code> into <code>None</code> if <code>!pred(v)</code>; <code>contains</code> checks whether <code>opt == Some(elem)</code>.</p>
+            <p class="api-desc"><code>filter</code> turns <code>Some(v)</code> into <code>None</code> if <code>!pred(v)</code>; <code>exists</code> / <code>forall</code> test <code>pred</code> (<code>forall</code> is <code>true</code> on <code>None</code>); <code>foreach</code> runs <code>fn(v)</code> when defined.</p>
           </article>
         </div>
       </section>
@@ -1340,11 +1340,11 @@ stock app.star -- --flag target.st</code></pre>
             <p class="api-desc"><code>length</code> (alias <code>size</code>) returns UTF-8 byte length; <code>runeCount</code> counts decoded Unicode scalar values.</p>
           </article>
 
-          <article class="api-card" id="str-index" data-name="String.charAt / substring" data-module="String" data-aliases="charAt substring apply">
+          <article class="api-card" id="str-index" data-name="String.charAt / substring / take / drop / takeRight / dropRight" data-module="String" data-aliases="charAt substring apply take drop takeRight dropRight">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">charAt</span>(i: Int): <span class="fn-ret">Char</span> &nbsp;|&nbsp; <span class="fn-owner">s</span>(i: Int): <span class="fn-ret">Char</span> &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">substring</span>(start: Int, end: Int): <span class="fn-ret">String</span></div>
+              <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">charAt</span>(i: Int): <span class="fn-ret">Char</span> &nbsp;|&nbsp; <span class="fn-owner">s</span>(i: Int): <span class="fn-ret">Char</span> &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">substring</span>(start, end) &nbsp;|&nbsp; <span class="fn-name">take</span>(n) / <span class="fn-name">drop</span>(n) / <span class="fn-name">takeRight</span>(n) / <span class="fn-name">dropRight</span>(n): <span class="fn-ret">String</span></div>
             </div>
-            <p class="api-desc">0-based character access and half-open byte range slicing <code>[start, end)</code>.</p>
+            <p class="api-desc">0-based character access, half-open byte range slicing <code>[start, end)</code>, and clamped UTF-8 rune prefix/suffix slicing.</p>
           </article>
 
           <article class="api-card" id="str-search" data-name="String.contains / startsWith / endsWith / indexOf / lastIndexOf" data-module="String" data-aliases="contains startsWith endsWith indexOf lastIndexOf">
@@ -1375,11 +1375,11 @@ stock app.star -- --flag target.st</code></pre>
             <p class="api-desc">Replaces all or first occurrence of literal substring <code>old</code>, or converts case.</p>
           </article>
 
-          <article class="api-card" id="str-pad-repeat" data-name="String.padLeft / padRight / repeat / bytes / runes" data-module="String" data-aliases="padLeft padRight repeat bytes runes">
+          <article class="api-card" id="str-pad-repeat" data-name="String.padLeft / padRight / repeat / bytes / runes" data-module="String" data-aliases="padLeft padStart padRight padEnd repeat bytes runes">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">padLeft</span>(len, ch) / <span class="fn-name">padRight</span>(len, ch) &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">repeat</span>(count: Int) &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">bytes</span>: <span class="fn-ret">Bytes</span> &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">runes</span>: <span class="fn-ret">List[Char]</span></div>
+              <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">padLeft</span>(len[, ch]) / <span class="fn-name">padRight</span>(len[, ch]) &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">repeat</span>(count: Int) &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">bytes</span>: <span class="fn-ret">Bytes</span> &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">runes</span>: <span class="fn-ret">List[Char]</span></div>
             </div>
-            <p class="api-desc">Pads to target width, repeats <code>s</code> <code>count</code> times, copies UTF-8 bytes into a <code>Bytes</code> buffer, or decodes into a <code>List[Char]</code>.</p>
+            <p class="api-desc">Pads to target rune width (default pad <code>' '</code>), repeats <code>s</code> <code>count</code> times, copies UTF-8 bytes into a <code>Bytes</code> buffer, or decodes into a <code>List[Char]</code>.</p>
           </article>
 
           <article class="api-card" id="str-opt-parsers" data-name="String.toIntOpt / toLongOpt / toDoubleOpt / toBooleanOpt" data-module="String" data-aliases="toIntOpt toLongOpt toDoubleOpt toBooleanOpt">
@@ -1587,17 +1587,17 @@ stock app.star -- --flag target.st</code></pre>
             <p class="api-desc">0-based element lookup, first matching index search (<code>-1</code> if absent), and structural membership check.</p>
           </article>
 
-          <article class="api-card" id="seq-head-tail" data-name="Seq.length / isEmpty / head / last / tail / reverse" data-module="List & Array" data-aliases="size nonEmpty head last tail reverse">
+          <article class="api-card" id="seq-head-tail" data-name="Seq.length / isEmpty / head / headOption / last / lastOption / tail / init / reverse" data-module="List & Array" data-aliases="size nonEmpty head headOption last lastOption tail init reverse">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">length</span>: <span class="fn-ret">Int</span> &nbsp;|&nbsp; <span class="fn-name">isEmpty</span> / <span class="fn-name">nonEmpty</span> &nbsp;|&nbsp; <span class="fn-name">head</span> / <span class="fn-name">last</span>: <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="fn-name">tail</span> / <span class="fn-name">reverse</span>: <span class="fn-ret">Seq[T]</span></div>
+              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">length</span>: <span class="fn-ret">Int</span> &nbsp;|&nbsp; <span class="fn-name">isEmpty</span> / <span class="fn-name">nonEmpty</span> &nbsp;|&nbsp; <span class="fn-name">head</span> / <span class="fn-name">last</span>: <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="fn-name">headOption</span> / <span class="fn-name">lastOption</span>: <span class="fn-ret">Option[T]</span> &nbsp;|&nbsp; <span class="fn-name">tail</span> / <span class="fn-name">init</span> / <span class="fn-name">reverse</span>: <span class="fn-ret">Seq[T]</span></div>
               <div class="badges"><span class="badge badge-prop">Property / 0-arg</span></div>
             </div>
-            <p class="api-desc">Element counts, endpoints, tail slice, and reversed copy.</p>
+            <p class="api-desc">Element counts, endpoints (plus safe <code>Option[T]</code> variants), tail/init slices, and reversed copy.</p>
           </article>
 
-          <article class="api-card" id="seq-slice-concat" data-name="Seq.take / drop / takeWhile / dropWhile / slice / concat / appended / prepended" data-module="List & Array" data-aliases="take drop takeWhile dropWhile slice concat appended prepended">
+          <article class="api-card" id="seq-slice-concat" data-name="Seq.take / drop / takeRight / dropRight / takeWhile / dropWhile / slice / concat / appended / prepended" data-module="List & Array" data-aliases="take drop takeRight dropRight takeWhile dropWhile slice concat appended prepended">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">take</span>(n) / <span class="fn-name">drop</span>(n) &nbsp;|&nbsp; <span class="fn-name">takeWhile</span>(p) / <span class="fn-name">dropWhile</span>(p) &nbsp;|&nbsp; <span class="fn-name">slice</span>(from, until) &nbsp;|&nbsp; <span class="fn-name">concat</span>(other) &nbsp;|&nbsp; <span class="fn-name">appended</span>(x) / <span class="fn-name">prepended</span>(x)</div>
+              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">take</span>(n) / <span class="fn-name">drop</span>(n) / <span class="fn-name">takeRight</span>(n) / <span class="fn-name">dropRight</span>(n) &nbsp;|&nbsp; <span class="fn-name">takeWhile</span>(p) / <span class="fn-name">dropWhile</span>(p) &nbsp;|&nbsp; <span class="fn-name">slice</span>(from, until) &nbsp;|&nbsp; <span class="fn-name">concat</span>(other) &nbsp;|&nbsp; <span class="fn-name">appended</span>(x) / <span class="fn-name">prepended</span>(x)</div>
             </div>
             <p class="api-desc">Non-mutating prefix/suffix slicing, range extraction, concatenation, and single-element append/prepend.</p>
           </article>
@@ -1614,23 +1614,23 @@ stock app.star -- --flag target.st</code></pre>
 
           <article class="api-card" id="seq-folds" data-name="Seq.foldLeft / foldRight / reduce / exists / forall / count / find" data-module="List & Array" data-aliases="fold foldLeft foldRight reduce exists forall count find">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">foldLeft</span>(z, op) / <span class="fn-name">foldRight</span>(z, op) / <span class="fn-name">reduce</span>(op) &nbsp;|&nbsp; <span class="fn-name">exists</span>(p) / <span class="fn-name">forall</span>(p) / <span class="fn-name">count</span>(p) / <span class="fn-name">find</span>(p): <span class="fn-ret">Option[T]</span></div>
+              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">foldLeft</span>(z, op) / <span class="fn-name">foldLeft</span>(z)(op) / <span class="fn-name">foldRight</span>(z, op) / <span class="fn-name">reduce</span>(op) &nbsp;|&nbsp; <span class="fn-name">exists</span>(p) / <span class="fn-name">forall</span>(p) / <span class="fn-name">count</span>(p) / <span class="fn-name">find</span>(p): <span class="fn-ret">Option[T]</span></div>
             </div>
-            <p class="api-desc">Left/right reductions and short-circuiting predicate quantifiers.</p>
+            <p class="api-desc">Left/right reductions (supporting both 2-arg and curried <code>foldLeft(z)(op)</code> / <code>foldRight(z)(op)</code> forms) and short-circuiting predicate quantifiers.</p>
           </article>
 
           <article class="api-card" id="seq-sort-group" data-name="Seq.sorted / sortBy / sortWith / distinct / groupBy / zip / zipWithIndex" data-module="List & Array" data-aliases="sorted sortBy sortWith distinct groupBy zip zipWithIndex">
             <div class="api-card-head">
               <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">sorted</span> / <span class="fn-name">sortBy</span>(keyFn) / <span class="fn-name">sortWith</span>(ltFn) &nbsp;|&nbsp; <span class="fn-name">distinct</span> &nbsp;|&nbsp; <span class="fn-name">groupBy</span>(keyFn): <span class="fn-ret">Map[K, List[T]]</span> &nbsp;|&nbsp; <span class="fn-name">zip</span>(other) / <span class="fn-name">zipWithIndex</span></div>
             </div>
-            <p class="api-desc">Natural or custom sorting, hash-based deduplication, key grouping into an immutable <code>Map</code>, and tuple pairing.</p>
+            <p class="api-desc">Stable <code>O(n log n)</code> merge sort (natural, key-extracted, or comparator), hash-based deduplication, key grouping into an immutable <code>Map</code>, and tuple pairing.</p>
           </article>
 
-          <article class="api-card" id="seq-agg-conv" data-name="Seq.sum / minOpt / maxOpt / mkString / toList / toArray / toArrayBuffer / toDeque / toSet" data-module="List & Array" data-aliases="sum minOpt maxOpt mkString toList toArray toArrayBuffer toDeque toSet">
+          <article class="api-card" id="seq-agg-conv" data-name="Seq.sum / min / max / minOpt / maxOpt / minBy / maxBy / mkString / toList / toArray / toArrayBuffer / toDeque / toSet / toMap" data-module="List & Array" data-aliases="sum min max minOpt maxOpt minBy maxBy mkString toList toArray toArrayBuffer toDeque toSet toMap">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">sum</span> &nbsp;|&nbsp; <span class="fn-name">minOpt</span> / <span class="fn-name">maxOpt</span>: <span class="fn-ret">Option[T]</span> &nbsp;|&nbsp; <span class="fn-name">mkString</span>([sep] | start, sep, end) &nbsp;|&nbsp; <span class="fn-name">toList</span> / <span class="fn-name">toArray</span> / <span class="fn-name">toArrayBuffer</span> / <span class="fn-name">toDeque</span> / <span class="fn-name">toSet</span></div>
+              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">sum</span> &nbsp;|&nbsp; <span class="fn-name">min</span> / <span class="fn-name">max</span> / <span class="fn-name">minOpt</span> / <span class="fn-name">maxOpt</span> / <span class="fn-name">minBy</span>(keyFn) / <span class="fn-name">maxBy</span>(keyFn) &nbsp;|&nbsp; <span class="fn-name">mkString</span>([sep] | start, sep, end) &nbsp;|&nbsp; <span class="fn-name">toList</span> / <span class="fn-name">toArray</span> / <span class="fn-name">toArrayBuffer</span> / <span class="fn-name">toDeque</span> / <span class="fn-name">toSet</span> / <span class="fn-name">toMap</span></div>
             </div>
-            <p class="api-desc">Numeric summation, safe extrema, string joining, and collection conversions.</p>
+            <p class="api-desc">Numeric summation, natural and key-projected extrema, string joining, and collection conversions (including <code>toMap</code> on <code>(K, V)</code> tuple sequences).</p>
           </article>
         </div>
       </section>

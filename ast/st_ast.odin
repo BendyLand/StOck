@@ -222,6 +222,7 @@ StMatchCase :: struct {
 	Pattern: StPattern,
 	Guard:   ^StExpr,
 	Body:    ^StExpr,
+	Pos:     SrcPos, // position of the pattern (first token after `case`)
 }
 
 StExpr :: union {
@@ -385,6 +386,13 @@ StBlock :: struct {
 box_st_expr :: proc(val: StExpr, arena: mem.Allocator) -> ^StExpr {
 	res := new(StExpr, arena)
 	res^ = val
+	pos := last_token_pos
+	if child := leading_child(val); child != nil {
+		if cp, ok := node_pos(child); ok {
+			pos = cp
+		}
+	}
+	record_node_pos(res, pos)
 	return res
 }
 
@@ -397,5 +405,6 @@ box_st_type :: proc(val: StType, arena: mem.Allocator) -> ^StType {
 box_st_pattern :: proc(val: StPattern, arena: mem.Allocator) -> ^StPattern {
 	res := new(StPattern, arena)
 	res^ = val
+	record_node_pos(res, last_token_pos)
 	return res
 }

@@ -159,6 +159,29 @@ invoke_string_extra_method :: proc(
 				return types.Data{kind = string, value = ""}, true
 			}
 			return types.Data{kind = string, value = strings.repeat(s, cnt, allocator)}, true
+		case "take", "drop", "takeRight", "dropRight":
+			// Rune-aware slicing; counts are clamped to [0, runeCount]
+			n := int(utils.to_int(args[0].value))
+			total := utf8.rune_count_in_string(s)
+			n = clamp(n, 0, total)
+			split_at := n if (method_name == "take" || method_name == "drop") else total - n
+			byte_at := 0
+			seen := 0
+			for _, bi in s {
+				if seen == split_at {
+					byte_at = bi
+					break
+				}
+				seen += 1
+				byte_at = len(s)
+			}
+			if split_at == 0 do byte_at = 0
+			keep_left := method_name == "take" || method_name == "dropRight"
+			part := s[:byte_at] if keep_left else s[byte_at:]
+			return types.Data{kind = string, value = strings.clone(part, allocator)}, true
+		case "padLeft", "padStart", "padRight", "padEnd":
+			padded, _ := invoke_string_extra_method(vm, s, method_name, 2, []types.Data{args[0], types.data(' ', nil)}, allocator)
+			return padded, true
 		}
 	}
 

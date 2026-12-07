@@ -295,8 +295,8 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 						for m in d.Methods {
 							if m.IsTest {
 								if len(m.Params) != 0 {
-									fmt.eprintfln("%s: @test method '%s.%s' must take 0 parameters", fp, d.Name, m.Name)
-									os.exit(1)
+									fmt.eprintfln("%s: @test method '%s.%s' must take 0 parameters", src_loc(fp), d.Name, m.Name)
+									compile_exit(fp)
 								}
 								disp := fmt.aprintf("%s :: %s", d.Name, m.TestLabel, allocator = arena) if m.TestLabel != "" else fmt.aprintf("%s.%s", d.Name, m.Name, allocator = arena)
 								tkey := fmt.aprintf("obj$%s.%s", q, m.Name, allocator = arena)
@@ -331,8 +331,8 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 					}
 					if unit.is_root && d.IsTest {
 						if len(d.Params) != 0 {
-							fmt.eprintfln("%s: @test function '%s' must take 0 parameters", fp, d.Name)
-							os.exit(1)
+							fmt.eprintfln("%s: @test function '%s' must take 0 parameters", src_loc(fp), d.Name)
+							compile_exit(fp)
 						}
 						disp := d.TestLabel if d.TestLabel != "" else d.Name
 						tkey := fmt.aprintf("top$%s", q, allocator = arena)
@@ -539,87 +539,115 @@ compile_package_units :: proc(units: []^PackageUnit, arena: mem.Allocator) -> ^B
 			st_emit(&c, .Store, nil)
 		}
 	}
-	for item in object_order {
-		if _, is_pure := c.pure_objects[item.qkey]; !is_pure {
-			init_lbl := fmt.aprintf("__init_obj$%s", item.qkey, allocator = arena)
-			st_emit_jump(&c, .Call, init_lbl)
-			st_emit(&c, .Pop, nil)
-		}
-	}
-
-	// 5b. Package-level val/var initializers and top-level statements
+	// 5b. Per package in dependency order: package-level `val`/`var`s that this package's
+	// objects read during initialization, then the objects themselves, then all remaining
+	// package-level initializers and top-level statements (in declaration order).
 	for unit in units {
+		mentions := make(map[string]bool, allocator = arena)
+		no_bound := make(map[string]bool, allocator = arena)
+		for item in object_order {
+			if item.pkg_id != unit.id do continue
+			if _, is_pure := c.pure_objects[item.qkey]; is_pure do continue
+			for f in item.decl.Fields {
+				collect_free_mentions(f.Init, no_bound, &mentions, arena)
+			}
+		}
+		early := make(map[string]bool, allocator = arena)
 		for &lf in unit.files {
-			has_file_exec := false
 			for decl in lf.prog.Decls {
-				#partial switch _ in decl {
-				case ast.StFieldDecl, ast.StTopExpr:
-					has_file_exec = true
+				if d, is_f := decl.(ast.StFieldDecl); is_f && d.Pattern == nil && mentions[d.Name] {
+					early[d.Name] = true
 				}
 			}
-			if !has_file_exec do continue
+		}
 
-			fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
-			fs := make_func_scope(arena, unit.id, fp, &lf.imports, "", "", "", false)
-			for decl in lf.prog.Decls {
-				#partial switch d in decl {
-				case ast.StFieldDecl:
-					if d.Pattern != nil {
-						scan_captured_vars_in_expr(d.Init, &fs.captured_vars, arena)
-					} else {
-						q := pkg_qual(unit.id, d.Name, arena)
-						if _, is_ct := c.comptime_vars[q]; !is_ct {
-							scan_captured_vars_in_expr(d.Init, &fs.captured_vars, arena)
-						}
+		for phase in 0 ..< 2 {
+			if phase == 1 {
+				for item in object_order {
+					if item.pkg_id != unit.id do continue
+					if _, is_pure := c.pure_objects[item.qkey]; !is_pure {
+						init_lbl := fmt.aprintf("__init_obj$%s", item.qkey, allocator = arena)
+						st_emit_jump(&c, .Call, init_lbl)
+						st_emit(&c, .Pop, nil)
 					}
-				case ast.StTopExpr:
-					scan_captured_vars_in_expr(d.Expr, &fs.captured_vars, arena)
 				}
 			}
-			for decl in lf.prog.Decls {
-				#partial switch d in decl {
-				case ast.StFieldDecl:
-					if d.Pattern != nil {
-						val_slot := alloc_slot(&fs)
-						emit_st_expr(&c, &fs, d.Init)
-						st_emit(&c, .StoreLocal, types.data(i64(val_slot), nil))
-						fail_lbl := st_new_label(&c)
-						ok_lbl := st_new_label(&c)
-						emit_pattern_match(&c, &fs, d.Pattern^, val_slot, fail_lbl, false)
-						st_emit_jump(&c, .Jump, ok_lbl)
-						st_emit_label(&c, fail_lbl)
-						st_emit(&c, .Push, types.data(false, nil))
-						st_emit(&c, .Assert, types.data("Top-level pattern destructuring failed to match", arena))
-						st_emit_label(&c, ok_lbl)
+			for &lf in unit.files {
+				has_file_exec := false
+				for decl in lf.prog.Decls {
+					#partial switch d in decl {
+					case ast.StFieldDecl:
+						if phase == 1 || (d.Pattern == nil && early[d.Name]) do has_file_exec = true
+					case ast.StTopExpr:
+						if phase == 1 do has_file_exec = true
+					}
+				}
+				if !has_file_exec do continue
 
-						bound_names := make(map[string]bool, allocator = arena)
-						collect_pattern_bindings(d.Pattern^, &bound_names)
-						for bname in bound_names {
-							if lb, ok_b := lookup_local(&fs, bname); ok_b {
-								q := pkg_qual(unit.id, bname, arena)
-								gname := fmt.aprintf("topvar$%s", q, allocator = arena)
-								st_emit(&c, .LoadLocal, types.data(i64(lb.slot), nil))
-								st_emit(&c, .Push, types.data(gname, arena))
-								st_emit(&c, .Store, nil)
+				fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
+				fs := make_func_scope(arena, unit.id, fp, &lf.imports, "", "", "", false)
+				for decl in lf.prog.Decls {
+					if !decl_in_phase(decl, phase, early) do continue
+					#partial switch d in decl {
+					case ast.StFieldDecl:
+						if d.Pattern != nil {
+							scan_captured_vars_in_expr(d.Init, &fs.captured_vars, arena)
+						} else {
+							q := pkg_qual(unit.id, d.Name, arena)
+							if _, is_ct := c.comptime_vars[q]; !is_ct {
+								scan_captured_vars_in_expr(d.Init, &fs.captured_vars, arena)
 							}
 						}
-					} else {
-						q := pkg_qual(unit.id, d.Name, arena)
-						gname := fmt.aprintf("topvar$%s", q, allocator = arena)
-						if d.Type != nil && d.Init != nil {
-							check_type_assignable(&c, &fs, d.Type, d.Init, fmt.aprintf("declaration of '%s'", d.Name, allocator = arena))
-						}
-						if cidx, is_ct := c.comptime_vars[q]; is_ct {
-							st_emit(&c, .PushConst, types.data(i64(cidx), nil))
-						} else {
-							emit_st_expr(&c, &fs, d.Init)
-						}
-						st_emit(&c, .Push, types.data(gname, arena))
-						st_emit(&c, .Store, nil)
+					case ast.StTopExpr:
+						scan_captured_vars_in_expr(d.Expr, &fs.captured_vars, arena)
 					}
-				case ast.StTopExpr:
-					emit_st_expr(&c, &fs, d.Expr)
-					st_emit(&c, .Pop, nil)
+				}
+				for decl in lf.prog.Decls {
+					if !decl_in_phase(decl, phase, early) do continue
+					#partial switch d in decl {
+					case ast.StFieldDecl:
+						if d.Pattern != nil {
+							val_slot := alloc_slot(&fs)
+							emit_st_expr(&c, &fs, d.Init)
+							st_emit(&c, .StoreLocal, types.data(i64(val_slot), nil))
+							fail_lbl := st_new_label(&c)
+							ok_lbl := st_new_label(&c)
+							emit_pattern_match(&c, &fs, d.Pattern^, val_slot, fail_lbl, false)
+							st_emit_jump(&c, .Jump, ok_lbl)
+							st_emit_label(&c, fail_lbl)
+							st_emit(&c, .Push, types.data(false, nil))
+							st_emit(&c, .Assert, types.data("Top-level pattern destructuring failed to match", arena))
+							st_emit_label(&c, ok_lbl)
+
+							bound_names := make(map[string]bool, allocator = arena)
+							collect_pattern_bindings(d.Pattern^, &bound_names)
+							for bname in bound_names {
+								if lb, ok_b := lookup_local(&fs, bname); ok_b {
+									q := pkg_qual(unit.id, bname, arena)
+									gname := fmt.aprintf("topvar$%s", q, allocator = arena)
+									st_emit(&c, .LoadLocal, types.data(i64(lb.slot), nil))
+									st_emit(&c, .Push, types.data(gname, arena))
+									st_emit(&c, .Store, nil)
+								}
+							}
+						} else {
+							q := pkg_qual(unit.id, d.Name, arena)
+							gname := fmt.aprintf("topvar$%s", q, allocator = arena)
+							if d.Type != nil && d.Init != nil {
+								check_type_assignable(&c, &fs, d.Type, d.Init, fmt.aprintf("declaration of '%s'", d.Name, allocator = arena))
+							}
+							if cidx, is_ct := c.comptime_vars[q]; is_ct {
+								st_emit(&c, .PushConst, types.data(i64(cidx), nil))
+							} else {
+								emit_st_expr(&c, &fs, d.Init)
+							}
+							st_emit(&c, .Push, types.data(gname, arena))
+							st_emit(&c, .Store, nil)
+						}
+					case ast.StTopExpr:
+						emit_st_expr(&c, &fs, d.Expr)
+						st_emit(&c, .Pop, nil)
+					}
 				}
 			}
 		}
@@ -823,8 +851,8 @@ lookup_local_def :: proc(fs: ^FuncScope, name: string) -> (ast.StMethodDecl, boo
 check_pkg_visibility :: proc(c: ^StCompiler, fs: ^FuncScope, target_pkg_id: string, qkey: string, raw_name: string) {
 	if fs.pkg_id != target_pkg_id && c.private_syms[qkey] {
 		pkg_disp := c.pkg_display[target_pkg_id]
-		fmt.eprintfln("%s: Compile error: '%s' is private to package '%s'", fs.filepath, raw_name, pkg_disp)
-		os.exit(1)
+		fmt.eprintfln("%s: Compile error: '%s' is private to package '%s'", src_loc(fs.filepath), raw_name, pkg_disp)
+		compile_exit(fs.filepath)
 	}
 }
 
@@ -1387,8 +1415,8 @@ emit_load_this :: proc(c: ^StCompiler, fs: ^FuncScope) {
 		st_emit(c, .LoadUpvalue, types.data(i64(uv), nil))
 		return
 	}
-	fmt.eprintfln("%s: Compile error: 'this' is not available in current scope", fs.filepath)
-	os.exit(1)
+	fmt.eprintfln("%s: Compile error: 'this' is not available in current scope", src_loc(fs.filepath))
+	compile_exit(fs.filepath)
 }
 
 // ============================================================================
@@ -1406,8 +1434,8 @@ collect_all_traits_rec :: proc(
 	for raw_parent in extends_list {
 		qtr, ok := resolve_pkg_trait(c, pkg_id, file_imports, raw_parent)
 		if !ok {
-			fmt.eprintfln("%s: Compile error: unknown parent trait '%s'", filepath, raw_parent)
-			os.exit(1)
+			fmt.eprintfln("%s: Compile error: unknown parent trait '%s'", src_loc(filepath), raw_parent)
+			compile_exit(filepath)
 		}
 		if !slice.contains(out[:], qtr) {
 			rt := c.traits[qtr]
@@ -1525,9 +1553,9 @@ emit_trait_inheritance_for_owner :: proc(
 			if tm.Body == nil && !implemented[tm.Name] {
 				fmt.eprintfln(
 					"%s: Compile error: '%s' must implement abstract method '%s' from trait '%s'",
-					filepath, owner_type, tm.Name, rt.decl.Name,
+					src_loc(filepath), owner_type, tm.Name, rt.decl.Name,
 				)
-				os.exit(1)
+				compile_exit(filepath)
 			}
 		}
 	}
@@ -2199,8 +2227,8 @@ pick_matching_ctor :: proc(
 			return aux.Params, len(aux.Params)
 		}
 	}
-	fmt.eprintfln("%s: Compile error: no constructor on '%s' matches %d argument(s)", filepath, cls.Name, len(call.Args))
-	os.exit(1)
+	fmt.eprintfln("%s: Compile error: no constructor on '%s' matches %d argument(s)", src_loc(filepath), cls.Name, len(call.Args))
+	compile_exit(filepath)
 }
 
 emit_resolved_args :: proc(
@@ -2227,9 +2255,9 @@ emit_resolved_args :: proc(
 	if !can_match_params(params, call.Args, call.ArgNames) {
 		fmt.eprintfln(
 			"%s: Compile error: invalid arguments in call to '%s' (got %d, expected up to %d)",
-			caller_fs.filepath, callee_name, len(call.Args), len(params),
+			src_loc(caller_fs.filepath), callee_name, len(call.Args), len(params),
 		)
-		os.exit(1)
+		compile_exit(caller_fs.filepath)
 	}
 	check_resolved_call_arg_types(c, caller_fs, call, params, def_site, callee_name, owner_class, owner_object, owner_enum)
 
@@ -2711,6 +2739,8 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		st_emit(c, .Push, types.data(nil, nil))
 		return
 	}
+	saved_pos := enter_node(expr)
+	defer current_src_pos = saved_pos
 	switch e in expr^ {
 	case ast.StIntLit:
 		st_emit(c, .Push, types.data(e.Value, nil))
@@ -2747,8 +2777,8 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		case "~":
 			st_emit(c, .BitNot, nil)
 		case:
-			fmt.eprintfln("%s: Unsupported unary operator: %s", fs.filepath, e.Op)
-			os.exit(1)
+			fmt.eprintfln("%s: Unsupported unary operator: %s", src_loc(fs.filepath), e.Op)
+			compile_exit(fs.filepath)
 		}
 	case ast.StBinary:
 		if e.Op == "&&" {
@@ -2797,15 +2827,19 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		case ">=":  st_emit(c, .Ge, nil)
 		case "::":  st_emit(c, .ListCons, nil)
 		case:
-			fmt.eprintfln("%s: Unsupported binary operator: %s", fs.filepath, e.Op)
-			os.exit(1)
+			fmt.eprintfln("%s: Unsupported binary operator: %s", src_loc(fs.filepath), e.Op)
+			compile_exit(fs.filepath)
 		}
 	case ast.StAssign:
 		emit_assign(c, fs, e)
 	case ast.StMember:
 		emit_member_read(c, fs, e)
 	case ast.StCall:
-		emit_call(c, fs, e)
+		if merged, ok := flatten_curried_fold_call(c, fs, e); ok {
+			emit_call(c, fs, merged)
+		} else {
+			emit_call(c, fs, e)
+		}
 	case ast.StNewArray:
 		emit_st_expr(c, fs, e.Size)
 		resolved_t := resolve_type_alias(c, fs.pkg_id, fs.file_imports, e.ElemType)
@@ -2895,8 +2929,8 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		st_emit(c, .Return, nil)
 	case ast.StBreak:
 		if len(fs.loop_break_labels) == 0 {
-			fmt.eprintfln("%s: Compile error: 'break' outside of a loop", fs.filepath)
-			os.exit(1)
+			fmt.eprintfln("%s: Compile error: 'break' outside of a loop", src_loc(fs.filepath))
+			compile_exit(fs.filepath)
 		}
 		if len(fs.loop_defer_depths) > 0 {
 			emit_unwind_defers(c, fs, fs.loop_defer_depths[len(fs.loop_defer_depths) - 1])
@@ -2905,8 +2939,8 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		st_emit(c, .Push, types.data(nil, nil))
 	case ast.StContinue:
 		if len(fs.loop_continue_labels) == 0 {
-			fmt.eprintfln("%s: Compile error: 'continue' outside of a loop", fs.filepath)
-			os.exit(1)
+			fmt.eprintfln("%s: Compile error: 'continue' outside of a loop", src_loc(fs.filepath))
+			compile_exit(fs.filepath)
 		}
 		if len(fs.loop_defer_depths) > 0 {
 			emit_unwind_defers(c, fs, fs.loop_defer_depths[len(fs.loop_defer_depths) - 1])
@@ -3062,8 +3096,8 @@ emit_ident_read :: proc(c: ^StCompiler, fs: ^FuncScope, name: string) {
 		st_emit(c, .GetMember, types.data(io_mem, c.arena))
 		return
 	}
-	fmt.eprintfln("%s: Compile error: undefined identifier '%s'", fs.filepath, name)
-	os.exit(1)
+	fmt.eprintfln("%s: Compile error: undefined identifier '%s'", src_loc(fs.filepath), name)
+	compile_exit(fs.filepath)
 }
 
 emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
@@ -3090,8 +3124,8 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 				emit_top_func_eta(c, fs, q, md)
 				return
 			}
-			fmt.eprintfln("%s: Compile error: '%s' not found in package '%s'", fs.filepath, m.Member, id.Name)
-			os.exit(1)
+			fmt.eprintfln("%s: Compile error: '%s' not found in package '%s'", src_loc(fs.filepath), m.Member, id.Name)
+			compile_exit(fs.filepath)
 		}
 		// Unqualified `Enum.Case` or pure `Object.valField`
 		if !is_shadowed(c, fs, id.Name) {
@@ -3471,8 +3505,8 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 			st_emit(c, .InvokeMethod, types.data(spec, c.arena))
 			return
 		}
-		fmt.eprintfln("%s: Compile error: unknown function or constructor '%s'", fs.filepath, name)
-		os.exit(1)
+		fmt.eprintfln("%s: Compile error: unknown function or constructor '%s'", src_loc(fs.filepath), name)
+		compile_exit(fs.filepath)
 	}
 
 	// 2. Member call `obj.method(args...)` / `pkg.Symbol(args...)` / `pkg.Enum.Case(args...)`
@@ -3520,8 +3554,8 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 					st_emit(c, .CallValue, types.data(i64(len(call.Args)), nil))
 					return
 				}
-				fmt.eprintfln("%s: Compile error: unknown function or class '%s' in package '%s'", fs.filepath, mem_callee.Member, id.Name)
-				os.exit(1)
+				fmt.eprintfln("%s: Compile error: unknown function or class '%s' in package '%s'", src_loc(fs.filepath), mem_callee.Member, id.Name)
+				compile_exit(fs.filepath)
 			}
 			// 2b. `Math.sqrt(x)`, `Option.Some(x)`, unqualified `Enum.Case(args...)`, and `Obj.method(...)`
 			if !is_shadowed(c, fs, id.Name) {
@@ -3620,8 +3654,8 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 					b := strings.builder_make(c.arena)
 					for an, idx in call.ArgNames {
 						if an == "" {
-							fmt.eprintfln("%s: Compile error: cannot mix positional and named arguments in .copy(...)", fs.filepath)
-							os.exit(1)
+							fmt.eprintfln("%s: Compile error: cannot mix positional and named arguments in .copy(...)", src_loc(fs.filepath))
+							compile_exit(fs.filepath)
 						}
 						if idx > 0 do strings.write_byte(&b, ',')
 						strings.write_string(&b, an)
@@ -3708,8 +3742,8 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 		name := t.Name
 		if b, ok := lookup_local(fs, name); ok {
 			if !b.is_var {
-				fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' '%s'", fs.filepath, name)
-				os.exit(1)
+				fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' '%s'", src_loc(fs.filepath), name)
+				compile_exit(fs.filepath)
 			}
 			if b.static_type != nil && a.Op == "=" {
 				check_type_assignable(c, fs, b.static_type, a.Value, fmt.aprintf("assignment to '%s'", name, allocator = c.arena))
@@ -3771,8 +3805,8 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 		}
 		if qvar, vd, ok := resolve_pkg_var(c, fs, name); ok {
 			if !vd.IsVar {
-				fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' '%s'", fs.filepath, name)
-				os.exit(1)
+				fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' '%s'", src_loc(fs.filepath), name)
+				compile_exit(fs.filepath)
 			}
 			gname := fmt.aprintf("topvar$%s", qvar, allocator = c.arena)
 			if a.Op == "=" {
@@ -3787,8 +3821,8 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 			st_emit(c, .Push, types.data(nil, nil))
 			return
 		}
-		fmt.eprintfln("%s: Compile error: invalid assignment to '%s'", fs.filepath, name)
-		os.exit(1)
+		fmt.eprintfln("%s: Compile error: invalid assignment to '%s'", src_loc(fs.filepath), name)
+		compile_exit(fs.filepath)
 
 	case ast.StMember:
 		if id, is_id := t.Object^.(ast.StIdent); is_id {
@@ -3797,8 +3831,8 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 				check_pkg_visibility(c, fs, target_pkg, qvar, t.Member)
 				if vd_pkg, is_tv := c.top_vars[qvar]; is_tv {
 					if !vd_pkg.IsVar {
-						fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' '%s'", fs.filepath, t.Member)
-						os.exit(1)
+						fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' '%s'", src_loc(fs.filepath), t.Member)
+						compile_exit(fs.filepath)
 					}
 					gname := fmt.aprintf("topvar$%s", qvar, allocator = c.arena)
 					if a.Op == "=" {
@@ -3848,8 +3882,8 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 
 	case ast.StCall:
 		if len(t.Args) == 0 {
-			fmt.eprintfln("%s: Compile error: indexed assignment requires at least 1 index", fs.filepath)
-			os.exit(1)
+			fmt.eprintfln("%s: Compile error: indexed assignment requires at least 1 index", src_loc(fs.filepath))
+			compile_exit(fs.filepath)
 		}
 		if len(t.Args) > 1 {
 			if a.Op == "=" {
@@ -3914,8 +3948,8 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 		st_emit(c, .Push, types.data(nil, nil))
 
 	case:
-		fmt.eprintfln("%s: Compile error: unsupported assignment target", fs.filepath)
-		os.exit(1)
+		fmt.eprintfln("%s: Compile error: unsupported assignment target", src_loc(fs.filepath))
+		compile_exit(fs.filepath)
 	}
 }
 
@@ -4171,7 +4205,10 @@ emit_match :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatch) {
 		next_lbl := st_new_label(c)
 		push_block_scope(fs, c.arena)
 
+		saved_pos := current_src_pos
+		if mc.Pos.line > 0 do current_src_pos = mc.Pos
 		emit_pattern_match(c, fs, mc.Pattern, scrut_slot, next_lbl, false)
+		current_src_pos = saved_pos
 		if mc.Guard != nil {
 			emit_st_expr(c, fs, mc.Guard)
 			st_emit_jump(c, .JumpIfNot, next_lbl)
@@ -4517,4 +4554,57 @@ scan_captured_vars_in_expr :: proc(expr: ^ast.StExpr, captured: ^map[string]bool
 			}
 		}
 	}
+}
+
+// ============================================================================
+// Curried Built-in Fold Calls: `xs.foldLeft(z)(f)` -> `xs.foldLeft(z, f)`
+// ============================================================================
+
+user_declares_method_named :: proc(c: ^StCompiler, name: string) -> bool {
+	for _, cls in c.classes {
+		for m in cls.Methods do if m.Name == name do return true
+	}
+	for _, obj in c.objects {
+		for m in obj.Methods do if m.Name == name do return true
+	}
+	for _, en in c.enum_decls {
+		for m in en.Methods do if m.Name == name do return true
+	}
+	for _, rt in c.traits {
+		for m in rt.decl.Methods do if m.Name == name do return true
+	}
+	return false
+}
+
+flatten_curried_fold_call :: proc(c: ^StCompiler, fs: ^FuncScope, outer: ast.StCall) -> (ast.StCall, bool) {
+	if outer.Callee == nil || len(outer.Args) != 1 || len(outer.ArgNames) > 0 {
+		return {}, false
+	}
+	inner, is_inner := outer.Callee^.(ast.StCall)
+	if !is_inner || inner.Callee == nil || len(inner.Args) != 1 || len(inner.ArgNames) > 0 {
+		return {}, false
+	}
+	mem, is_mem := inner.Callee^.(ast.StMember)
+	if !is_mem || (mem.Member != "foldLeft" && mem.Member != "foldRight" && mem.Member != "fold") {
+		return {}, false
+	}
+	if user_declares_method_named(c, mem.Member) {
+		return {}, false
+	}
+	merged := make([]^ast.StExpr, 2, c.arena)
+	merged[0] = inner.Args[0]
+	merged[1] = outer.Args[0]
+	return ast.StCall{Callee = inner.Callee, TypeArgs = inner.TypeArgs, Args = merged}, true
+}
+
+// Phase 0 runs only package-level fields that object initializers depend on; phase 1 runs the rest.
+decl_in_phase :: proc(decl: ast.StTopDecl, phase: int, early: map[string]bool) -> bool {
+	#partial switch d in decl {
+	case ast.StFieldDecl:
+		is_early := d.Pattern == nil && early[d.Name]
+		return is_early if phase == 0 else !is_early
+	case ast.StTopExpr:
+		return phase == 1
+	}
+	return false
 }

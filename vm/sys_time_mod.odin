@@ -223,7 +223,7 @@ handle_sys_module_invoke :: proc(
 	}
 
 	fmt.eprintfln("Unknown Sys method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 // ============================================================================
@@ -594,7 +594,7 @@ handle_process_module_invoke :: proc(
 	}
 
 	fmt.eprintfln("Unknown Process method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 eval_child_process_property :: proc(
@@ -703,7 +703,7 @@ handle_child_process_invoke :: proc(
 	}
 
 	fmt.eprintfln("Unknown ChildProcess method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 // ============================================================================
@@ -966,7 +966,7 @@ handle_time_or_datetime_get_member :: proc(vm: ^VM, tag: string, member: string,
 		}
 	}
 	fmt.eprintfln("Unknown %s member '%s'", tag, member)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 handle_time_or_datetime_invoke :: proc(
@@ -1062,5 +1062,5 @@ handle_time_or_datetime_invoke :: proc(
 	}
 
 	fmt.eprintfln("Unknown %s method: %s/%d", tag, method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }

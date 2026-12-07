@@ -155,7 +155,7 @@ ensure_input_bytes :: proc(vm: ^VM, s: ^InputStream, min_avail: int) -> bool {
 			resize(&s.buf, rem)
 			s.pos = 0
 		}
-		tmp: [256]u8
+		tmp: [65536]u8
 		n, rerr := os.read(os.stdin, tmp[:])
 		if rerr != nil || n <= 0 {
 			s.eof = true
@@ -249,7 +249,11 @@ stdin_read_line :: proc(vm: ^VM, s: ^InputStream, allocator: mem.Allocator) -> (
 			scan += 1
 		}
 		want := (len(s.buf) - s.pos) + 1
-		if !ensure_input_bytes(vm, s, want) {
+		// The refill may compact the buffer; keep `scan` relative to `s.pos`.
+		scanned := scan - s.pos
+		more := ensure_input_bytes(vm, s, want)
+		scan = s.pos + scanned
+		if !more {
 			end := len(s.buf)
 			if end > s.pos && s.buf[end - 1] == '\r' {
 				end -= 1
@@ -277,7 +281,10 @@ stdin_read_word :: proc(vm: ^VM, s: ^InputStream, allocator: mem.Allocator) -> (
 			scan += 1
 		}
 		want := (len(s.buf) - s.pos) + 1
-		if !ensure_input_bytes(vm, s, want) {
+		scanned := scan - s.pos
+		more := ensure_input_bytes(vm, s, want)
+		scan = s.pos + scanned
+		if !more {
 			res := strings.clone_from_bytes(s.buf[s.pos:len(s.buf)], allocator)
 			s.pos = len(s.buf)
 			return res, true
@@ -764,7 +771,7 @@ handle_io_get_member :: proc(vm: ^VM, receiver: types.Data, v: ^heap.Variant, me
 			return false
 		}
 		fmt.eprintfln("Unknown StdIn member '%s'", member)
-		os.exit(1)
+		vm_fatal_exit(vm)
 
 	case "IO#StdOut", "IO#StdErr":
 		if val, ok := eval_stdout_property(vm, v, member, allocator); ok {
@@ -773,7 +780,7 @@ handle_io_get_member :: proc(vm: ^VM, receiver: types.Data, v: ^heap.Variant, me
 			return false
 		}
 		fmt.eprintfln("Unknown %s member '%s'", variant_short_tag(v.tag), member)
-		os.exit(1)
+		vm_fatal_exit(vm)
 
 	case "IO#Console":
 		switch member {
@@ -791,7 +798,7 @@ handle_io_get_member :: proc(vm: ^VM, receiver: types.Data, v: ^heap.Variant, me
 			return false
 		}
 		fmt.eprintfln("Unknown Console member '%s'", member)
-		os.exit(1)
+		vm_fatal_exit(vm)
 	}
 	return false
 }
@@ -1037,7 +1044,7 @@ invoke_stdin_method :: proc(
 	}
 
 	fmt.eprintfln("Unknown StdIn method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 invoke_stdout_method :: proc(
@@ -1261,7 +1268,7 @@ invoke_stdout_method :: proc(
 	}
 
 	fmt.eprintfln("Unknown %s method: %s/%d", variant_short_tag(v.tag), method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 handle_io_invoke_method :: proc(
@@ -1308,5 +1315,5 @@ handle_io_invoke_method :: proc(
 		}
 	}
 	fmt.eprintfln("Unknown IO method '%s'/%d on %s", method_name, arity, v.tag)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }

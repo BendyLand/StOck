@@ -406,8 +406,8 @@ try_eval_comptime_expr :: proc(
 	captured_consts, reason, eligible := check_comptime_eligible(c, parent_fs, expr)
 	if !eligible {
 		if must_succeed {
-			fmt.eprintfln("%s: Comptime evaluation error: %s", parent_fs.filepath, reason)
-			os.exit(1)
+			fmt.eprintfln("%s: Comptime evaluation error: %s", src_loc(parent_fs.filepath), reason)
+			compile_exit(parent_fs.filepath)
 		}
 		return -1, false
 	}
@@ -484,8 +484,8 @@ try_eval_comptime_expr :: proc(
 
 	if !resolved_ok {
 		if must_succeed {
-			fmt.eprintfln("%s: Comptime evaluation error: unresolved symbol during comptime run", parent_fs.filepath)
-			os.exit(1)
+			fmt.eprintfln("%s: Comptime evaluation error: unresolved symbol during comptime run", src_loc(parent_fs.filepath))
+			compile_exit(parent_fs.filepath)
 		}
 		return -1, false
 	}
@@ -503,8 +503,8 @@ try_eval_comptime_expr :: proc(
 
 	if temp_vm.comptime_aborted || temp_vm.sp < 1 {
 		if must_succeed {
-			fmt.eprintfln("%s: Comptime evaluation aborted (performed runtime I/O or exceeded step limit)", parent_fs.filepath)
-			os.exit(1)
+			fmt.eprintfln("%s: Comptime evaluation aborted (performed runtime I/O or exceeded step limit)", src_loc(parent_fs.filepath))
+			compile_exit(parent_fs.filepath)
 		}
 		return -1, false
 	}
@@ -513,8 +513,8 @@ try_eval_comptime_expr :: proc(
 	const_idx, ser_ok := vm.serialize_value_to_pool(&temp_vm, res_val, pc_to_closure_lbl, c.consts, c.arena)
 	if !ser_ok {
 		if must_succeed {
-			fmt.eprintfln("%s: Comptime evaluation error: result cannot be serialized into constant pool", parent_fs.filepath)
-			os.exit(1)
+			fmt.eprintfln("%s: Comptime evaluation error: result cannot be serialized into constant pool", src_loc(parent_fs.filepath))
+			compile_exit(parent_fs.filepath)
 		}
 		return -1, false
 	}

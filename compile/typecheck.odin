@@ -42,8 +42,8 @@ check_member_visibility :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: stri
 		for m in cls.Methods {
 			if m.Name == member {
 				if m.IsPrivate {
-					fmt.eprintfln("%s: Compile error: method '%s' is private to class '%s'", fs.filepath, member, disp)
-					os.exit(1)
+					fmt.eprintfln("%s: Compile error: method '%s' is private to class '%s'", src_loc(fs.filepath), member, disp)
+					compile_exit(fs.filepath)
 				}
 				return
 			}
@@ -51,8 +51,8 @@ check_member_visibility :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: stri
 		for f in cls.Fields {
 			if f.Name == member {
 				if f.IsPrivate {
-					fmt.eprintfln("%s: Compile error: field '%s' is private to class '%s'", fs.filepath, member, disp)
-					os.exit(1)
+					fmt.eprintfln("%s: Compile error: field '%s' is private to class '%s'", src_loc(fs.filepath), member, disp)
+					compile_exit(fs.filepath)
 				}
 				return
 			}
@@ -60,8 +60,8 @@ check_member_visibility :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: stri
 		for p in cls.Params {
 			if p.Name == member {
 				if !cls.IsCase && !p.IsVal && !p.IsVar {
-					fmt.eprintfln("%s: Compile error: constructor parameter '%s' is private to class '%s' (declare 'val' or 'var' to expose)", fs.filepath, member, disp)
-					os.exit(1)
+					fmt.eprintfln("%s: Compile error: constructor parameter '%s' is private to class '%s' (declare 'val' or 'var' to expose)", src_loc(fs.filepath), member, disp)
+					compile_exit(fs.filepath)
 				}
 				return
 			}
@@ -72,8 +72,8 @@ check_member_visibility :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: stri
 		for m in obj.Methods {
 			if m.Name == member {
 				if m.IsPrivate {
-					fmt.eprintfln("%s: Compile error: method '%s' is private to object '%s'", fs.filepath, member, disp)
-					os.exit(1)
+					fmt.eprintfln("%s: Compile error: method '%s' is private to object '%s'", src_loc(fs.filepath), member, disp)
+					compile_exit(fs.filepath)
 				}
 				return
 			}
@@ -81,8 +81,8 @@ check_member_visibility :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: stri
 		for f in obj.Fields {
 			if f.Name == member {
 				if f.IsPrivate {
-					fmt.eprintfln("%s: Compile error: field '%s' is private to object '%s'", fs.filepath, member, disp)
-					os.exit(1)
+					fmt.eprintfln("%s: Compile error: field '%s' is private to object '%s'", src_loc(fs.filepath), member, disp)
+					compile_exit(fs.filepath)
 				}
 				return
 			}
@@ -93,8 +93,8 @@ check_member_visibility :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: stri
 		for m in en.Methods {
 			if m.Name == member {
 				if m.IsPrivate {
-					fmt.eprintfln("%s: Compile error: method '%s' is private to enum '%s'", fs.filepath, member, disp)
-					os.exit(1)
+					fmt.eprintfln("%s: Compile error: method '%s' is private to enum '%s'", src_loc(fs.filepath), member, disp)
+					compile_exit(fs.filepath)
 				}
 				return
 			}
@@ -102,8 +102,8 @@ check_member_visibility :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: stri
 		for f in en.Fields {
 			if f.Name == member {
 				if f.IsPrivate {
-					fmt.eprintfln("%s: Compile error: field '%s' is private to enum '%s'", fs.filepath, member, disp)
-					os.exit(1)
+					fmt.eprintfln("%s: Compile error: field '%s' is private to enum '%s'", src_loc(fs.filepath), member, disp)
+					compile_exit(fs.filepath)
 				}
 				return
 			}
@@ -121,8 +121,8 @@ check_field_mutability :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: strin
 		for f in cls.Fields {
 			if f.Name == member {
 				if !f.IsVar {
-					fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' field '%s' on '%s'", fs.filepath, member, disp)
-					os.exit(1)
+					fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' field '%s' on '%s'", src_loc(fs.filepath), member, disp)
+					compile_exit(fs.filepath)
 				}
 				return
 			}
@@ -130,16 +130,16 @@ check_field_mutability :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: strin
 		for p in cls.Params {
 			if p.Name == member {
 				if !p.IsVar {
-					fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' field '%s' on '%s'", fs.filepath, member, disp)
-					os.exit(1)
+					fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' field '%s' on '%s'", src_loc(fs.filepath), member, disp)
+					compile_exit(fs.filepath)
 				}
 				return
 			}
 		}
 		if tr_site_f, ok_tf := find_field_in_traits(c, cls, owner_qkey, member); ok_tf {
 			if !tr_site_f.IsVar {
-				fmt.eprintfln("%s: Compile error: cannot reassign immutable trait 'val' field '%s' on '%s'", fs.filepath, member, disp)
-				os.exit(1)
+				fmt.eprintfln("%s: Compile error: cannot reassign immutable trait 'val' field '%s' on '%s'", src_loc(fs.filepath), member, disp)
+				compile_exit(fs.filepath)
 			}
 		}
 	}
@@ -148,8 +148,8 @@ check_field_mutability :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: strin
 		for f in obj.Fields {
 			if f.Name == member {
 				if !f.IsVar {
-					fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' field '%s' on object '%s'", fs.filepath, member, disp)
-					os.exit(1)
+					fmt.eprintfln("%s: Compile error: cannot reassign immutable 'val' field '%s' on object '%s'", src_loc(fs.filepath), member, disp)
+					compile_exit(fs.filepath)
 				}
 				return
 			}
@@ -187,12 +187,12 @@ validate_variant_pattern :: proc(c: ^StCompiler, fs: ^FuncScope, pat: ast.StVari
 				if emap, ok := c.enums[qen]; ok {
 					ec, has_ec := emap[pat.TagName]
 					if !has_ec {
-						fmt.eprintfln("%s: Compile error: unknown case '%s' on enum '%s'", fs.filepath, pat.TagName, enum_name)
-						os.exit(1)
+						fmt.eprintfln("%s: Compile error: unknown case '%s' on enum '%s'", src_loc(fs.filepath), pat.TagName, enum_name)
+						compile_exit(fs.filepath)
 					}
 					if pat.HasParens && len(pat.SubPatterns) != len(ec.Params) {
-						fmt.eprintfln("%s: Compile error: pattern '%s.%s' expects %d field(s), got %d", fs.filepath, enum_name, pat.TagName, len(ec.Params), len(pat.SubPatterns))
-						os.exit(1)
+						fmt.eprintfln("%s: Compile error: pattern '%s.%s' expects %d field(s), got %d", src_loc(fs.filepath), enum_name, pat.TagName, len(ec.Params), len(pat.SubPatterns))
+						compile_exit(fs.filepath)
 					}
 					return
 				}
@@ -202,12 +202,12 @@ validate_variant_pattern :: proc(c: ^StCompiler, fs: ^FuncScope, pat: ast.StVari
 			q := pkg_qual(tpkg, pat.TagName, c.arena)
 			if cls, ok := c.classes[q]; ok {
 				if !cls.IsCase {
-					fmt.eprintfln("%s: Compile error: cannot destructure non-case class '%s' in pattern", fs.filepath, cls.Name)
-					os.exit(1)
+					fmt.eprintfln("%s: Compile error: cannot destructure non-case class '%s' in pattern", src_loc(fs.filepath), cls.Name)
+					compile_exit(fs.filepath)
 				}
 				if pat.HasParens && len(pat.SubPatterns) != len(cls.Params) {
-					fmt.eprintfln("%s: Compile error: pattern '%s' expects %d field(s), got %d", fs.filepath, cls.Name, len(cls.Params), len(pat.SubPatterns))
-					os.exit(1)
+					fmt.eprintfln("%s: Compile error: pattern '%s' expects %d field(s), got %d", src_loc(fs.filepath), cls.Name, len(cls.Params), len(pat.SubPatterns))
+					compile_exit(fs.filepath)
 				}
 				return
 			}
@@ -215,12 +215,12 @@ validate_variant_pattern :: proc(c: ^StCompiler, fs: ^FuncScope, pat: ast.StVari
 		if _, emap, is_en := resolve_pkg_enum(c, fs, pat.EnumName); is_en {
 			ec, has_ec := emap[pat.TagName]
 			if !has_ec {
-				fmt.eprintfln("%s: Compile error: unknown case '%s' on enum '%s'", fs.filepath, pat.TagName, pat.EnumName)
-				os.exit(1)
+				fmt.eprintfln("%s: Compile error: unknown case '%s' on enum '%s'", src_loc(fs.filepath), pat.TagName, pat.EnumName)
+				compile_exit(fs.filepath)
 			}
 			if pat.HasParens && len(pat.SubPatterns) != len(ec.Params) {
-				fmt.eprintfln("%s: Compile error: pattern '%s.%s' expects %d field(s), got %d", fs.filepath, pat.EnumName, pat.TagName, len(ec.Params), len(pat.SubPatterns))
-				os.exit(1)
+				fmt.eprintfln("%s: Compile error: pattern '%s.%s' expects %d field(s), got %d", src_loc(fs.filepath), pat.EnumName, pat.TagName, len(ec.Params), len(pat.SubPatterns))
+				compile_exit(fs.filepath)
 			}
 			return
 		}
@@ -230,20 +230,20 @@ validate_variant_pattern :: proc(c: ^StCompiler, fs: ^FuncScope, pat: ast.StVari
 	if qcls, is_cls := resolve_pkg_class(c, fs, pat.TagName); is_cls {
 		cls := c.classes[qcls]
 		if !cls.IsCase && pat.HasParens {
-			fmt.eprintfln("%s: Compile error: cannot destructure non-case class '%s' in pattern", fs.filepath, cls.Name)
-			os.exit(1)
+			fmt.eprintfln("%s: Compile error: cannot destructure non-case class '%s' in pattern", src_loc(fs.filepath), cls.Name)
+			compile_exit(fs.filepath)
 		}
 		if cls.IsCase && pat.HasParens && len(pat.SubPatterns) != len(cls.Params) {
-			fmt.eprintfln("%s: Compile error: pattern '%s' expects %d field(s), got %d", fs.filepath, cls.Name, len(cls.Params), len(pat.SubPatterns))
-			os.exit(1)
+			fmt.eprintfln("%s: Compile error: pattern '%s' expects %d field(s), got %d", src_loc(fs.filepath), cls.Name, len(cls.Params), len(pat.SubPatterns))
+			compile_exit(fs.filepath)
 		}
 		return
 	}
 
 	if _, ec, is_ec := resolve_imported_enum_case(c, fs, pat.TagName); is_ec {
 		if pat.HasParens && len(pat.SubPatterns) != len(ec.Params) {
-			fmt.eprintfln("%s: Compile error: pattern '%s' expects %d field(s), got %d", fs.filepath, pat.TagName, len(ec.Params), len(pat.SubPatterns))
-			os.exit(1)
+			fmt.eprintfln("%s: Compile error: pattern '%s' expects %d field(s), got %d", src_loc(fs.filepath), pat.TagName, len(ec.Params), len(pat.SubPatterns))
+			compile_exit(fs.filepath)
 		}
 	}
 }
@@ -251,6 +251,52 @@ validate_variant_pattern :: proc(c: ^StCompiler, fs: ^FuncScope, pat: ast.StVari
 is_unconditional_wildcard :: proc(pat: ast.StPattern) -> bool {
 	if wp, is_wp := pat.(ast.StWildcardPattern); is_wp {
 		return wp.TypeFilter == nil
+	}
+	return false
+}
+
+short_named_type :: proc(t: ^ast.StType) -> string {
+	if t == nil do return ""
+	if nt, ok := t^.(ast.StNamedType); ok {
+		name := nt.Name
+		if dot := strings.last_index_byte(name, '.'); dot >= 0 do name = name[dot + 1:]
+		return name
+	}
+	return ""
+}
+
+// True when `pat` matches every value of a field declared as `field_t`.
+is_irrefutable_subpattern :: proc(c: ^StCompiler, fs: ^FuncScope, pat: ast.StPattern, field_t: ^ast.StType) -> bool {
+	switch p in pat {
+	case ast.StWildcardPattern:
+		if p.TypeFilter == nil do return true
+		fname := short_named_type(field_t)
+		return fname != "" && fname == short_named_type(p.TypeFilter)
+	case ast.StTuplePattern:
+		elem_ts: []^ast.StType = nil
+		if field_t != nil {
+			if tt, ok := field_t^.(ast.StTupleType); ok && len(tt.ElemTypes) == len(p.Elems) do elem_ts = tt.ElemTypes
+		}
+		for e, idx in p.Elems {
+			et: ^ast.StType = nil
+			if elem_ts != nil do et = elem_ts[idx]
+			if !is_irrefutable_subpattern(c, fs, e, et) do return false
+		}
+		return true
+	case ast.StVariantPattern:
+		_, cls, is_cc, is_cv := resolve_variant_pattern_target(c, fs, p)
+		if !is_cc || is_cv do return false
+		if short_named_type(field_t) != cls.Name do return false
+		for sub, idx in p.SubPatterns {
+			st: ^ast.StType = nil
+			if idx < len(cls.Params) do st = cls.Params[idx].Type
+			if !is_irrefutable_subpattern(c, fs, sub, st) do return false
+		}
+		return true
+	case ast.StOrPattern:
+		return is_irrefutable_subpattern(c, fs, p.Left^, field_t) || is_irrefutable_subpattern(c, fs, p.Right^, field_t)
+	case ast.StLitPattern, ast.StConsPattern, ast.StListPattern:
+		return false
 	}
 	return false
 }
@@ -279,13 +325,20 @@ collect_covered_enum_cases :: proc(
 	case ast.StVariantPattern:
 		mtag, _, is_cc, is_cv := resolve_variant_pattern_target(c, fs, p)
 		if is_cc || is_cv do return false
-		// Check if every subpattern is an unconditional wildcard (e.g. `case Expr.Add(_, _)`)
-		for sub in p.SubPatterns {
-			if !is_unconditional_wildcard(sub) {
+		// Every subpattern must be irrefutable for its field (e.g. `case Expr.Add(_, _)` or
+		// `case Shape.Dot(Point(x, y))` where `Point` is a case class field type).
+		case_short := mtag
+		if hash := strings.last_index_byte(mtag, '#'); hash >= 0 {
+			case_short = mtag[hash + 1:]
+		}
+		ec, has_ec := emap[case_short]
+		for sub, idx in p.SubPatterns {
+			field_t: ^ast.StType = nil
+			if has_ec && idx < len(ec.Params) do field_t = ec.Params[idx].Type
+			if !is_irrefutable_subpattern(c, fs, sub, field_t) {
 				return false
 			}
 		}
-		case_short := mtag
 		if hash := strings.last_index_byte(mtag, '#'); hash >= 0 {
 			owner := mtag[:hash]
 			if owner != target_qenum {
@@ -327,11 +380,11 @@ check_match_exhaustiveness :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatc
 		if !covered[ec.Name] {
 			fmt.eprintfln(
 				"%s: Compile error: non-exhaustive match on enum '%s' (missing case '%s')",
-				fs.filepath,
+				src_loc(fs.filepath),
 				en_decl.Name,
 				ec.Name,
 			)
-			os.exit(1)
+			compile_exit(fs.filepath)
 		}
 	}
 }
@@ -755,6 +808,8 @@ check_type_assignable :: proc(
 	context_desc: string,
 ) {
 	if expected == nil || expr == nil do return
+	saved_pos := enter_node(expr)
+	defer current_src_pos = saved_pos
 	exp_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, expected)
 	if exp_r == nil do return
 
@@ -765,15 +820,23 @@ check_type_assignable :: proc(
 		exp_head := canonicalize_type_head(c, fs, nt.Name)
 
 		// Polymorphic empty values (`Nil` for `List[T]`, `None` for `Option[T]`)
+		if _, is_null := expr^.(ast.StNullLit); is_null {
+			// `null` inhabits every reference type, but not the value primitives
+			switch exp_head {
+			case "Int", "Long", "Short", "Byte", "Double", "Float", "Boolean", "Char":
+			case:
+				return
+			}
+		}
 		if _, is_nil := expr^.(ast.StNilLit); is_nil {
 			if exp_head == "List" || exp_head == "Seq" do return
-			fmt.eprintfln("%s: Type error in %s: expected '%s', got 'Nil' (List)", fs.filepath, context_desc, format_st_type(exp_r, c.arena))
-			os.exit(1)
+			fmt.eprintfln("%s: Type error in %s: expected '%s', got 'Nil' (List)", src_loc(fs.filepath), context_desc, format_st_type(exp_r, c.arena))
+			compile_exit(fs.filepath)
 		}
 		if id, is_id := expr^.(ast.StIdent); is_id && id.Name == "None" {
 			if exp_head == "Option" do return
-			fmt.eprintfln("%s: Type error in %s: expected '%s', got 'None' (Option)", fs.filepath, context_desc, format_st_type(exp_r, c.arena))
-			os.exit(1)
+			fmt.eprintfln("%s: Type error in %s: expected '%s', got 'None' (Option)", src_loc(fs.filepath), context_desc, format_st_type(exp_r, c.arena))
+			compile_exit(fs.filepath)
 		}
 
 		// Structural recursive checks on collection/wrapper constructors (`List(...)`, `Array(...)`, `Some(...)`, `Ok(...)`, `Err(...)`)
@@ -782,8 +845,8 @@ check_type_assignable :: proc(
 				if (cid.Name == "List" && (exp_head == "List" || exp_head == "Seq")) ||
 				   (cid.Name == "Array" && (exp_head == "Array" || exp_head == "Seq")) {
 					if len(call.TypeArgs) == 1 && len(nt.TypeArgs) == 1 && !are_types_compatible(c, fs, nt.TypeArgs[0], call.TypeArgs[0]) {
-						fmt.eprintfln("%s: Type error in %s: expected '%s', got '%s[%s]'", fs.filepath, context_desc, format_st_type(exp_r, c.arena), cid.Name, format_st_type(call.TypeArgs[0], c.arena))
-						os.exit(1)
+						fmt.eprintfln("%s: Type error in %s: expected '%s', got '%s[%s]'", src_loc(fs.filepath), context_desc, format_st_type(exp_r, c.arena), cid.Name, format_st_type(call.TypeArgs[0], c.arena))
+						compile_exit(fs.filepath)
 					}
 					if len(nt.TypeArgs) == 1 {
 						for el in call.Args {
@@ -794,8 +857,8 @@ check_type_assignable :: proc(
 				}
 				if cid.Name == "Some" && len(call.Args) == 1 {
 					if exp_head != "Option" {
-						fmt.eprintfln("%s: Type error in %s: expected '%s', got 'Option'", fs.filepath, context_desc, format_st_type(exp_r, c.arena))
-						os.exit(1)
+						fmt.eprintfln("%s: Type error in %s: expected '%s', got 'Option'", src_loc(fs.filepath), context_desc, format_st_type(exp_r, c.arena))
+						compile_exit(fs.filepath)
 					}
 					if len(nt.TypeArgs) == 1 {
 						check_type_assignable(c, fs, nt.TypeArgs[0], call.Args[0], context_desc)
@@ -804,8 +867,8 @@ check_type_assignable :: proc(
 				}
 				if cid.Name == "Ok" && len(call.Args) == 1 {
 					if exp_head != "Result" {
-						fmt.eprintfln("%s: Type error in %s: expected '%s', got 'Result'", fs.filepath, context_desc, format_st_type(exp_r, c.arena))
-						os.exit(1)
+						fmt.eprintfln("%s: Type error in %s: expected '%s', got 'Result'", src_loc(fs.filepath), context_desc, format_st_type(exp_r, c.arena))
+						compile_exit(fs.filepath)
 					}
 					if len(nt.TypeArgs) == 2 {
 						check_type_assignable(c, fs, nt.TypeArgs[0], call.Args[0], context_desc)
@@ -814,8 +877,8 @@ check_type_assignable :: proc(
 				}
 				if cid.Name == "Err" && len(call.Args) == 1 {
 					if exp_head != "Result" {
-						fmt.eprintfln("%s: Type error in %s: expected '%s', got 'Result'", fs.filepath, context_desc, format_st_type(exp_r, c.arena))
-						os.exit(1)
+						fmt.eprintfln("%s: Type error in %s: expected '%s', got 'Result'", src_loc(fs.filepath), context_desc, format_st_type(exp_r, c.arena))
+						compile_exit(fs.filepath)
 					}
 					if len(nt.TypeArgs) == 2 {
 						check_type_assignable(c, fs, nt.TypeArgs[1], call.Args[0], context_desc)
@@ -829,8 +892,8 @@ check_type_assignable :: proc(
 	if tup_exp, is_tup_exp := exp_r^.(ast.StTupleType); is_tup_exp {
 		if tup_expr, is_te := expr^.(ast.StTupleExpr); is_te {
 			if len(tup_exp.ElemTypes) != len(tup_expr.Elems) {
-				fmt.eprintfln("%s: Type error in %s: expected %d-tuple '%s', got %d-tuple", fs.filepath, context_desc, len(tup_exp.ElemTypes), format_st_type(exp_r, c.arena), len(tup_expr.Elems))
-				os.exit(1)
+				fmt.eprintfln("%s: Type error in %s: expected %d-tuple '%s', got %d-tuple", src_loc(fs.filepath), context_desc, len(tup_exp.ElemTypes), format_st_type(exp_r, c.arena), len(tup_expr.Elems))
+				compile_exit(fs.filepath)
 			}
 			for idx in 0 ..< len(tup_exp.ElemTypes) {
 				check_type_assignable(c, fs, tup_exp.ElemTypes[idx], tup_expr.Elems[idx], context_desc)
@@ -845,12 +908,12 @@ check_type_assignable :: proc(
 	if !are_types_compatible(c, fs, exp_r, actual) {
 		fmt.eprintfln(
 			"%s: Type error in %s: expected '%s', got '%s'",
-			fs.filepath,
+			src_loc(fs.filepath),
 			context_desc,
 			format_st_type(exp_r, c.arena),
 			format_st_type(actual, c.arena),
 		)
-		os.exit(1)
+		compile_exit(fs.filepath)
 	}
 }
 
@@ -1071,12 +1134,12 @@ try_emit_process_named_call :: proc(
 		aname := call.ArgNames[idx] if idx < len(call.ArgNames) else ""
 		if aname == "" {
 			if seen_named {
-				fmt.eprintfln("%s: Compile error: positional argument cannot follow named argument in Process.%s", fs.filepath, method)
-				os.exit(1)
+				fmt.eprintfln("%s: Compile error: positional argument cannot follow named argument in Process.%s", src_loc(fs.filepath), method)
+				compile_exit(fs.filepath)
 			}
 			if idx >= len(param_names) {
-				fmt.eprintfln("%s: Compile error: too many arguments to Process.%s", fs.filepath, method)
-				os.exit(1)
+				fmt.eprintfln("%s: Compile error: too many arguments to Process.%s", src_loc(fs.filepath), method)
+				compile_exit(fs.filepath)
 			}
 			slots[idx] = arg
 			if idx > max_filled do max_filled = idx
@@ -1090,12 +1153,12 @@ try_emit_process_named_call :: proc(
 				}
 			}
 			if found < 0 {
-				fmt.eprintfln("%s: Compile error: unknown named parameter '%s' in Process.%s", fs.filepath, aname, method)
-				os.exit(1)
+				fmt.eprintfln("%s: Compile error: unknown named parameter '%s' in Process.%s", src_loc(fs.filepath), aname, method)
+				compile_exit(fs.filepath)
 			}
 			if slots[found] != nil {
-				fmt.eprintfln("%s: Compile error: duplicate argument for parameter '%s' in Process.%s", fs.filepath, aname, method)
-				os.exit(1)
+				fmt.eprintfln("%s: Compile error: duplicate argument for parameter '%s' in Process.%s", src_loc(fs.filepath), aname, method)
+				compile_exit(fs.filepath)
 			}
 			slots[found] = arg
 			if found > max_filled do max_filled = found
@@ -1103,8 +1166,8 @@ try_emit_process_named_call :: proc(
 	}
 
 	if slots[0] == nil {
-		fmt.eprintfln("%s: Compile error: missing required 'cmd' argument in Process.%s", fs.filepath, method)
-		os.exit(1)
+		fmt.eprintfln("%s: Compile error: missing required 'cmd' argument in Process.%s", src_loc(fs.filepath), method)
+		compile_exit(fs.filepath)
 	}
 
 	emit_st_expr(c, fs, mem_callee.Object)

@@ -462,20 +462,23 @@ load_or_get_imported_package :: proc(
 ) -> ^PackageUnit {
 	arena := loader.arena
 	canon_key, res_kind, sib_files := resolve_import_location(importer_file, importer_dir, imp, arena)
+	// Deduplicate on an absolute key so `../core` (from one package) and `fixtures/core`
+	// (from another) resolve to the same compiled/initialized package instance.
+	dedupe_key := absolute_package_key(canon_key, arena)
 
-	if state, seen := loader.visit_state[canon_key]; seen && state == 1 {
+	if state, seen := loader.visit_state[dedupe_key]; seen && state == 1 {
 		fmt.eprintfln("%s:%d: Import cycle detected involving package '%s'", importer_file, imp.Line, canon_key)
 		os.exit(1)
 	}
-	if existing, ok := loader.by_key[canon_key]; ok {
-		if loader.visit_state[canon_key] == 0 {
+	if existing, ok := loader.by_key[dedupe_key]; ok {
+		if loader.visit_state[dedupe_key] == 0 {
 			resolve_package_imports(loader, existing)
 		}
 		return existing
 	}
 
 	unit := new(PackageUnit, arena)
-	unit.canon_key = canon_key
+	unit.canon_key = dedupe_key
 	unit.is_root = false
 	unit.files = make([dynamic]LoadedFile, 0, arena)
 
@@ -538,7 +541,7 @@ load_or_get_imported_package :: proc(
 	idx := loader.pkg_counter
 	loader.pkg_counter += 1
 	unit.id = fmt.aprintf("pkg$%d$%s", idx, unit.declared_pkg, allocator = arena)
-	loader.by_key[canon_key] = unit
+	loader.by_key[dedupe_key] = unit
 
 	resolve_package_imports(loader, unit)
 	return unit
@@ -581,6 +584,9 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 	loader.visit_state[unit.canon_key] = 1
 	for &lf in unit.files {
 		fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
+		// Package aliases introduced earlier in this file (`import core "../core"`), so later
+		// selective imports can go through them: `import core.{Point}` / `import core.Registry.*`.
+		alias_units := make(map[string]^PackageUnit, allocator = arena)
 		for imp in lf.prog.Imports {
 			// 0. Built-in virtual stdlib imports
 			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/errors" || imp.Path == "std/result" || imp.Path == "std/text" {
@@ -745,8 +751,27 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				continue
 			}
 
-			// 2. Cross-package `import pkg.EnumOrObj.*` or `import pkg.EnumOrObj.{A, B}`
+			// 1b. Selective / owner imports through a package alias declared earlier in this file
+			alias_dep: ^PackageUnit = nil
 			if _, _, _, direct_ok := try_resolve_import_location(fp, unit.dir_path, imp.Path, imp.Line, arena); !direct_ok {
+				head := imp.Path
+				rest := ""
+				if slash := strings.index_byte(imp.Path, '/'); slash > 0 {
+					head = imp.Path[:slash]
+					rest = imp.Path[slash + 1:]
+				}
+				if au, has_alias := alias_units[head]; has_alias {
+					if rest == "" {
+						alias_dep = au
+					} else if !strings.contains_rune(rest, '/') && (imp.IsUsing || len(imp.Selectors) > 0) && unit_declares_enum_or_object(au, rest) {
+						register_owner_member_import(&lf.imports, pkg_qual(au.id, rest, arena), imp)
+						continue
+					}
+				}
+			}
+
+			// 2. Cross-package `import pkg.EnumOrObj.*` or `import pkg.EnumOrObj.{A, B}`
+			if _, _, _, direct_ok := try_resolve_import_location(fp, unit.dir_path, imp.Path, imp.Line, arena); !direct_ok && alias_dep == nil {
 				if slash := strings.last_index_byte(imp.Path, '/'); slash > 0 && (imp.IsUsing || len(imp.Selectors) > 0) {
 					pkg_part := imp.Path[:slash]
 					owner_name := imp.Path[slash + 1:]
@@ -763,7 +788,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			}
 
 			// 3. Standard package / wildcard / selective import
-			dep := load_or_get_imported_package(loader, fp, unit.dir_path, imp)
+			dep := alias_dep if alias_dep != nil else load_or_get_imported_package(loader, fp, unit.dir_path, imp)
 			if len(imp.Selectors) > 0 {
 				for sel in imp.Selectors {
 					if sel.IsWildcard {
@@ -784,6 +809,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				local_alias := imp.Alias if imp.Alias != "" else dep.declared_pkg
 				if local_alias != "_" {
 					lf.imports.aliases[local_alias] = dep.id
+					alias_units[local_alias] = dep
 				}
 				if imp.IsUsing && !slice.contains(lf.imports.using_pkgs[:], dep.id) {
 					append(&lf.imports.using_pkgs, dep.id)
@@ -793,4 +819,21 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 	}
 	loader.visit_state[unit.canon_key] = 2
 	append(&loader.topo_order, unit)
+}
+
+absolute_package_key :: proc(key: string, arena: mem.Allocator) -> string {
+	path := key
+	suffix := ""
+	if hash := strings.index(key, "#pkg:"); hash >= 0 {
+		path = key[:hash]
+		suffix = key[hash:]
+	}
+	if len(path) > 0 && (path[0] == '/' || has_windows_drive(path)) {
+		return key
+	}
+	cwd, err := os.get_working_directory(arena)
+	if err != nil {
+		return key
+	}
+	return fmt.aprintf("%s%s", path_join(cwd, path, arena), suffix, allocator = arena)
 }

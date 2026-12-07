@@ -154,7 +154,7 @@ handle_math_get_member :: proc(vm: ^VM, member: string, allocator: mem.Allocator
 		return false
 	}
 	fmt.eprintfln("Unknown Math member '%s'", member)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 handle_math_invoke_method :: proc(
@@ -550,5 +550,5 @@ handle_math_invoke_method :: proc(
 	}
 
 	fmt.eprintfln("Unknown Math method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }

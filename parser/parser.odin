@@ -1176,6 +1176,7 @@ parse_st_match :: proc(p: ^Parser) -> ^ast.StExpr {
 		skip_newlines(p)
 		for !(check(p, .RBrace) if is_braced else check(p, .Dedent)) && !is_at_end(p) {
 			consume(p, .KwCase, "Expected 'case' in match expression")
+			pat_tok := peek(p)
 			pat := parse_pattern(p)
 			guard: ^ast.StExpr = nil
 			if match(p, .KwIf) {
@@ -1183,7 +1184,7 @@ parse_st_match :: proc(p: ^Parser) -> ^ast.StExpr {
 			}
 			consume(p, .FatArrow, "Expected '=>' after match pattern")
 			body := parse_suite_or_expr(p)
-			append(&cases, ast.StMatchCase{Pattern = pat, Guard = guard, Body = body})
+			append(&cases, ast.StMatchCase{Pattern = pat, Guard = guard, Body = body, Pos = ast.SrcPos{line = pat_tok.line, col = pat_tok.col}})
 			skip_newlines(p)
 		}
 		if is_braced {
@@ -1556,19 +1557,19 @@ parse_int_lexeme :: proc(p: ^Parser, lexeme: string) -> i64 {
 	clean := strip_numeric_underscores(lexeme, true, p.arena)
 	if strings.has_prefix(clean, "0x") || strings.has_prefix(clean, "0X") {
 		uval, ok := strconv.parse_u64_of_base(clean[2:], 16)
-		if !ok do syntax_error(p, "Invalid hexadecimal integer literal")
+		if !ok do literal_error(p, fmt.tprintf("Invalid hexadecimal integer literal '%s' (empty or out of 64-bit range)", lexeme))
 		return transmute(i64)uval
 	}
 	if strings.has_prefix(clean, "0b") || strings.has_prefix(clean, "0B") {
 		uval, ok := strconv.parse_u64_of_base(clean[2:], 2)
-		if !ok do syntax_error(p, "Invalid binary integer literal")
+		if !ok do literal_error(p, fmt.tprintf("Invalid binary integer literal '%s' (empty or out of 64-bit range)", lexeme))
 		return transmute(i64)uval
 	}
 	val, ok := strconv.parse_i64_of_base(clean, 10)
 	if !ok {
 		// Allow unsigned 64-bit decimal literals with L suffix if needed
 		uval, ok_u := strconv.parse_u64_of_base(clean, 10)
-		if !ok_u do syntax_error(p, "Invalid integer literal")
+		if !ok_u do literal_error(p, fmt.tprintf("Integer literal '%s' is out of 64-bit range", lexeme))
 		return transmute(i64)uval
 	}
 	return val
@@ -1577,7 +1578,7 @@ parse_int_lexeme :: proc(p: ^Parser, lexeme: string) -> i64 {
 parse_float_lexeme :: proc(p: ^Parser, lexeme: string) -> f64 {
 	clean := strip_numeric_underscores(lexeme, false, p.arena)
 	val, ok := strconv.parse_f64(clean)
-	if !ok do syntax_error(p, "Invalid float literal")
+	if !ok do literal_error(p, fmt.tprintf("Invalid float literal '%s'", lexeme))
 	return val
 }
 
@@ -1669,8 +1670,8 @@ parse_st_primary :: proc(p: ^Parser) -> ^ast.StExpr {
 		consume(p, .RParen, "Expected ')' after grouped expression")
 		return wrap_placeholder_lambda(p, first, saved_ph)
 	case:
-		fmt.eprintfln("%s:%d:%d: Unexpected token %v ('%s')", p.filepath, tok_cur.line, tok_cur.col, tok_cur.kind, tok_cur.lexeme)
-		os.exit(1)
+		err_line, err_col := diagnostic_anchor(p, tok_cur)
+		tok.lex_error(p.filepath, err_line, err_col, fmt.tprintf("Syntax error: unexpected %s", describe_token(tok_cur)))
 	}
 	return nil
 }
@@ -1752,7 +1753,9 @@ advance :: proc(p: ^Parser) -> tok.Token {
 	if !is_at_end(p) {
 		p.current += 1
 	}
-	return previous(p)
+	prev := previous(p)
+	ast.last_token_pos = ast.SrcPos{line = prev.line, col = prev.col}
+	return prev
 }
 
 consume :: proc(p: ^Parser, kind: tok.TokenKind, msg: string) -> tok.Token {
@@ -1761,10 +1764,90 @@ consume :: proc(p: ^Parser, kind: tok.TokenKind, msg: string) -> tok.Token {
 	return tok.Token{}
 }
 
+literal_error :: proc(p: ^Parser, msg: string) {
+	t := previous(p)
+	tok.lex_error(p.filepath, t.line, t.col, fmt.tprintf("Syntax error: %s", msg))
+}
+
 syntax_error :: proc(p: ^Parser, msg: string) {
-	t := peek(p)
-	fmt.eprintfln("%s:%d:%d: Syntax error (found %v '%s'): %s", p.filepath, t.line, t.col, t.kind, t.lexeme, msg)
-	os.exit(1)
+	syntax_error_at(p, peek(p), msg)
+}
+
+// For layout tokens (end of line / file / block) report the position just past the last
+// real token instead, so the diagnostic points at the line that is actually incomplete.
+diagnostic_anchor :: proc(p: ^Parser, t: tok.Token) -> (line: int, col: int) {
+	#partial switch t.kind {
+	case .Newline, .Eof, .Dedent, .Indent:
+		for idx := min(p.current, len(p.tokens) - 1) - 1; idx >= 0; idx -= 1 {
+			prev := p.tokens[idx]
+			#partial switch prev.kind {
+			case .Newline, .Eof, .Dedent, .Indent:
+				continue
+			}
+			width := len(prev.lexeme) if prev.kind != .StringLit && prev.kind != .CharLit else 1
+			return prev.line, prev.col + max(width, 1)
+		}
+	}
+	return t.line, t.col
+}
+
+syntax_error_at :: proc(p: ^Parser, t: tok.Token, msg: string) {
+	full := fmt.tprintf("Syntax error: %s (found %s)", msg, describe_token(t))
+	// Point at the unmatched opening delimiter for "Expected ')'"-style errors.
+	closers := [3]struct{ open, close: tok.TokenKind, text: string }{
+		{.LParen, .RParen, "')'"},
+		{.LBracket, .RBracket, "']'"},
+		{.LBrace, .RBrace, "'}'"},
+	}
+	for cl in closers {
+		if !strings.contains(msg, fmt.tprintf("Expected %s", cl.text)) do continue
+		depth := 0
+		for idx := min(p.current, len(p.tokens) - 1) - 1; idx >= 0; idx -= 1 {
+			k := p.tokens[idx].kind
+			if k == cl.close {
+				depth += 1
+			} else if k == cl.open {
+				if depth == 0 {
+					o := p.tokens[idx]
+					full = fmt.tprintf("%s; unclosed '%s' opened at line %d, column %d", full, o.lexeme, o.line, o.col)
+					break
+				}
+				depth -= 1
+			}
+		}
+		break
+	}
+	line, col := diagnostic_anchor(p, t)
+	tok.lex_error(p.filepath, line, col, full)
+}
+
+// Human-readable description of a token for diagnostics (never embeds raw newlines).
+describe_token :: proc(t: tok.Token) -> string {
+	#partial switch t.kind {
+	case .Newline:
+		return "end of line"
+	case .Indent:
+		return "an indented block"
+	case .Dedent:
+		return "end of indented block"
+	case .Eof:
+		return "end of file"
+	case .StringLit:
+		text := t.lexeme
+		if len(text) > 24 do text = fmt.tprintf("%s...", text[:24])
+		esc, _ := strings.replace_all(text, "\n", "\\n", context.temp_allocator)
+		return fmt.tprintf("string literal \"%s\"", esc)
+	case .CharLit:
+		return "char literal"
+	case .IntLit, .FloatLit:
+		return fmt.tprintf("number '%s'", t.lexeme)
+	case .Ident:
+		return fmt.tprintf("identifier '%s'", t.lexeme)
+	}
+	if strings.has_prefix(fmt.tprintf("%v", t.kind), "Kw") {
+		return fmt.tprintf("keyword '%s'", t.lexeme)
+	}
+	return fmt.tprintf("'%s'", t.lexeme)
 }
 
 peek :: proc(p: ^Parser) -> tok.Token {

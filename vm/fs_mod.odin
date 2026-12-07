@@ -119,7 +119,7 @@ handle_path_or_fs_module_get_member :: proc(vm: ^VM, tag: string, member: string
 		}
 	}
 	fmt.eprintfln("Unknown %s member '%s'", tag, member)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 handle_path_module_invoke :: proc(
@@ -258,7 +258,7 @@ handle_path_module_invoke :: proc(
 	}
 
 	fmt.eprintfln("Unknown Path method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 // ============================================================================
@@ -350,7 +350,7 @@ file_ensure_buf :: proc(fh: ^heap.FileHandle, min_bytes: int) -> (bool, os.Error
 			resize(&fh.buf, rem)
 			fh.buf_pos = 0
 		}
-		tmp: [4096]u8
+		tmp: [65536]u8
 		n, rerr := os.read(fh.file, tmp[:])
 		if n > 0 {
 			append(&fh.buf, ..tmp[:n])
@@ -391,7 +391,11 @@ file_read_line_opt :: proc(fh: ^heap.FileHandle, allocator: mem.Allocator) -> (s
 			scan += 1
 		}
 		want := (len(fh.buf) - fh.buf_pos) + 1
+		// `file_ensure_buf` may compact the buffer (shifting data left and resetting
+		// `buf_pos`), so keep the scan position relative to `buf_pos` across the refill.
+		scanned := scan - fh.buf_pos
 		more, merr := file_ensure_buf(fh, want)
+		scan = fh.buf_pos + scanned
 		if merr != nil {
 			return "", false, merr
 		}
@@ -686,7 +690,7 @@ handle_file_invoke_method :: proc(
 	}
 
 	fmt.eprintfln("Unknown File method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 // ============================================================================
@@ -1125,5 +1129,5 @@ handle_fs_module_invoke :: proc(
 	}
 
 	fmt.eprintfln("Unknown Fs method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }

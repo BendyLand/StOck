@@ -100,7 +100,15 @@ main :: proc() {
 	}
 
 	if os.args[1] == "test" {
-		if !tests.run_stock_test_cli(os.args[2:]) {
+		ok := true
+		TestJob :: struct {
+			args: []string,
+			ok:   ^bool,
+		}
+		vm.run_on_large_stack(TestJob{args = os.args[2:], ok = &ok}, proc(job: TestJob) {
+			job.ok^ = tests.run_stock_test_cli(job.args)
+		})
+		if !ok {
 			os.exit(1)
 		}
 		return
@@ -191,13 +199,33 @@ main :: proc() {
 		os.exit(1)
 	}
 
-	for target in targets {
-		if emit_mode {
-			emit_star_target(target, out_path, disasm_mode)
-		} else {
-			run_target(target, disasm_mode, prog_args[:])
-		}
+	RunJob :: struct {
+		targets:   []string,
+		prog_args: []string,
+		out_path:  string,
+		emit:      bool,
+		disasm:    bool,
 	}
+	job := new(RunJob)
+	defer free(job)
+	job^ = RunJob {
+		targets   = targets[:],
+		prog_args = prog_args[:],
+		out_path  = out_path,
+		emit      = emit_mode,
+		disasm    = disasm_mode,
+	}
+	// Run on a dedicated large stack so deeply nested native callbacks fail cleanly
+	// with a StackOverflowError instead of exhausting the default host stack.
+	vm.run_on_large_stack(job, proc(job: ^RunJob) {
+		for target in job.targets {
+			if job.emit {
+				emit_star_target(target, job.out_path, job.disasm)
+			} else {
+				run_target(target, job.disasm, job.prog_args)
+			}
+		}
+	})
 }
 
 free_all_dyn_arrs :: proc(arena: ^virtual.Arena) {

@@ -55,7 +55,7 @@ handle_utils_module_get_member :: proc(vm: ^VM, tag: string, member: string, all
 		}
 	}
 	fmt.eprintfln("Unknown %s member '%s'", tag, member)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 handle_utils_module_invoke :: proc(
@@ -215,7 +215,7 @@ handle_utils_module_invoke :: proc(
 	}
 
 	fmt.eprintfln("Unknown %s method: %s/%d", tag, method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 // ============================================================================
@@ -471,7 +471,7 @@ handle_deque_invoke_method :: proc(
 	if vm.comptime_aborted || vm.test_failed do return false
 
 	fmt.eprintfln("Unknown Deque method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 // ============================================================================
@@ -713,7 +713,7 @@ handle_priority_queue_invoke :: proc(
 	}
 
 	fmt.eprintfln("Unknown PriorityQueue method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 // ============================================================================
@@ -824,7 +824,7 @@ handle_string_builder_invoke :: proc(
 	}
 
 	fmt.eprintfln("Unknown StringBuilder method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 // ============================================================================
@@ -1238,5 +1238,5 @@ handle_regex_invoke_method :: proc(
 	}
 
 	fmt.eprintfln("Unknown Regex method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
