@@ -128,7 +128,8 @@ handle_path_module_invoke :: proc(
 	arity: int,
 	allocator: mem.Allocator,
 ) -> bool {
-	args := make([]types.Data, arity, allocator)
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
 	}
@@ -329,7 +330,7 @@ parse_seek_whence :: proc(vm: ^VM, d: types.Data) -> (io.Seek_From, bool) {
 		return .Start, false
 	}
 	if d.kind == types.ref {
-		if v, is_v := vm.heap.objects[i64(d.value.(types.ref))].(^heap.Variant); is_v {
+		if v, is_v := heap_at(vm, i64(d.value.(types.ref))).(^heap.Variant); is_v {
 			switch variant_short_tag(v.tag) {
 			case "Start":   return .Start, true
 			case "Current": return .Current, true
@@ -472,7 +473,8 @@ handle_file_invoke_method :: proc(
 		return false
 	}
 
-	args := make([]types.Data, arity, allocator)
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
 	}
@@ -621,7 +623,7 @@ handle_file_invoke_method :: proc(
 		case "write", "writeString":
 			raw: []u8
 			if args[0].kind == types.ref {
-				bobj, is_b := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Bytes)
+				bobj, is_b := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Bytes)
 				assert_msg(is_b, "File.write expects Bytes or String", vm, allocator)
 				raw = bobj[:]
 			} else {
@@ -797,7 +799,8 @@ handle_fs_module_invoke :: proc(
 		return false
 	}
 
-	args := make([]types.Data, arity, allocator)
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
 	}
@@ -1026,7 +1029,7 @@ handle_fs_module_invoke :: proc(
 			return false
 		case "writeBytes":
 			assert_msg(args[1].kind == types.ref, "Fs.writeBytes expects Bytes", vm, allocator)
-			bobj, is_b := vm.heap.objects[i64(args[1].value.(types.ref))].(^heap.Bytes)
+			bobj, is_b := heap_at(vm, i64(args[1].value.(types.ref))).(^heap.Bytes)
 			assert_msg(is_b, "Fs.writeBytes expects Bytes", vm, allocator)
 			err := os.write_entire_file_from_bytes(path, bobj[:])
 			if err != nil {
@@ -1056,7 +1059,7 @@ handle_fs_module_invoke :: proc(
 			return false
 		case "appendBytes":
 			assert_msg(args[1].kind == types.ref, "Fs.appendBytes expects Bytes", vm, allocator)
-			bobj, is_b := vm.heap.objects[i64(args[1].value.(types.ref))].(^heap.Bytes)
+			bobj, is_b := heap_at(vm, i64(args[1].value.(types.ref))).(^heap.Bytes)
 			assert_msg(is_b, "Fs.appendBytes expects Bytes", vm, allocator)
 			f, err := os.open(path, {.Write, .Append, .Create}, os.Permissions_Default_File)
 			if err != nil {

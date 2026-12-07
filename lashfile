@@ -8,6 +8,9 @@ leaks:
 build:
 	odin build . -debug -out:stock
 
+release:
+	odin build . -o:speed -out:stock
+
 run:
 	odin build . -debug -out:stock && ./stock
 

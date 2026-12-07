@@ -1,14 +1,34 @@
-# StOck Language & Standard Library Coverage Status
+# StOck Performance Profiling & Optimization Results
 
-All 13 StOck language & standard library test suites (**62 `@test` cases**) pass in both `.st` source mode (`./stock test`) and standalone `.star` bytecode archive mode (`./stock test --star`), alongside **19/19** Odin `core:testing` suites under `ODIN_TEST_FAIL_ON_BAD_MEMORY=true`.
+All **80/80** StOck `@test` cases across **16 suites** pass in both `.st` source mode (`./stock test`) and standalone `.star` bytecode archive mode (`./stock test --star`), alongside **24/24** Odin `core:testing` suites under `ODIN_TEST_FAIL_ON_BAD_MEMORY=true` and `./stock --test`.
 
-## Resolved Audit Gaps
+## Profiling Findings on the 6,000-Line `logscope` Workload
 
-| Area | Status | Suites & Compiler/VM Coverage |
-| --- | --- | --- |
-| **Core Language & Syntax** (Suites 01–05, 11, 13) | **Covered** | Significant indentation, raw & interpolated strings, LIFO `defer` across block exit / `break` / `continue` / early `return` / multi-frame call stacks, `for ... yield` comprehensions, closures & mutable upvalues, companion `private` access, multi-level generic trait inheritance (`Monoid[T] extends Semigroup[T]`), cyclic graphs, deep ADT/list/guard/type pattern matching, and static `enum` exhaustiveness |
-| **Modules, `comptime` & Cold `.star`** (Suites 06, 10) | **Covered** | Multi-file package imports (aliases, selective, renamed, shadowing, `private` encapsulation), `comptime` folding, and **cold OS-process `.star` round-trip** (`stock --emit` &rarr; delete `.st` &rarr; execute `.star` in a fresh child process rehydrating `List`, `Map`, `Set`, `Bytes`, `Regex`, `Struct`, `Closure`, and `DateTime` constants) |
-| **Text, Errors, Bytes & Regex** (Suites 07, 11) | **Covered** | `Option` & `Result` combinators, `IoError`/`NetError`, UTF-8 multi-byte rune/byte boundaries (`"🚀λé!"`), `StringBuilder`, big/little-endian `Bytes` I/O + mutations + invalid hex/UTF-8 `Err` paths, and `Regex` flags (`"i"`, `"m"`, `"x"`, `"u"`), `Regex.escape`, capture groups, `$1` replacement, `split`, and invalid pattern `Err` |
-| **Collections, Math & Mid-Callback GC** (Suites 08, 11) | **Covered** | `List`/`Array` combinators, `ArrayBuffer`, `Deque` ring-buffer wraparound + capacity doubling, `PriorityQueue` (`min`, `max`, `withComparator`), structural `Map`/`Set`, `Math` + deterministic `Math.setSeed` PRNG (`Int` & `Double`), and **GC `temp_roots` re-entrancy** collecting garbage *mid-callback* inside `List.map`, `sortWith`, `groupBy`, and `PriorityQueue` |
-| **OS, I/O, FS, Process, Pipes & Time** (Suites 09, 10, 12) | **Covered** | `@main def run(args: List[String])` + `--` CLI forwarding, buffered `StdIn`/`StdOut` + variadic ANSI `styled`, `Path`, `Fs` (`walkDir`, `glob`, symlinks, `lstat` vs `stat`, `canonicalize`), streaming `File` + `SeekFrom`, real OS `IoError` variants (`NotFound`, `AlreadyExists`, `Closed`), **256 KiB (>4&times; pipe buffer) `Process.run(..., stdin = ...)` streaming**, `ChildProcess` (`tryWait`, `kill`, pipes), and `Time` / `DateTime` / `sleepMs` |
-| **Negative / Compiler-Rejection Tests** (Suite 13) | **Covered** | Clean compile-time rejection (`exitCode == 1`, zero panics/crashes) for primitive & generic type mismatches (`List[Int]`, `Box[T]`, `PairBox[A, B]`, typed args), `private` class/object/package access outside companions, immutable `val` local/field reassignments, impure `comptime` blocks (`Fs.readString`, external mutation), non-exhaustive `enum` `match`, unknown enum cases, wrong pattern arity, and non-`case` class destructuring |
+Using `STOCK_PROFILE_VM=1` and per-phase timers around `examples/logscope.st` exposed the exact bottlenecks behind the original `2,382 ms` Suite 16 run:
+
+1. **Hidden Regex Recompilations on Every Line (`PushConst` + `findAll`)**
+   - Even though `LineParser.header` and `LineParser.pair` were declared once on `object LineParser`, the compiler constant-folded them to `PushConst`, and `PushConst` (`materialize_const`) re-materialized constants from scratch on *every* read—calling `regex.create` 12,000 times.
+   - Worse, `regex_find_all_captures` called `regex.create_iterator(s, re.pattern, ...)`, which recompiled `re.pattern` *again* on every `pair.findAll(body)` call, and passed the permanent VM arena as `temporary_allocator` for Thompson NFA `.Save` states.
+2. **Hash-Table Heap (`map[i64]Object`) & Per-Sweep Allocation Churn**
+   - Every heap lookup (`GetMember`, `GetIndex`, `InvokeMethod`, `MatchTag`, GC marking) hashed an `i64` ID in `map[i64]Object`.
+   - `collect_garbage` allocated a fresh `map[i64]bool` on every sweep, scanned leaf `DateTime` structs and `Map[String, String]` entries that held zero heap references, and grew `gc_threshold` by `live * 2`—causing 25 sweeps when 78% of per-line allocations were short-lived temporaries.
+3. **Interpreter Dispatch & Allocation Overhead (`3.87M` VM Instructions)**
+   - Every instruction chased `vm.program^[pc]^`, unpacked a 48-byte `Maybe(types.Data)` union, called `host_stack_exhausted()` (`#force_no_inline` TLS probe), and re-parsed `"method:arity"` strings on `.InvokeMethod`.
+   - `.Load` eagerly evaluated `fmt.aprintf("Undefined global symbol: %s", ...)` even when the symbol existed; `string + string` built a temporary `strings.Builder` + `fmt.sbprintf` + `clone`; every `CallFrame` `malloc`/`free`d `slots`; `heap.Map` allocated a separate `[dynamic]int` per entry; and `Option#None` allocated a new heap `Variant` on every miss.
+
+## Optimizations Implemented
+
+- **Per-VM Immutable Constant Cache (`vm/vm.odin`, `vm/gc.odin`)**: Deeply immutable `const_pool` entries (`Primitive`, `Regex`, pure `object$` singletons, `DateTime`, and immutable `List`/`Map`/`Set`/`Variant`/`Closure` trees) are materialized once into `vm.const_cache`, turning `PushConst` into an $O(1)$ slice read.
+- **Zero-Recompile `Regex` VM Reuse (`heap/heap.odin`, `vm/utils_mod.odin`)**: Each `heap.Regex` preallocates and reuses a `regex.Match_Iterator` + NFA `Machine` backed by `context.temp_allocator`, eliminating all runtime `regex.create` recompilations and NFA arena leaks across `findFirst`, `findAll`, `isMatch`, and `isFullMatch`.
+- **Dense Slot Heap & `has_refs` GC Skipping (`heap/heap.odin`, `vm/gc.odin`)**: Replaced `map[i64]Object` and `map[i64]bool` with a 1-based dense `slots: [dynamic]Object` table + `free_ids` free-list + flat `[]bool` mark bitset (`slice.zero`), `has_refs` fast-skip flags on `Struct`/`Map`/`Set` (skipping leaf `DateTime` and `Map[String, String]` objects in 1 instruction), `live * 3` post-sweep headroom, and a per-VM `Option#None` singleton.
+- **Pre-Decoded Contiguous Bytecode & Fast Loop (`vm/fast_exec.odin`)**: Decodes `vm.program` once into contiguous `[]DecodedInst` (with pre-split `InvokeMethod` name/arity and inline global symbol-slot caching on `.Load`), executing the hot instruction mix (`LoadLocal`, `StoreLocal`, `Push`, `PushConst`, `Load`, `Jump*`, `Call`, `CallClosure`, `Return`, `Int`/`String` ops, `MatchTag`, `GetVariantField`, `List` `GetIndex`, `Struct` `GetMember`/`SetField`, `MakeStruct`, `MakeVariant`) inline without per-step function calls.
+- **Intrusive `Map`/`Set` Chains, Frame Slot Pool & Direct Formatters (`vm/collections_mod.odin`, `vm/sys_time_mod.odin`, `vm/text_mod.odin`)**: Replaced per-bucket `[dynamic]int` allocations with intrusive `next_in_bucket` indices, pooled `CallFrame.slots` across calls, used stack `[8]types.Data` argument buffers on built-in method dispatch, moved `host_stack_exhausted()` to native re-entry boundaries, added ASCII $O(1)$ fast paths for `String.take`/`drop`/`takeRight`/`dropRight`, and replaced `fmt.aprintf`/`fmt.sbprintf` in `string + string` and `DateTime.toIso8601` with direct byte writes.
+
+## Before vs. After Benchmarks
+
+| Benchmark | Before (`-debug`) | After (`-debug`) | After (`-o:speed`) | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| **Suite 16 — 6,000-line `logscope` end-to-end** *(incl. generating 6k-line file, subprocess spawn, compile, parse, & CSV assert)* | `2,382.05 ms` | `822.85 ms` | **`269.11 ms`** | **2.9× (`-debug`) / 8.9× (`-o:speed`)** |
+| **Suite 15 — 100k + 50k non-tail recursion** | `445.51 ms` | `110.18 ms` | **`64.04 ms`** | **4.0× (`-debug`) / 7.0× (`-o:speed`)** |
+| **Full 16-suite, 80-test `.st` run (`./stock test`)** | `4,071.52 ms` | `1,974.66 ms` | **`1,098.29 ms`** | **2.1× (`-debug`) / 3.7× (`-o:speed`)** |
+| **Full 16-suite, 80-test `.star` run (`./stock test --star`)** | `3,858.53 ms` | `1,961.44 ms` | **`1,120.17 ms`** | **2.0× (`-debug`) / 3.4× (`-o:speed`)** |

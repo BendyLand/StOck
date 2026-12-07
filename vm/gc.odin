@@ -2,7 +2,10 @@ package vm
 
 import "base:builtin"
 import "core:os"
+import "core:slice"
 import "core:text/regex"
+import regex_vm "core:text/regex/virtual_machine"
+import "core:time"
 
 import "../heap"
 import "../types"
@@ -33,6 +36,11 @@ free_heap_object :: proc(obj: heap.Object) {
 		delete(x.buf)
 		free(x)
 	case ^heap.Regex:
+		if x.has_cached_it {
+			regex.destroy(x.cached_it.capture)
+			regex_vm.destroy(x.cached_it.vm)
+			x.has_cached_it = false
+		}
 		regex.destroy(x.compiled)
 		delete(x.pattern)
 		delete(x.flags)
@@ -55,16 +63,10 @@ free_heap_object :: proc(obj: heap.Object) {
 		}
 		free(x)
 	case ^heap.Map:
-		for _, bucket in x.buckets {
-			delete(bucket)
-		}
 		delete(x.buckets)
 		delete(x.entries)
 		free(x)
 	case ^heap.Set:
-		for _, bucket in x.buckets {
-			delete(bucket)
-		}
 		delete(x.buckets)
 		delete(x.elems)
 		free(x)
@@ -83,32 +85,37 @@ free_heap_object :: proc(obj: heap.Object) {
 }
 
 free_all_vm_heap_objects :: proc(vm: ^VM) {
-	for _, obj in vm.heap.objects {
-		free_heap_object(obj)
+	for idx in 1 ..< len(vm.heap.slots) {
+		if obj := vm.heap.slots[idx]; obj != nil {
+			free_heap_object(obj)
+			vm.heap.slots[idx] = nil
+		}
 	}
-	clear(&vm.heap.objects)
+	clear(&vm.heap.slots)
+	clear(&vm.heap.free_ids)
+	vm.heap.live_count = 0
 }
 
-mark_data :: proc(vm: ^VM, d: types.Data, marked: ^map[i64]bool, worklist: ^[dynamic]i64) {
+mark_data :: #force_inline proc(vm: ^VM, d: types.Data, marked: []bool, worklist: ^[dynamic]i64) {
 	if d.kind != types.ref {
 		return
 	}
 	id := i64(d.value.(types.ref))
-	if marked[id] {
+	if id <= 0 || id >= i64(len(marked)) || marked[id] {
 		return
 	}
-	if _, exists := vm.heap.objects[id]; !exists {
+	if vm.heap.slots[id] == nil {
 		return
 	}
 	marked[id] = true
 	append(worklist, id)
 }
 
-mark_heap_id :: proc(vm: ^VM, id: i64, marked: ^map[i64]bool, worklist: ^[dynamic]i64) {
-	if id < 0 || marked[id] {
+mark_heap_id :: #force_inline proc(vm: ^VM, id: i64, marked: []bool, worklist: ^[dynamic]i64) {
+	if id <= 0 || id >= i64(len(marked)) || marked[id] {
 		return
 	}
-	if _, exists := vm.heap.objects[id]; !exists {
+	if vm.heap.slots[id] == nil {
 		return
 	}
 	marked[id] = true
@@ -140,132 +147,152 @@ gc_restore_roots :: proc(vm: ^VM, mark: int) {
 }
 
 collect_garbage :: proc(vm: ^VM) {
-	if vm.gc_inhibit > 0 || len(vm.heap.objects) == 0 {
+	if vm.gc_inhibit > 0 || vm.heap.live_count == 0 {
 		return
 	}
+	t0: time.Tick
+	if vm.profile_vm {
+		t0 = time.tick_now()
+		vm.gc_runs += 1
+	}
+	defer if vm.profile_vm {
+		vm.gc_ns += i64(time.duration_nanoseconds(time.tick_since(t0)))
+	}
 
-	marked := make(map[i64]bool, len(vm.heap.objects))
-	defer delete(marked)
+	slot_cap := len(vm.heap.slots)
+	if len(vm.gc_marked) < slot_cap {
+		resize(&vm.gc_marked, slot_cap)
+	}
+	marked := vm.gc_marked[:slot_cap]
+	slice.zero(marked)
+	clear(&vm.gc_worklist)
 
-	worklist := make([dynamic]i64, 0, 256)
-	defer delete(worklist)
+	if vm.has_none_singleton {
+		mark_data(vm, vm.none_singleton, marked, &vm.gc_worklist)
+	}
 
 	// 1. Roots: operand stack
 	for i in 0 ..< vm.sp {
-		mark_data(vm, vm.stack[i], &marked, &worklist)
+		mark_data(vm, vm.stack[i], marked, &vm.gc_worklist)
 	}
 
 	// 2. Roots: call frames (local slots + active closure environment)
 	for &f in vm.frames {
 		if f.env_ref > 0 {
-			mark_heap_id(vm, f.env_ref, &marked, &worklist)
+			mark_heap_id(vm, f.env_ref, marked, &vm.gc_worklist)
 		}
 		for slot_val in f.slots {
-			mark_data(vm, slot_val, &marked, &worklist)
+			mark_data(vm, slot_val, marked, &vm.gc_worklist)
 		}
 	}
 
-	// 3. Roots: global memory slots
+	// 3. Roots: global memory slots & cached immutable constants
 	for gval in vm.memory {
-		mark_data(vm, gval, &marked, &worklist)
+		mark_data(vm, gval, marked, &vm.gc_worklist)
+	}
+	for cval, idx in vm.const_cache {
+		if vm.const_cached[idx] {
+			mark_data(vm, cval, marked, &vm.gc_worklist)
+		}
 	}
 
 	// 4. Roots: native temporary callback roots
 	for tr in vm.temp_roots {
-		mark_data(vm, tr, &marked, &worklist)
+		mark_data(vm, tr, marked, &vm.gc_worklist)
 	}
 
-	// 4. Trace reachable object graph iteratively
-	for len(worklist) > 0 {
-		id := builtin.pop(&worklist)
-		obj, exists := vm.heap.objects[id]
-		if !exists do continue
+	// 5. Trace reachable object graph iteratively
+	for len(vm.gc_worklist) > 0 {
+		id := builtin.pop(&vm.gc_worklist)
+		obj := vm.heap.slots[id]
+		if obj == nil do continue
 
 		switch x in obj {
 		case ^heap.Array:
 			for el in x {
-				mark_data(vm, el, &marked, &worklist)
+				mark_data(vm, el, marked, &vm.gc_worklist)
 			}
 		case ^heap.List:
 			for el in x {
-				mark_data(vm, el, &marked, &worklist)
+				mark_data(vm, el, marked, &vm.gc_worklist)
 			}
 		case ^heap.Bytes:
 			// Leaf byte buffer
 		case ^heap.ArrayBuffer:
 			for el in x.elems {
-				mark_data(vm, el, &marked, &worklist)
+				mark_data(vm, el, marked, &vm.gc_worklist)
 			}
 		case ^heap.Deque:
 			cap_len := len(x.buf)
 			if cap_len > 0 {
 				for i in 0 ..< x.count {
-					mark_data(vm, x.buf[(x.head + i) % cap_len], &marked, &worklist)
+					mark_data(vm, x.buf[(x.head + i) % cap_len], marked, &vm.gc_worklist)
 				}
 			}
 		case ^heap.PriorityQueue:
 			if x.has_comparator {
-				mark_data(vm, x.comparator, &marked, &worklist)
+				mark_data(vm, x.comparator, marked, &vm.gc_worklist)
 			}
 			for el in x.elems {
-				mark_data(vm, el, &marked, &worklist)
+				mark_data(vm, el, marked, &vm.gc_worklist)
 			}
 		case ^heap.StringBuilder, ^heap.Regex, ^heap.FileHandle:
 			// Leaf native buffers / handles
 		case ^heap.ChildProcess:
-			mark_data(vm, x.stdin_ref, &marked, &worklist)
-			mark_data(vm, x.stdout_ref, &marked, &worklist)
-			mark_data(vm, x.stderr_ref, &marked, &worklist)
+			mark_data(vm, x.stdin_ref, marked, &vm.gc_worklist)
+			mark_data(vm, x.stdout_ref, marked, &vm.gc_worklist)
+			mark_data(vm, x.stderr_ref, marked, &vm.gc_worklist)
 		case ^heap.Map:
-			for entry in x.entries {
-				if entry.active {
-					mark_data(vm, entry.key, &marked, &worklist)
-					mark_data(vm, entry.value, &marked, &worklist)
+			if x.has_refs {
+				for entry in x.entries {
+					if entry.active {
+						mark_data(vm, entry.key, marked, &vm.gc_worklist)
+						mark_data(vm, entry.value, marked, &vm.gc_worklist)
+					}
 				}
 			}
 		case ^heap.Set:
-			for entry in x.elems {
-				if entry.active {
-					mark_data(vm, entry.elem, &marked, &worklist)
+			if x.has_refs {
+				for entry in x.elems {
+					if entry.active {
+						mark_data(vm, entry.elem, marked, &vm.gc_worklist)
+					}
 				}
 			}
 		case ^heap.Struct:
-			for _, fv in x.fields {
-				mark_data(vm, fv, &marked, &worklist)
+			if x.has_refs {
+				for _, fv in x.fields {
+					mark_data(vm, fv, marked, &vm.gc_worklist)
+				}
 			}
 		case ^heap.Variant:
 			for fv in x.fields {
-				mark_data(vm, fv, &marked, &worklist)
+				mark_data(vm, fv, marked, &vm.gc_worklist)
 			}
 		case ^heap.Closure:
 			for cv in x.captures {
-				mark_data(vm, cv, &marked, &worklist)
+				mark_data(vm, cv, marked, &vm.gc_worklist)
 			}
 		case ^heap.Cell:
-			mark_data(vm, x.value, &marked, &worklist)
+			mark_data(vm, x.value, marked, &vm.gc_worklist)
 		}
 	}
 
-	// 5. Sweep unreachable objects
-	dead_ids := make([dynamic]i64, 0, len(vm.heap.objects))
-	defer delete(dead_ids)
-
-	for id in vm.heap.objects {
-		if !marked[id] {
-			append(&dead_ids, id)
-		}
-	}
-	for id in dead_ids {
-		if obj, ok := vm.heap.objects[id]; ok {
+	// 6. Linear sweep & free-list recycling
+	for id in 1 ..< slot_cap {
+		obj := vm.heap.slots[id]
+		if obj != nil && !marked[id] {
 			free_heap_object(obj)
-			delete_key(&vm.heap.objects, id)
+			vm.heap.slots[id] = nil
+			vm.heap.live_count -= 1
+			append(&vm.heap.free_ids, i64(id))
 		}
 	}
 
-	live := len(vm.heap.objects)
-	next_thresh := live * 2
-	if next_thresh < INITIAL_GC_THRESHOLD {
-		next_thresh = INITIAL_GC_THRESHOLD
+	live := vm.heap.live_count
+	next_thresh := live * 3
+	if next_thresh < INITIAL_GC_THRESHOLD * 2 {
+		next_thresh = INITIAL_GC_THRESHOLD * 2
 	}
 	vm.gc_threshold = next_thresh
 }

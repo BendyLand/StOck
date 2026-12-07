@@ -805,7 +805,7 @@ handle_io_get_member :: proc(vm: ^VM, receiver: types.Data, v: ^heap.Variant, me
 
 extract_seq_slice :: proc(vm: ^VM, d: types.Data, allocator: mem.Allocator) -> []types.Data {
 	assert_msg(d.kind == types.ref, "Expected List or Array", vm, allocator)
-	obj, exists := vm.heap.objects[i64(d.value.(types.ref))]
+	obj, exists := heap_lookup(vm, i64(d.value.(types.ref)))
 	assert_msg(exists, "Invalid sequence heap reference", vm, allocator)
 	#partial switch x in obj {
 	case ^heap.List:
@@ -1159,7 +1159,7 @@ invoke_stdout_method :: proc(
 			return false
 		case "writeBytes":
 			if args[0].kind == types.ref {
-				if bref_obj, bok := vm.heap.objects[i64(args[0].value.(types.ref))]; bok {
+				if bref_obj, bok := heap_lookup(vm, i64(args[0].value.(types.ref))); bok {
 					if bbuf, is_bb := bref_obj.(^heap.Bytes); is_bb {
 						out_write_bytes(vm, s, bbuf[:])
 						if vm.comptime_aborted do return true

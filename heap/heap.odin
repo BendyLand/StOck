@@ -2,6 +2,7 @@ package heap
 
 import "core:os"
 import "core:text/regex"
+import regex_vm "core:text/regex/virtual_machine"
 
 import "../types"
 
@@ -31,10 +32,13 @@ StringBuilder :: struct {
 }
 
 Regex :: struct {
-	pattern:      string,
-	flags:        string,
-	parsed_flags: regex.Flags,
-	compiled:     regex.Regular_Expression,
+	pattern:       string,
+	flags:         string,
+	parsed_flags:  regex.Flags,
+	compiled:      regex.Regular_Expression,
+	cached_it:     regex.Match_Iterator,
+	has_cached_it: bool,
+	it_busy:       bool,
 }
 
 FileHandle :: struct {
@@ -57,32 +61,37 @@ ChildProcess :: struct {
 }
 
 MapEntry :: struct {
-	key:    types.Data,
-	value:  types.Data,
-	active: bool,
+	key:            types.Data,
+	value:          types.Data,
+	next_in_bucket: int,
+	active:         bool,
 }
 
 Map :: struct {
 	is_mutable: bool,
+	has_refs:   bool,
 	live_count: int,
-	buckets:    map[u64][dynamic]int,
+	buckets:    map[u64]int, // hash -> head index in `entries`
 	entries:    [dynamic]MapEntry,
 }
 
 SetEntry :: struct {
-	elem:   types.Data,
-	active: bool,
+	elem:           types.Data,
+	next_in_bucket: int,
+	active:         bool,
 }
 
 Set :: struct {
 	is_mutable: bool,
+	has_refs:   bool,
 	live_count: int,
-	buckets:    map[u64][dynamic]int,
+	buckets:    map[u64]int, // hash -> head index in `elems`
 	elems:      [dynamic]SetEntry,
 }
 
 Struct :: struct {
 	type_name: string,
+	has_refs:  bool,
 	fields:    map[string]types.Data,
 }
 
@@ -120,8 +129,9 @@ Object :: union {
 }
 
 Heap :: struct {
-	next_id: i64,
-	objects: map[i64]Object,
+	slots:      [dynamic]Object, // 1-based dense table (slots[0] == nil)
+	free_ids:   [dynamic]i64,
+	live_count: int,
 }
 
 // Wire-stable 1-byte constant entry tags for .star bytecode archives.

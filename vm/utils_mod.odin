@@ -4,8 +4,10 @@ import "base:builtin"
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:text/regex"
+import regex_vm "core:text/regex/virtual_machine"
 import "core:unicode/utf8"
 
 import "../heap"
@@ -65,7 +67,8 @@ handle_utils_module_invoke :: proc(
 	arity: int,
 	allocator: mem.Allocator,
 ) -> bool {
-	args := make([]types.Data, arity, allocator)
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
 	}
@@ -378,7 +381,8 @@ handle_deque_invoke_method :: proc(
 	arity: int,
 	allocator: mem.Allocator,
 ) -> bool {
-	args := make([]types.Data, arity, allocator)
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
 	}
@@ -647,7 +651,8 @@ handle_priority_queue_invoke :: proc(
 	arity: int,
 	allocator: mem.Allocator,
 ) -> bool {
-	args := make([]types.Data, arity, allocator)
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
 	}
@@ -758,7 +763,8 @@ handle_string_builder_invoke :: proc(
 	arity: int,
 	allocator: mem.Allocator,
 ) -> bool {
-	args := make([]types.Data, arity, allocator)
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
 	}
@@ -815,7 +821,7 @@ handle_string_builder_invoke :: proc(
 			return false
 		case "appendBytes":
 			assert_msg(args[0].kind == types.ref, "StringBuilder.appendBytes expects Bytes", vm, allocator)
-			bobj, is_b := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Bytes)
+			bobj, is_b := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Bytes)
 			assert_msg(is_b, "StringBuilder.appendBytes expects Bytes", vm, allocator)
 			append(&sb.buf, ..bobj[:])
 			push(vm, receiver)
@@ -881,6 +887,15 @@ compile_regex_obj :: proc(
 	re_obj.flags = strings.clone(flags_str, heap_alloc)
 	re_obj.parsed_flags = parsed_flags
 	re_obj.compiled = compiled
+	re_obj.cached_it = regex.Match_Iterator {
+		regex   = compiled,
+		capture = regex.preallocate_capture(heap_alloc),
+		temp    = context.temp_allocator,
+		vm      = regex_vm.create(compiled.program, "", heap_alloc),
+	}
+	re_obj.cached_it.vm.class_data = compiled.class_data
+	re_obj.cached_it.threads = max(1, regex_vm.opcode_count(re_obj.cached_it.vm.code) - 1)
+	re_obj.has_cached_it = true
 
 	id := alloc_heap_obj(vm, re_obj)
 	return types.data(types.ref(id), nil), "", true
@@ -893,14 +908,14 @@ alloc_regex_match_struct :: proc(
 ) -> types.Data {
 	s := new(heap.Struct)
 	s.type_name = "RegexMatch"
-	s.fields = make(map[string]types.Data)
+	s.fields = make(map[string]types.Data, 8)
 	s.fields["$fields"] = types.Data{kind = string, value = "matched,start,end,groups"}
 
 	matched := ""
 	start_i: i64 = 0
 	end_i: i64 = 0
 	if len(cap_res.groups) > 0 {
-		matched = strings.clone(cap_res.groups[0], allocator)
+		matched = cap_res.groups[0]
 		start_i = i64(cap_res.pos[0][0])
 		end_i = i64(cap_res.pos[0][1])
 	}
@@ -908,9 +923,10 @@ alloc_regex_match_struct :: proc(
 	sub_count := max(0, len(cap_res.groups) - 1)
 	subs := make([]types.Data, sub_count, allocator)
 	for i in 0 ..< sub_count {
-		subs[i] = types.Data{kind = string, value = strings.clone(cap_res.groups[i + 1], allocator)}
+		subs[i] = types.Data{kind = string, value = cap_res.groups[i + 1]}
 	}
 
+	s.has_refs = true
 	s.fields["matched"] = types.Data{kind = string, value = matched}
 	s.fields["start"] = types.data(start_i, nil)
 	s.fields["end"] = types.data(end_i, nil)
@@ -1000,13 +1016,49 @@ normalize_multiline_capture :: proc(re: ^heap.Regex, run_re: regex.Regular_Expre
 	}
 }
 
+prepare_regex_iterator :: proc(it: ^regex.Match_Iterator, flags: regex.Flags, s: string) {
+	it.regex.flags = flags
+	it.vm.memory = s
+	it.vm.next_rune = 0
+	it.vm.next_rune_size = 0
+	slice.zero(it.vm.busy_map[:])
+	regex.reset(it)
+}
+
+clone_regex_capture :: proc(cap_res: regex.Capture, allocator: mem.Allocator) -> regex.Capture {
+	pos_copy := make([][2]int, len(cap_res.pos), allocator)
+	copy(pos_copy, cap_res.pos)
+	grp_copy := make([]string, len(cap_res.groups), allocator)
+	copy(grp_copy, cap_res.groups)
+	return regex.Capture{pos = pos_copy, groups = grp_copy}
+}
+
+regex_match_once :: proc(
+	re: ^heap.Regex,
+	run_re: regex.Regular_Expression,
+	s: string,
+	allocator: mem.Allocator,
+) -> (regex.Capture, bool) {
+	if re.has_cached_it && !re.it_busy {
+		re.it_busy = true
+		defer re.it_busy = false
+		prepare_regex_iterator(&re.cached_it, run_re.flags, s)
+		cap_res, _, ok := regex.match_iterator(&re.cached_it)
+		if !ok {
+			return {}, false
+		}
+		return clone_regex_capture(cap_res, allocator), true
+	}
+	return regex.match_and_allocate_capture(run_re, s, allocator, context.temp_allocator)
+}
+
 regex_find_first_capture :: proc(
 	re: ^heap.Regex,
 	run_re: regex.Regular_Expression,
 	s: string,
 	allocator: mem.Allocator,
 ) -> (regex.Capture, bool) {
-	if cap_res, ok := regex.match_and_allocate_capture(run_re, s, allocator, allocator); ok {
+	if cap_res, ok := regex_match_once(re, run_re, s, allocator); ok {
 		normalize_multiline_capture(re, run_re, &cap_res)
 		return cap_res, true
 	}
@@ -1016,7 +1068,7 @@ regex_find_first_capture :: proc(
 			nl := strings.index_byte(s[off:], '\n')
 			if nl < 0 do break
 			line_start := off + nl + 1
-			if cap_res, ok := regex.match_and_allocate_capture(run_re, s[line_start:], allocator, allocator); ok {
+			if cap_res, ok := regex_match_once(re, run_re, s[line_start:], allocator); ok {
 				normalize_multiline_capture(re, run_re, &cap_res)
 				shift_capture_offsets(&cap_res, line_start)
 				return cap_res, true
@@ -1033,11 +1085,11 @@ regex_find_all_captures :: proc(
 	s: string,
 	allocator: mem.Allocator,
 ) -> []regex.Capture {
-	out := make([dynamic]regex.Capture, 0, allocator)
+	out := make([dynamic]regex.Capture, 0, 8, allocator)
 	if .Multiline in run_re.flags && strings.contains_rune(re.pattern, '^') {
 		off := 0
 		for off <= len(s) {
-			if cap_res, ok := regex.match_and_allocate_capture(run_re, s[off:], allocator, allocator); ok && len(cap_res.pos) > 0 {
+			if cap_res, ok := regex_match_once(re, run_re, s[off:], allocator); ok && len(cap_res.pos) > 0 {
 				normalize_multiline_capture(re, run_re, &cap_res)
 				shift_capture_offsets(&cap_res, off)
 				append(&out, cap_res)
@@ -1065,16 +1117,29 @@ regex_find_all_captures :: proc(
 		return out[:]
 	}
 
-	it, err := regex.create_iterator(s, re.pattern, run_re.flags, allocator, allocator)
-	if err != nil {
-		return nil
+	if re.has_cached_it && !re.it_busy {
+		re.it_busy = true
+		defer re.it_busy = false
+		prepare_regex_iterator(&re.cached_it, run_re.flags, s)
+		for cap_res in regex.match_iterator(&re.cached_it) {
+			cloned := clone_regex_capture(cap_res, allocator)
+			normalize_multiline_capture(re, run_re, &cloned)
+			append(&out, cloned)
+		}
+		return out[:]
 	}
-	for cap_res in regex.match_iterator(&it) {
-		pos_copy := make([][2]int, len(cap_res.pos), allocator)
-		copy(pos_copy, cap_res.pos)
-		grp_copy := make([]string, len(cap_res.groups), allocator)
-		copy(grp_copy, cap_res.groups)
-		cloned := regex.Capture{pos = pos_copy, groups = grp_copy}
+
+	// Re-entrant fallback using pre-compiled `run_re` without recompiling `re.pattern`
+	fallback_it := regex.Match_Iterator {
+		regex   = run_re,
+		capture = regex.preallocate_capture(allocator),
+		temp    = context.temp_allocator,
+		vm      = regex_vm.create(run_re.program, s, allocator),
+	}
+	fallback_it.vm.class_data = run_re.class_data
+	fallback_it.threads = max(1, regex_vm.opcode_count(fallback_it.vm.code) - 1)
+	for cap_res in regex.match_iterator(&fallback_it) {
+		cloned := clone_regex_capture(cap_res, allocator)
 		normalize_multiline_capture(re, run_re, &cloned)
 		append(&out, cloned)
 	}
@@ -1089,7 +1154,8 @@ handle_regex_invoke_method :: proc(
 	arity: int,
 	allocator: mem.Allocator,
 ) -> bool {
-	args := make([]types.Data, arity, allocator)
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
 	}
@@ -1113,7 +1179,7 @@ handle_regex_invoke_method :: proc(
 			push(vm, types.data(ok, nil))
 			return false
 		case "isFullMatch", "matches":
-			cap_res, ok := regex.match_and_allocate_capture(run_re, s, allocator, allocator)
+			cap_res, ok := regex_match_once(re, run_re, s, allocator)
 			full_ok := ok && len(cap_res.pos) > 0 && cap_res.pos[0][0] == 0 && cap_res.pos[0][1] == len(s)
 			push(vm, types.data(full_ok, nil))
 			return false

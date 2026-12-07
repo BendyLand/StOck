@@ -57,7 +57,7 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 		return fnv1a_bytes(transmute([]u8)v)
 	case types.ref:
 		id := i64(v)
-		obj, exists := vm.heap.objects[id]
+		obj, exists := heap_lookup(vm, id)
 		if !exists {
 			return mix_u64(transmute(u64)id)
 		}
@@ -155,8 +155,8 @@ compare_data_natural :: proc(vm: ^VM, a, b: types.Data, allocator: mem.Allocator
 		return ba - bb
 	}
 	if a.kind == types.ref && b.kind == types.ref {
-		oa, oka := vm.heap.objects[i64(a.value.(types.ref))]
-		ob, okb := vm.heap.objects[i64(b.value.(types.ref))]
+		oa, oka := heap_lookup(vm, i64(a.value.(types.ref)))
+		ob, okb := heap_lookup(vm, i64(b.value.(types.ref)))
 		if oka && okb {
 			va, isa := oa.(^heap.Variant)
 			vb, isb := ob.(^heap.Variant)
@@ -187,7 +187,7 @@ alloc_tuple2 :: proc(vm: ^VM, first: types.Data, second: types.Data) -> types.Da
 
 extract_tuple2 :: proc(vm: ^VM, d: types.Data, allocator: mem.Allocator) -> (types.Data, types.Data) {
 	assert_msg(d.kind == types.ref, "Expected (key, value) 2-tuple", vm, allocator)
-	obj, exists := vm.heap.objects[i64(d.value.(types.ref))]
+	obj, exists := heap_lookup(vm, i64(d.value.(types.ref)))
 	assert_msg(exists, "Invalid tuple reference", vm, allocator)
 	v, is_v := obj.(^heap.Variant)
 	assert_msg(is_v && v.tag == "$Tuple" && len(v.fields) == 2, "Expected (key, value) 2-tuple", vm, allocator)
@@ -198,20 +198,24 @@ extract_tuple2 :: proc(vm: ^VM, d: types.Data, allocator: mem.Allocator) -> (typ
 // Map & MutableMap Operations
 // ============================================================================
 
-alloc_map_obj :: proc(vm: ^VM, is_mutable: bool) -> (^heap.Map, types.Data) {
+alloc_map_obj :: proc(vm: ^VM, is_mutable: bool, cap_hint: int = 0) -> (^heap.Map, types.Data) {
 	m := new(heap.Map)
 	m.is_mutable = is_mutable
 	m.live_count = 0
-	m.buckets = make(map[u64][dynamic]int)
-	m.entries = make([dynamic]heap.MapEntry, 0)
+	if cap_hint > 0 {
+		m.buckets = make(map[u64]int, cap_hint * 2)
+		m.entries = make([dynamic]heap.MapEntry, 0, cap_hint)
+	} else {
+		m.buckets = make(map[u64]int)
+	}
 	id := alloc_heap_obj(vm, m)
 	return m, types.data(types.ref(id), nil)
 }
 
 map_find_idx :: proc(vm: ^VM, m: ^heap.Map, key: types.Data) -> (u64, int) {
 	h := hash_data(vm, key)
-	if bucket, ok := m.buckets[h]; ok {
-		for entry_idx in bucket {
+	if head_idx, ok := m.buckets[h]; ok {
+		for entry_idx := head_idx; entry_idx >= 0; entry_idx = m.entries[entry_idx].next_in_bucket {
 			if m.entries[entry_idx].active && data_equals(vm, m.entries[entry_idx].key, key) {
 				return h, entry_idx
 			}
@@ -229,23 +233,24 @@ map_get_opt :: proc(vm: ^VM, m: ^heap.Map, key: types.Data) -> (types.Data, bool
 }
 
 map_put_internal :: proc(vm: ^VM, m: ^heap.Map, key: types.Data, val: types.Data) -> (types.Data, bool) {
+	if key.kind == types.ref || val.kind == types.ref {
+		m.has_refs = true
+	}
 	h, idx := map_find_idx(vm, m, key)
 	if idx >= 0 {
 		old := m.entries[idx].value
 		m.entries[idx].value = val
 		return old, true
 	}
+	prev_head, has_head := m.buckets[h]
 	new_idx := len(m.entries)
-	append(&m.entries, heap.MapEntry{key = key, value = val, active = true})
-	if h in m.buckets {
-		b := m.buckets[h]
-		append(&b, new_idx)
-		m.buckets[h] = b
-	} else {
-		b := make([dynamic]int, 1)
-		b[0] = new_idx
-		m.buckets[h] = b
-	}
+	append(&m.entries, heap.MapEntry{
+		key            = key,
+		value          = val,
+		next_in_bucket = prev_head if has_head else -1,
+		active         = true,
+	})
+	m.buckets[h] = new_idx
 	m.live_count += 1
 	return types.Data{}, false
 }
@@ -254,26 +259,17 @@ map_ensure_dense :: proc(vm: ^VM, m: ^heap.Map) {
 	if len(m.entries) == m.live_count {
 		return
 	}
-	for _, b in m.buckets {
-		delete(b)
-	}
 	clear(&m.buckets)
 
 	write_i := 0
 	for read_i in 0 ..< len(m.entries) {
 		e := m.entries[read_i]
 		if !e.active do continue
-		m.entries[write_i] = e
 		h := hash_data(vm, e.key)
-		if h in m.buckets {
-			b := m.buckets[h]
-			append(&b, write_i)
-			m.buckets[h] = b
-		} else {
-			b := make([dynamic]int, 1)
-			b[0] = write_i
-			m.buckets[h] = b
-		}
+		prev_head, has_head := m.buckets[h]
+		e.next_in_bucket = prev_head if has_head else -1
+		m.entries[write_i] = e
+		m.buckets[h] = write_i
 		write_i += 1
 	}
 	resize(&m.entries, write_i)
@@ -287,15 +283,27 @@ map_remove_internal :: proc(vm: ^VM, m: ^heap.Map, key: types.Data) -> (types.Da
 	old := m.entries[idx].value
 	m.entries[idx].active = false
 	m.live_count -= 1
-	if b, ok := m.buckets[h]; ok {
-		b_mut := b
-		for bi in 0 ..< len(b_mut) {
-			if b_mut[bi] == idx {
-				ordered_remove(&b_mut, bi)
-				break
+
+	// Unlink `idx` from its hash chain
+	if head_idx, ok := m.buckets[h]; ok {
+		if head_idx == idx {
+			next_i := m.entries[idx].next_in_bucket
+			if next_i >= 0 {
+				m.buckets[h] = next_i
+			} else {
+				delete_key(&m.buckets, h)
+			}
+		} else {
+			prev := head_idx
+			for prev >= 0 {
+				nxt := m.entries[prev].next_in_bucket
+				if nxt == idx {
+					m.entries[prev].next_in_bucket = m.entries[idx].next_in_bucket
+					break
+				}
+				prev = nxt
 			}
 		}
-		m.buckets[h] = b_mut
 	}
 	if len(m.entries) > 16 && m.live_count * 2 < len(m.entries) {
 		map_ensure_dense(vm, m)
@@ -304,7 +312,7 @@ map_remove_internal :: proc(vm: ^VM, m: ^heap.Map, key: types.Data) -> (types.Da
 }
 
 clone_map_obj :: proc(vm: ^VM, src: ^heap.Map, as_mutable: bool) -> (^heap.Map, types.Data) {
-	dst, dst_ref := alloc_map_obj(vm, as_mutable)
+	dst, dst_ref := alloc_map_obj(vm, as_mutable, src.live_count)
 	for e in src.entries {
 		if e.active {
 			_, _ = map_put_internal(vm, dst, e.key, e.value)
@@ -349,20 +357,24 @@ format_map :: proc(vm: ^VM, m: ^heap.Map, allocator: mem.Allocator) -> string {
 // Set & MutableSet Operations
 // ============================================================================
 
-alloc_set_obj :: proc(vm: ^VM, is_mutable: bool) -> (^heap.Set, types.Data) {
+alloc_set_obj :: proc(vm: ^VM, is_mutable: bool, cap_hint: int = 0) -> (^heap.Set, types.Data) {
 	s := new(heap.Set)
 	s.is_mutable = is_mutable
 	s.live_count = 0
-	s.buckets = make(map[u64][dynamic]int)
-	s.elems = make([dynamic]heap.SetEntry, 0)
+	if cap_hint > 0 {
+		s.buckets = make(map[u64]int, cap_hint * 2)
+		s.elems = make([dynamic]heap.SetEntry, 0, cap_hint)
+	} else {
+		s.buckets = make(map[u64]int)
+	}
 	id := alloc_heap_obj(vm, s)
 	return s, types.data(types.ref(id), nil)
 }
 
 set_find_idx :: proc(vm: ^VM, s: ^heap.Set, elem: types.Data) -> (u64, int) {
 	h := hash_data(vm, elem)
-	if bucket, ok := s.buckets[h]; ok {
-		for idx in bucket {
+	if head_idx, ok := s.buckets[h]; ok {
+		for idx := head_idx; idx >= 0; idx = s.elems[idx].next_in_bucket {
 			if s.elems[idx].active && data_equals(vm, s.elems[idx].elem, elem) {
 				return h, idx
 			}
@@ -377,21 +389,21 @@ set_contains :: proc(vm: ^VM, s: ^heap.Set, elem: types.Data) -> bool {
 }
 
 set_add_internal :: proc(vm: ^VM, s: ^heap.Set, elem: types.Data) -> bool {
+	if elem.kind == types.ref {
+		s.has_refs = true
+	}
 	h, idx := set_find_idx(vm, s, elem)
 	if idx >= 0 {
 		return false
 	}
+	prev_head, has_head := s.buckets[h]
 	new_idx := len(s.elems)
-	append(&s.elems, heap.SetEntry{elem = elem, active = true})
-	if h in s.buckets {
-		b := s.buckets[h]
-		append(&b, new_idx)
-		s.buckets[h] = b
-	} else {
-		b := make([dynamic]int, 1)
-		b[0] = new_idx
-		s.buckets[h] = b
-	}
+	append(&s.elems, heap.SetEntry{
+		elem           = elem,
+		next_in_bucket = prev_head if has_head else -1,
+		active         = true,
+	})
+	s.buckets[h] = new_idx
 	s.live_count += 1
 	return true
 }
@@ -400,26 +412,17 @@ set_ensure_dense :: proc(vm: ^VM, s: ^heap.Set) {
 	if len(s.elems) == s.live_count {
 		return
 	}
-	for _, b in s.buckets {
-		delete(b)
-	}
 	clear(&s.buckets)
 
 	write_i := 0
 	for read_i in 0 ..< len(s.elems) {
 		e := s.elems[read_i]
 		if !e.active do continue
-		s.elems[write_i] = e
 		h := hash_data(vm, e.elem)
-		if h in s.buckets {
-			b := s.buckets[h]
-			append(&b, write_i)
-			s.buckets[h] = b
-		} else {
-			b := make([dynamic]int, 1)
-			b[0] = write_i
-			s.buckets[h] = b
-		}
+		prev_head, has_head := s.buckets[h]
+		e.next_in_bucket = prev_head if has_head else -1
+		s.elems[write_i] = e
+		s.buckets[h] = write_i
 		write_i += 1
 	}
 	resize(&s.elems, write_i)
@@ -432,15 +435,26 @@ set_remove_internal :: proc(vm: ^VM, s: ^heap.Set, elem: types.Data) -> bool {
 	}
 	s.elems[idx].active = false
 	s.live_count -= 1
-	if b, ok := s.buckets[h]; ok {
-		b_mut := b
-		for bi in 0 ..< len(b_mut) {
-			if b_mut[bi] == idx {
-				ordered_remove(&b_mut, bi)
-				break
+
+	if head_idx, ok := s.buckets[h]; ok {
+		if head_idx == idx {
+			next_i := s.elems[idx].next_in_bucket
+			if next_i >= 0 {
+				s.buckets[h] = next_i
+			} else {
+				delete_key(&s.buckets, h)
+			}
+		} else {
+			prev := head_idx
+			for prev >= 0 {
+				nxt := s.elems[prev].next_in_bucket
+				if nxt == idx {
+					s.elems[prev].next_in_bucket = s.elems[idx].next_in_bucket
+					break
+				}
+				prev = nxt
 			}
 		}
-		s.buckets[h] = b_mut
 	}
 	if len(s.elems) > 16 && s.live_count * 2 < len(s.elems) {
 		set_ensure_dense(vm, s)
@@ -449,7 +463,7 @@ set_remove_internal :: proc(vm: ^VM, s: ^heap.Set, elem: types.Data) -> bool {
 }
 
 clone_set_obj :: proc(vm: ^VM, src: ^heap.Set, as_mutable: bool) -> (^heap.Set, types.Data) {
-	dst, dst_ref := alloc_set_obj(vm, as_mutable)
+	dst, dst_ref := alloc_set_obj(vm, as_mutable, src.live_count)
 	for e in src.elems {
 		if e.active {
 			_ = set_add_internal(vm, dst, e.elem)
@@ -553,7 +567,8 @@ handle_collection_module_invoke :: proc(
 	arity: int,
 	allocator: mem.Allocator,
 ) -> bool {
-	args := make([]types.Data, arity, allocator)
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
 	}
@@ -567,7 +582,7 @@ handle_collection_module_invoke :: proc(
 	case "Map#Module", "MutableMap#Module":
 		is_mut := tag == "MutableMap#Module"
 		if method_name == "of" || method_name == "apply" {
-			m, r := alloc_map_obj(vm, is_mut)
+			m, r := alloc_map_obj(vm, is_mut, len(args))
 			for a in args {
 				k, v := extract_tuple2(vm, a, allocator)
 				_, _ = map_put_internal(vm, m, k, v)
@@ -577,7 +592,7 @@ handle_collection_module_invoke :: proc(
 		}
 		if arity == 1 && (method_name == "fromList" || method_name == "fromSeq") {
 			pairs := extract_seq_slice(vm, args[0], allocator)
-			m, r := alloc_map_obj(vm, is_mut)
+			m, r := alloc_map_obj(vm, is_mut, len(pairs))
 			for p in pairs {
 				k, v := extract_tuple2(vm, p, allocator)
 				_, _ = map_put_internal(vm, m, k, v)
@@ -589,7 +604,7 @@ handle_collection_module_invoke :: proc(
 	case "Set#Module", "MutableSet#Module":
 		is_mut := tag == "MutableSet#Module"
 		if method_name == "of" || method_name == "apply" {
-			s, r := alloc_set_obj(vm, is_mut)
+			s, r := alloc_set_obj(vm, is_mut, len(args))
 			for a in args {
 				_ = set_add_internal(vm, s, a)
 			}
@@ -598,7 +613,7 @@ handle_collection_module_invoke :: proc(
 		}
 		if arity == 1 && (method_name == "fromList" || method_name == "fromSeq") {
 			elems := extract_seq_slice(vm, args[0], allocator)
-			s, r := alloc_set_obj(vm, is_mut)
+			s, r := alloc_set_obj(vm, is_mut, len(elems))
 			for el in elems {
 				_ = set_add_internal(vm, s, el)
 			}
@@ -723,7 +738,8 @@ handle_map_invoke_method :: proc(
 	arity: int,
 	allocator: mem.Allocator,
 ) -> bool {
-	args := make([]types.Data, arity, allocator)
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
 	}
@@ -732,7 +748,6 @@ handle_map_invoke_method :: proc(
 	if arity == 0 {
 		if method_name == "clear" {
 			assert_msg(m.is_mutable, "Map.clear requires MutableMap", vm, allocator)
-			for _, b in m.buckets do delete(b)
 			clear(&m.buckets)
 			clear(&m.entries)
 			m.live_count = 0
@@ -772,7 +787,7 @@ handle_map_invoke_method :: proc(
 			return false
 		case "concat", "merge":
 			assert_msg(args[0].kind == types.ref, "Map.merge expects Map", vm, allocator)
-			other, is_m := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Map)
+			other, is_m := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Map)
 			assert_msg(is_m, "Map.merge expects Map", vm, allocator)
 			cloned, r := clone_map_obj(vm, m, false)
 			for e in other.entries {
@@ -937,7 +952,8 @@ handle_set_invoke_method :: proc(
 	arity: int,
 	allocator: mem.Allocator,
 ) -> bool {
-	args := make([]types.Data, arity, allocator)
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
 	}
@@ -946,7 +962,6 @@ handle_set_invoke_method :: proc(
 	if arity == 0 {
 		if method_name == "clear" {
 			assert_msg(s.is_mutable, "Set.clear requires MutableSet", vm, allocator)
-			for _, b in s.buckets do delete(b)
 			clear(&s.buckets)
 			clear(&s.elems)
 			s.live_count = 0
@@ -984,7 +999,7 @@ handle_set_invoke_method :: proc(
 			return false
 		case "union", "concat":
 			assert_msg(args[0].kind == types.ref, "Set.union expects Set", vm, allocator)
-			other, is_s := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Set)
+			other, is_s := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Set)
 			assert_msg(is_s, "Set.union expects Set", vm, allocator)
 			cloned, r := clone_set_obj(vm, s, false)
 			for e in other.elems {
@@ -994,7 +1009,7 @@ handle_set_invoke_method :: proc(
 			return false
 		case "intersect":
 			assert_msg(args[0].kind == types.ref, "Set.intersect expects Set", vm, allocator)
-			other, is_s := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Set)
+			other, is_s := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Set)
 			assert_msg(is_s, "Set.intersect expects Set", vm, allocator)
 			out_s, out_r := alloc_set_obj(vm, false)
 			for e in s.elems {
@@ -1006,7 +1021,7 @@ handle_set_invoke_method :: proc(
 			return false
 		case "diff":
 			assert_msg(args[0].kind == types.ref, "Set.diff expects Set", vm, allocator)
-			other, is_s := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Set)
+			other, is_s := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Set)
 			assert_msg(is_s, "Set.diff expects Set", vm, allocator)
 			out_s, out_r := alloc_set_obj(vm, false)
 			for e in s.elems {
@@ -1018,7 +1033,7 @@ handle_set_invoke_method :: proc(
 			return false
 		case "subsetOf", "isSubsetOf":
 			assert_msg(args[0].kind == types.ref, "Set.subsetOf expects Set", vm, allocator)
-			other, is_s := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Set)
+			other, is_s := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Set)
 			assert_msg(is_s, "Set.subsetOf expects Set", vm, allocator)
 			ok_sub := true
 			for e in s.elems {
@@ -1156,7 +1171,7 @@ invoke_extra_seq_method :: proc(
 			out := make([dynamic]types.Data, 0, len(elems), allocator)
 			for el in elems {
 				if el.kind == types.ref {
-					if sobj, ex := vm.heap.objects[i64(el.value.(types.ref))]; ex {
+					if sobj, ex := heap_lookup(vm, i64(el.value.(types.ref))); ex {
 						#partial switch sx in sobj {
 						case ^heap.List:
 							for item in sx do append(&out, item)
@@ -1394,7 +1409,8 @@ handle_array_buffer_invoke :: proc(
 	arity: int,
 	allocator: mem.Allocator,
 ) -> bool {
-	args := make([]types.Data, arity, allocator)
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
 		args[i] = pop(vm, allocator)
 	}
@@ -1481,7 +1497,7 @@ handle_array_buffer_invoke :: proc(
 		// Convert List-wrapped sequence outputs back to ArrayBuffer when appropriate
 		if res.kind == types.ref && (method_name == "take" || method_name == "drop" || method_name == "appended" ||
 		   method_name == "prepended" || method_name == "map" || method_name == "flatMap" || method_name == "filter") {
-			if lst, is_l := vm.heap.objects[i64(res.value.(types.ref))].(^heap.List); is_l {
+			if lst, is_l := heap_at(vm, i64(res.value.(types.ref))).(^heap.List); is_l {
 				push(vm, make_array_buffer_from_slice(vm, lst[:]))
 				return false
 			}

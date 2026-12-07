@@ -38,8 +38,8 @@ test_values_equal :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 	if lhs.kind != types.ref || rhs.kind != types.ref {
 		return false
 	}
-	obj_a, ok_a := vm.heap.objects[i64(lhs.value.(types.ref))]
-	obj_b, ok_b := vm.heap.objects[i64(rhs.value.(types.ref))]
+	obj_a, ok_a := heap_lookup(vm, i64(lhs.value.(types.ref)))
+	obj_b, ok_b := heap_lookup(vm, i64(rhs.value.(types.ref)))
 	if !ok_a || !ok_b {
 		return false
 	}
@@ -182,7 +182,7 @@ handle_assert_module_invoke :: proc(
 	case "assertSome", "isSome":
 		assert_msg(arity == 1 || arity == 2, "assertSome expects (opt[, msg])", vm, allocator)
 		if args[0].kind == types.ref {
-			if v, is_v := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Variant); is_v {
+			if v, is_v := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Variant); is_v {
 				if variant_short_tag(v.tag) == "Some" && len(v.fields) == 1 {
 					push(vm, v.fields[0])
 					return false
@@ -197,7 +197,7 @@ handle_assert_module_invoke :: proc(
 	case "assertNone", "isNone":
 		assert_msg(arity == 1 || arity == 2, "assertNone expects (opt[, msg])", vm, allocator)
 		if args[0].kind == types.ref {
-			if v, is_v := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Variant); is_v {
+			if v, is_v := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Variant); is_v {
 				if variant_short_tag(v.tag) == "None" {
 					push(vm, types.data(nil, nil))
 					return false
@@ -212,7 +212,7 @@ handle_assert_module_invoke :: proc(
 	case "assertOk", "isOk":
 		assert_msg(arity == 1 || arity == 2, "assertOk expects (res[, msg])", vm, allocator)
 		if args[0].kind == types.ref {
-			if v, is_v := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Variant); is_v {
+			if v, is_v := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Variant); is_v {
 				if is_res, is_ok := is_result_variant(v.tag); is_res && is_ok && len(v.fields) == 1 {
 					push(vm, v.fields[0])
 					return false
@@ -227,7 +227,7 @@ handle_assert_module_invoke :: proc(
 	case "assertErr", "isErr":
 		assert_msg(arity == 1 || arity == 2, "assertErr expects (res[, msg])", vm, allocator)
 		if args[0].kind == types.ref {
-			if v, is_v := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Variant); is_v {
+			if v, is_v := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Variant); is_v {
 				if is_res, is_ok := is_result_variant(v.tag); is_res && !is_ok && len(v.fields) == 1 {
 					push(vm, v.fields[0])
 					return false
@@ -329,16 +329,7 @@ run_single_discovered_test :: proc(
 		test_mode             = true,
 	}
 
-	state.stack = make([dynamic]types.Data, 0, 64)
-	state.memory = make([dynamic]types.Data, 0, 64)
-	state.symbols = make(map[string]int)
-	state.heap.next_id = 1
-	state.heap.objects = make(map[i64]heap.Object)
-	state.temp_roots = make([dynamic]types.Data, 0, 32)
-	state.gc_threshold = INITIAL_GC_THRESHOLD
-	state.frames = make([dynamic]CallFrame, 0)
-	append(&state.frames, CallFrame{return_pc = -1, ret_sp = -1, slots = make([dynamic]types.Data, 0)})
-	init_vm_io(&state)
+	init_vm_core(&state)
 
 	defer {
 		state.keep_alive_after_halt = false
@@ -347,17 +338,8 @@ run_single_discovered_test :: proc(
 
 	// 1. Run module/object/top-level initialization, stopping before `@main` if present
 	stop_init_pc, has_entry_main := methods["__entry_main"]
-	for state.pc < len(state.program) {
-		if has_entry_main && state.pc == stop_init_pc {
-			break
-		}
-		if step_vm(&state, alloc) {
-			break
-		}
-		if state.test_failed {
-			break
-		}
-	}
+	init_end := stop_init_pc if has_entry_main else len(state.program)
+	exec_vm_until(&state, 0, init_end, alloc)
 
 	if state.test_failed {
 		flush_all_vm_outputs(&state)
@@ -377,15 +359,10 @@ run_single_discovered_test :: proc(
 	append(&state.frames, CallFrame{
 		return_pc = sentinel_pc,
 		ret_sp    = -1,
-		slots     = make([dynamic]types.Data, 0),
+		slots     = acquire_frame_slots(&state),
 	})
 	state.pc = tc.pc
-
-	for len(state.frames) > target_depth && state.pc < sentinel_pc && !state.test_failed {
-		if step_vm(&state, alloc) {
-			break
-		}
-	}
+	exec_vm_until(&state, target_depth, sentinel_pc, alloc)
 
 	// Unwind any leftover call frames cleanly if aborted mid-call
 	for len(state.frames) > target_depth {

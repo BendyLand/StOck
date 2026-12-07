@@ -551,7 +551,7 @@ handle_bytes_invoke_method :: proc(
 			return false
 		case "appendBytes":
 			assert_msg(args[0].kind == types.ref, "Bytes.appendBytes expects Bytes", vm, allocator)
-			other, is_b := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Bytes)
+			other, is_b := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Bytes)
 			assert_msg(is_b, "Bytes.appendBytes expects Bytes", vm, allocator)
 			if b == other {
 				snap := make([]u8, len(other), allocator)
@@ -564,7 +564,7 @@ handle_bytes_invoke_method :: proc(
 			return false
 		case "concat":
 			assert_msg(args[0].kind == types.ref, "Bytes.concat expects Bytes", vm, allocator)
-			other, is_b := vm.heap.objects[i64(args[0].value.(types.ref))].(^heap.Bytes)
+			other, is_b := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Bytes)
 			assert_msg(is_b, "Bytes.concat expects Bytes", vm, allocator)
 			out := make([]u8, len(b) + len(other), allocator)
 			copy(out[:len(b)], b[:])

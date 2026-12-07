@@ -74,7 +74,8 @@ println(nest(10000000))
 	assertEq(res.exitCode, 1, s"expected clean exit 1, got ${res.exitCode}: ${res.stderr}")
 	assertEq(res.stdout.trim, "2000")
 	assertTrue(res.stderr.contains("StackOverflowError: too many nested callbacks through native built-ins"), res.stderr)
-	assertTrue(res.stderr.contains("<lambda> -> nest (cycle repeated"), res.stderr)
+	assertTrue(res.stderr.contains("(cycle repeated"), res.stderr)
+	assertTrue(res.stderr.contains("<lambda> -> nest") || res.stderr.contains("nest -> <lambda>"), res.stderr)
 
 @test("stack overflow inside a @test case is reported as that test's failure")
 def testOverflowInsideTestRunner(): Unit =

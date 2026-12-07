@@ -69,3 +69,38 @@ test_stable_merge_sort_indices :: proc(t: ^testing.T) {
 	empty_ctx := SortCtx{vm = &state, allocator = alloc}
 	testing.expect_value(t, len(stable_sort_indices(&empty_ctx)), 0)
 }
+
+@(test)
+test_invoke_spec_and_dense_heap_recycling :: proc(t: ^testing.T) {
+	m1, a1, ok1 := parse_invoke_spec("findAll:1")
+	testing.expect(t, ok1, "Expected single-digit invoke spec to parse")
+	testing.expect_value(t, m1, "findAll")
+	testing.expect_value(t, a1, 1)
+
+	m2, a2, ok2 := parse_invoke_spec("manyArgs:12")
+	testing.expect(t, ok2, "Expected multi-digit invoke spec to parse")
+	testing.expect_value(t, m2, "manyArgs")
+	testing.expect_value(t, a2, 12)
+
+	state := VM{}
+	init_vm_core(&state)
+	defer destroy_vm_state(&state)
+
+	// Option#None singleton returns identical heap ref across repeated calls
+	n1 := alloc_none_variant(&state)
+	n2 := alloc_none_variant(&state)
+	testing.expect_value(t, n1.value.(types.ref), n2.value.(types.ref))
+
+	// Rooted object survives GC while unrooted object's dense slot ID is recycled
+	keep_id := alloc_some_variant(&state, types.data(i64(42), nil))
+	push(&state, keep_id)
+	dead_ref := alloc_some_variant(&state, types.data(i64(99), nil))
+	dead_id := i64(dead_ref.value.(types.ref))
+
+	collect_garbage(&state)
+	_, dead_alive := heap_lookup(&state, dead_id)
+	testing.expect(t, !dead_alive, "Unrooted variant slot should be reclaimed by GC")
+
+	reused_ref := alloc_some_variant(&state, types.data(i64(7), nil))
+	testing.expect_value(t, i64(reused_ref.value.(types.ref)), dead_id)
+}

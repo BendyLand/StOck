@@ -235,7 +235,7 @@ extract_optional_cwd :: proc(vm: ^VM, d: types.Data) -> string {
 		return d.value.(string)
 	}
 	if d.kind == types.ref {
-		if v, is_v := vm.heap.objects[i64(d.value.(types.ref))].(^heap.Variant); is_v {
+		if v, is_v := heap_at(vm, i64(d.value.(types.ref))).(^heap.Variant); is_v {
 			if variant_short_tag(v.tag) == "Some" && len(v.fields) == 1 {
 				return utils.to_string(v.fields[0].value)
 			}
@@ -248,7 +248,7 @@ build_merged_process_env :: proc(vm: ^VM, env_arg: types.Data, allocator: mem.Al
 	if env_arg.kind != types.ref {
 		return nil
 	}
-	m, is_m := vm.heap.objects[i64(env_arg.value.(types.ref))].(^heap.Map)
+	m, is_m := heap_at(vm, i64(env_arg.value.(types.ref))).(^heap.Map)
 	if !is_m || m.live_count == 0 {
 		return nil
 	}
@@ -291,6 +291,7 @@ alloc_process_result_struct :: proc(
 	s.fields["exitCode"] = types.data(i64(exit_code), nil)
 	s.fields["stdout"] = types.Data{kind = string, value = strings.clone_from_bytes(stdout_raw, allocator)}
 	s.fields["stderr"] = types.Data{kind = string, value = strings.clone_from_bytes(stderr_raw, allocator)}
+	s.has_refs = true
 	s.fields["stdoutBytes"] = make_bytes_from_slice(vm, stdout_raw)
 	s.fields["stderrBytes"] = make_bytes_from_slice(vm, stderr_raw)
 	s.fields["success"] = types.data(exit_code == 0, nil)
@@ -496,7 +497,7 @@ handle_process_module_invoke :: proc(
 		stdin_bytes: []u8 = nil
 		if arity >= 4 {
 			if args[3].kind == types.ref {
-				if bobj, is_b := vm.heap.objects[i64(args[3].value.(types.ref))].(^heap.Bytes); is_b {
+				if bobj, is_b := heap_at(vm, i64(args[3].value.(types.ref))).(^heap.Bytes); is_b {
 					stdin_bytes = bobj[:]
 				}
 			} else {
@@ -651,7 +652,7 @@ handle_child_process_invoke :: proc(
 			}
 			// Close stdin pipe before blocking wait if still open so EOF-reading children don't hang
 			if cp.stdin_ref.kind == types.ref {
-				if fh, is_fh := vm.heap.objects[i64(cp.stdin_ref.value.(types.ref))].(^heap.FileHandle); is_fh && !fh.closed {
+				if fh, is_fh := heap_at(vm, i64(cp.stdin_ref.value.(types.ref))).(^heap.FileHandle); is_fh && !fh.closed {
 					_ = file_handle_close_internal(fh)
 				}
 			}
@@ -719,10 +720,45 @@ floor_div_i64 :: proc(a, b: i64) -> i64 {
 	return q
 }
 
+write_digits :: #force_inline proc(buf: []u8, off: int, val: i64, width: int) {
+	v := val if val >= 0 else -val
+	for i := width - 1; i >= 0; i -= 1 {
+		buf[off + i] = u8('0' + (v % 10))
+		v /= 10
+	}
+}
+
 format_iso8601 :: proc(
 	year, month, day, hour, minute, second, millis, offset_minutes: i64,
 	allocator: mem.Allocator,
 ) -> string {
+	if year >= 0 && year <= 9999 {
+		n := 24 if offset_minutes == 0 else 29
+		buf := make([]u8, n, allocator)
+		write_digits(buf, 0, year, 4)
+		buf[4] = '-'
+		write_digits(buf, 5, month, 2)
+		buf[7] = '-'
+		write_digits(buf, 8, day, 2)
+		buf[10] = 'T'
+		write_digits(buf, 11, hour, 2)
+		buf[13] = ':'
+		write_digits(buf, 14, minute, 2)
+		buf[16] = ':'
+		write_digits(buf, 17, second, 2)
+		buf[19] = '.'
+		write_digits(buf, 20, millis, 3)
+		if offset_minutes == 0 {
+			buf[23] = 'Z'
+		} else {
+			buf[23] = '+' if offset_minutes >= 0 else '-'
+			abs_off := offset_minutes if offset_minutes >= 0 else -offset_minutes
+			write_digits(buf, 24, abs_off / 60, 2)
+			buf[26] = ':'
+			write_digits(buf, 27, abs_off % 60, 2)
+		}
+		return string(buf)
+	}
 	if offset_minutes == 0 {
 		return fmt.aprintf(
 			"%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
@@ -749,7 +785,7 @@ alloc_datetime_struct :: proc(
 ) -> types.Data {
 	s := new(heap.Struct)
 	s.type_name = "DateTime"
-	s.fields = make(map[string]types.Data)
+	s.fields = make(map[string]types.Data, 16)
 	s.fields["$fields"] = types.Data{kind = string, value = "year,month,day,hour,minute,second,millis,offsetMinutes"}
 
 	iso_str := format_iso8601(year, month, day, hour, minute, second, millis, offset_minutes, allocator)
