@@ -11,6 +11,18 @@ build:
 release:
 	odin build . -o:speed -out:stock
 
+release-all:
+	./build_releases.sh
+
+release-linux:
+	./build_releases.sh linux
+
+release-macos:
+	./build_releases.sh macos
+
+release-windows:
+	./build_releases.sh windows
+
 run:
 	odin build . -debug -out:stock && ./stock
 

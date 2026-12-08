@@ -10,4 +10,5 @@ example*.st
 problems.txt
 test_results
 *.star
-/stock
+stock
+dist
