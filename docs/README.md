@@ -4,9 +4,9 @@ Welcome to the **StOck** documentation! Whether you are writing your very first 
 
 ---
 
-## Interactive Browser Docs (Offline)
+## Interactive Browser Docs (Online & Offline)
 
-Open **[`index.html`](index.html)** in any web browser for the full interactive documentation site:
+Browse **[https://bendyland.github.io/StOck/](https://bendyland.github.io/StOck/)** online, or open **[`index.html`](index.html)** locally in any web browser for the full interactive documentation site:
 - **Start Here & Language Guide** tabs for a gentle, step-by-step walkthrough
 - **Standard Library Reference** tab with module jump bars, light/dark themes, and instant fuzzy search (`/` or `Ctrl+K`)
 

@@ -2,6 +2,8 @@
 
 **StOck** is an expressive, statically typed programming language (`.st`) with clean indentation-based syntax and a batteries-included standard library. You can run `.st` files directly like scripts, or compile multi-file projects into standalone `.star` bytecode archives powered by a lightweight virtual machine written in [Odin](https://odin-lang.org/).
 
+**Documentation:** [https://bendyland.github.io/StOck/](https://bendyland.github.io/StOck/)
+
 ---
 
 ## Quick Start
@@ -87,11 +89,11 @@ def writeSummary(dir: String, lines: List[String]): Result[Int, IoError] =
 
 ## Documentation & Learning Path
 
-Start with the interactive browser docs or read the step-by-step Markdown guides right in your editor:
+Start with the [interactive browser docs](https://bendyland.github.io/StOck/) or read the step-by-step Markdown guides right in your editor:
 
 | Guide | What You'll Learn |
 | --- | --- |
-| **[Interactive Browser Docs (`docs/index.html`)](docs/index.html)** | Offline site with **Start Here**, **Language Guide**, **Standard Library Reference**, light/dark themes, and `/` (`Ctrl+K`) fuzzy search |
+| **[Interactive Browser Docs](https://bendyland.github.io/StOck/)** | Full site (also available offline at [`docs/index.html`](docs/index.html)) with **Start Here**, **Language Guide**, **Standard Library Reference**, light/dark themes, and `/` (`Ctrl+K`) fuzzy search |
 | **[1. Getting Started](docs/01-getting-started.md)** | Building `stock`, running one-line or `#!` scripts, `@main` CLI arguments, and editor setup |
 | **[2. Language Basics](docs/02-language-basics.md)** | `val` vs `var`, everyday types, `s"..."` strings, indentation blocks, `if` / `for` / `while`, functions & lambdas |
 | **[3. Data Modeling & Pattern Matching](docs/03-data-and-matching.md)** | Tuples, `case class` records, `enum` variants, exhaustive `match` expressions, `class`, `trait`, and `object` |
@@ -113,11 +115,12 @@ Flags (`--emit`, `-o`/`--output`, `-d`/`--disasm`, `-s`/`--star`, `-q`/`--quiet`
 chmod +x path/to/script.st
 ./path/to/script.st [args...]
 
-# Run built-in @test unit test suites
+# Run built-in @test unit test suites (add --star / -s to test compiled .star archives)
 ./stock test
-./stock test tests/stock/ --filter=regex -q
+./stock test --star tests/stock/ --filter=regex -q
 
 # Compile to a standalone .star bytecode archive and run it anywhere
+./stock --emit path/to/program.st
 ./stock path/to/program.st -o app.star
 ./stock app.star [args...]
 
@@ -132,7 +135,7 @@ chmod +x path/to/script.st
 
 ## Standard Library Overview
 
-Most everyday types and modules (`println`, `String`, `List`, `Map`, `Set`, `Option`, `Result`, `Fs`, `Path`, `Math`, etc.) are ready to use without boilerplate imports, or can be imported explicitly via `import std.<module>.*`. Open [`docs/index.html`](docs/index.html#stdlib) for every signature and example.
+Most everyday types and modules (`println`, `String`, `List`, `Map`, `Set`, `Option`, `Result`, `Fs`, `Path`, `Math`, etc.) are ready to use without boilerplate imports, or can be imported explicitly via `import std.<module>.*`. Browse the [Standard Library Reference](https://bendyland.github.io/StOck/#stdlib) (or [`docs/index.html`](docs/index.html) offline) for every signature and example.
 
 | Area | Modules & Types | Highlights |
 | --- | --- | --- |
