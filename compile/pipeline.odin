@@ -14,100 +14,6 @@ import "../types"
 // Multi-Package StOck (.st) Compiler -> Stack Machine VM Bytecode
 // ============================================================================
 
-DeclSiteInfo :: struct {
-	pkg_id:       string,
-	filepath:     string,
-	file_imports: ^FileImports,
-}
-
-RegisteredTrait :: struct {
-	decl: ast.StTraitDecl,
-	site: DeclSiteInfo,
-}
-
-DeferredLambda :: struct {
-	label:            string,
-	params:           []string,
-	body:             ^ast.StExpr,
-	captures:         []string,
-	boxed_upvalues:   map[string]bool,
-	enclosing_class:  string,
-	enclosing_object: string,
-	enclosing_enum:   string,
-	has_this:         bool,
-	pkg_id:           string,
-	filepath:         string,
-	file_imports:     ^FileImports,
-}
-
-StCompiler :: struct {
-	emitter:             ^BytecodeEmitter,
-	consts:              ^[dynamic]heap.ConstEntry,
-	code_defs:           [dynamic]^inst.LabeledInstruction,
-	arena:               mem.Allocator,
-	classes:             map[string]ast.StClassDecl, // key = pkg_qual(pkg_id, Name)
-	traits:              map[string]RegisteredTrait,
-	objects:             map[string]ast.StObjectDecl,
-	enum_decls:          map[string]ast.StEnumDecl,
-	enums:               map[string]map[string]ast.StEnumCase,
-	type_aliases:        map[string]^ast.StType,
-	type_alias_decls:    map[string]ast.StTypeAliasDecl,
-	top_funcs:           map[string]ast.StMethodDecl,
-	top_vars:            map[string]ast.StFieldDecl,
-	decl_sites:          map[string]DeclSiteInfo,
-	comptime_vars:       map[string]int,             // qvar -> const_idx
-	comptime_obj_fields: map[string]int,             // "qobj.field" -> const_idx
-	pure_objects:        map[string]int,             // qobj -> const_idx
-	private_syms:        map[string]bool,
-	pkg_display:         map[string]string,          // pkg_id -> declared package name
-	main_func_key:       string,                     // qualified key of root package's @main
-	test_labels:         map[string]string,          // "top$<q>" or "obj$<q>.<m>" -> "test$0000$<name>"
-	test_counter:        int,
-	label_counter:       int,
-	lambda_counter:      int,
-	pending_lambdas:     [dynamic]DeferredLambda,
-	in_comptime_eval:    bool,
-}
-
-LocalBinding :: struct {
-	slot:        int,
-	is_var:      bool,
-	boxed:       bool,
-	type_qkey:   string,
-	static_type: ^ast.StType,
-}
-
-FuncScope :: struct {
-	pkg_id:               string,
-	filepath:             string,
-	file_imports:         ^FileImports,
-	enclosing_class:      string,
-	enclosing_object:     string,
-	enclosing_enum:       string,
-	has_this:             bool,
-	in_ctor:              bool,
-	next_slot:            int,
-	scopes:               [dynamic]map[string]LocalBinding,
-	local_defs:           [dynamic]map[string]ast.StMethodDecl,
-	comptime_locals:      [dynamic]map[string]int,
-	upvalues:             map[string]int,
-	boxed_upvalues:       map[string]bool,
-	captured_vars:        map[string]bool,
-	active_type_params:   map[string]bool,
-	return_type:          ^ast.StType,
-	loop_break_labels:    [dynamic]string,
-	loop_continue_labels: [dynamic]string,
-	defer_scopes:         [dynamic][dynamic]^ast.StExpr,
-	loop_defer_depths:    [dynamic]int,
-}
-
-pkg_qual :: proc(pkg_id: string, name: string, arena: mem.Allocator) -> string {
-	if pkg_id == "" {
-		return name
-	}
-	return fmt.aprintf("%s/%s", pkg_id, name, allocator = arena)
-}
-
 CompiledBundle :: struct {
 	bytecode: ^[dynamic]^inst.Instruction,
 	methods:  map[string]int,
@@ -240,6 +146,7 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 		pkg_display         = make(map[string]string, allocator = arena),
 		test_labels         = make(map[string]string, allocator = arena),
 		pending_lambdas     = make([dynamic]DeferredLambda, 0, arena),
+		eval_comptime_fn    = try_eval_comptime_expr,
 	}
 
 	object_order := make([dynamic]ObjectInitItem, 0, arena)

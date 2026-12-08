@@ -17,42 +17,6 @@ import "../utils"
 // Pre-Decoded Contiguous Bytecode & Inline Fast-Path Interpreter Loop
 // ============================================================================
 
-// Synthesized superinstruction opcodes (values >= 128; 0..81 mirror `ops.OpCode`).
-SUPER_STORE_LOCAL_MARK            :: u8(128)
-SUPER_PUSH_STORE_LOCAL            :: u8(129)
-SUPER_LOAD_LOCAL_2                :: u8(130)
-SUPER_LOAD_LOCAL_PUSH             :: u8(131)
-SUPER_LOAD_LOCAL_GET_MEMBER       :: u8(132)
-SUPER_INC_LOCAL_IMM               :: u8(133)
-SUPER_LOAD_LOCAL_ADD_IMM          :: u8(134)
-SUPER_LOCAL_CMP_IMM_JUMPIFNOT     :: u8(135)
-SUPER_CMP_JUMPIFNOT               :: u8(136)
-SUPER_MATCH_TAG_JUMPIFNOT         :: u8(137)
-SUPER_DUP_MATCH_TAG_JUMPIFNOT     :: u8(138)
-SUPER_DUP_GET_VARIANT_STORE_LOCAL :: u8(139)
-SUPER_PUSH_ZERO_MAKE_VARIANT      :: u8(140)
-SUPER_MAKE_VARIANT_1              :: u8(141)
-SUPER_PUSH_ZERO_MAKE_CLOSURE      :: u8(142)
-
-DecodedInst :: struct {
-	dop:           u8,
-	op:            ops.OpCode,
-	cmp_op:        ops.OpCode,
-	fused_steps:   u8,
-	has_sharp_tag: bool,
-	arity:         i32,
-	sym_slot:      i32,
-	aux_slot:      i32,
-	jump_pc:       i32,
-	cached_slot:   i32,
-	int_op:        i64,
-	aux_imm:       i64,
-	cached_ref:    i64,
-	str_op:        string,
-	cached_type:   string,
-	val_op:        types.Data,
-}
-
 is_cmp_opcode :: #force_inline proc(op: ops.OpCode) -> bool {
 	#partial switch op {
 	case .Lt, .Le, .Gt, .Ge, .Eq, .Neq:
@@ -99,23 +63,6 @@ can_fuse_span :: #force_inline proc(is_target: []bool, start, count: int) -> boo
 		}
 	}
 	return true
-}
-
-lookup_method_pc4 :: #force_inline proc(vm: ^VM, p1, p2, p3, p4: string) -> (int, bool) {
-	total := len(p1) + len(p2) + len(p3) + len(p4)
-	buf: [256]u8
-	if total <= len(buf) {
-		i1 := len(p1)
-		i2 := i1 + len(p2)
-		i3 := i2 + len(p3)
-		copy(buf[:i1], p1)
-		copy(buf[i1:i2], p2)
-		copy(buf[i2:i3], p3)
-		copy(buf[i3:total], p4)
-		pc, ok := vm.methods[string(buf[:total])]
-		return pc, ok
-	}
-	return lookup_method_pc(vm, p1, p2, strings.concatenate({p3, p4}, context.temp_allocator))
 }
 
 decode_program :: proc(vm: ^VM) {

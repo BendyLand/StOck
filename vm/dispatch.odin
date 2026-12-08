@@ -14,47 +14,6 @@ import "../utils"
 // Centralized Built-in `#Module` Singleton Dispatch, Member & Method Routing
 // ============================================================================
 
-variant_short_tag :: proc(tag: string) -> string {
-	if hash := strings.last_index_byte(tag, '#'); hash >= 0 {
-		return tag[hash + 1:]
-	}
-	return tag
-}
-
-variant_enum_owner :: proc(tag: string) -> (string, bool) {
-	if hash := strings.last_index_byte(tag, '#'); hash > 0 {
-		return tag[:hash], true
-	}
-	return "", false
-}
-
-short_type_name :: proc(tname: string) -> string {
-	s := tname
-	if strings.has_prefix(s, "object$") {
-		s = s[7:]
-	} else if strings.has_prefix(s, "enum$") {
-		s = s[5:]
-	}
-	if slash := strings.last_index_byte(s, '/'); slash >= 0 {
-		return s[slash + 1:]
-	}
-	return s
-}
-
-
-match_variant_tag :: #force_inline proc(actual_tag: string, expected: string, expected_has_sharp: bool) -> bool {
-	if expected_has_sharp {
-		if actual_tag == expected {
-			return true
-		}
-		if strings.has_prefix(expected, "Option#") || strings.has_prefix(expected, "Result#") {
-			return variant_short_tag(actual_tag) == variant_short_tag(expected)
-		}
-		return false
-	}
-	return variant_short_tag(actual_tag) == expected
-}
-
 dispatch_builtin_module_call_value :: proc(
 	vm: ^VM,
 	tag: string,

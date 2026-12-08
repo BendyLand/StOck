@@ -1,6 +1,7 @@
 package compile
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 
@@ -364,10 +365,91 @@ check_match_exhaustiveness :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatc
 // Static & Generic Type Compatibility Verification
 // ============================================================================
 
-make_named_type :: proc(name: string, targs: []^ast.StType, arena := context.allocator) -> ^ast.StType {
-	t := new(ast.StType, arena)
-	t^ = ast.StNamedType{Name = name, TypeArgs = targs}
-	return t
+default_data_for_type :: proc(t: ^ast.StType, arena: mem.Allocator) -> types.Data {
+	if t == nil {
+		return types.data(nil, nil)
+	}
+	#partial switch nt in t^ {
+	case ast.StNamedType:
+		switch nt.Name {
+		case "Int", "Long", "Byte", "UInt":
+			return types.data(i64(0), nil)
+		case "Double":
+			return types.data(f64(0.0), nil)
+		case "Boolean":
+			return types.data(false, nil)
+		case "Char":
+			return types.data(rune(0), nil)
+		case "String":
+			return types.data("", arena)
+		}
+	}
+	return types.data(nil, nil)
+}
+
+can_match_params :: proc(params: []ast.StParam, args: []^ast.StExpr, arg_names: []string) -> bool {
+	if len(args) > len(params) {
+		return false
+	}
+	filled := make([]bool, len(params))
+	defer delete(filled)
+
+	seen_named := false
+	for idx in 0 ..< len(args) {
+		aname := arg_names[idx] if arg_names != nil && idx < len(arg_names) else ""
+		if aname != "" {
+			seen_named = true
+			found := -1
+			for p, pi in params {
+				if p.Name == aname {
+					found = pi
+					break
+				}
+			}
+			if found < 0 || filled[found] {
+				return false
+			}
+			filled[found] = true
+		} else {
+			if seen_named || filled[idx] {
+				return false
+			}
+			filled[idx] = true
+		}
+	}
+	for p, pi in params {
+		if !filled[pi] && p.Default == nil {
+			return false
+		}
+	}
+	return true
+}
+
+pick_matching_ctor :: proc(
+	cls: ast.StClassDecl,
+	call: ast.StCall,
+	filepath: string,
+) -> ([]ast.StParam, int) {
+	if call.ArgNames == nil {
+		if cls.HasPrimaryCtor && len(cls.Params) == len(call.Args) {
+			return cls.Params, len(cls.Params)
+		}
+		for aux in cls.AuxCtors {
+			if len(aux.Params) == len(call.Args) {
+				return aux.Params, len(aux.Params)
+			}
+		}
+	}
+	if cls.HasPrimaryCtor && can_match_params(cls.Params, call.Args, call.ArgNames) {
+		return cls.Params, len(cls.Params)
+	}
+	for aux in cls.AuxCtors {
+		if can_match_params(aux.Params, call.Args, call.ArgNames) {
+			return aux.Params, len(aux.Params)
+		}
+	}
+	compile_error(filepath, "Compile error: no constructor on '%s' matches %d argument(s)", cls.Name, len(call.Args))
+	return nil, 0
 }
 
 format_st_type :: proc(
@@ -449,44 +531,6 @@ canonicalize_type_head :: proc(c: ^StCompiler, fs: ^FuncScope, raw_name: string)
 	if qtr, ok := resolve_pkg_trait(c, fs.pkg_id, fs.file_imports, raw_name); ok do return qtr
 	if qobj, ok := resolve_pkg_object(c, fs, raw_name); ok do return qobj
 	return raw_name
-}
-
-substitute_type_params :: proc(t: ^ast.StType, bindings: map[string]^ast.StType, arena := context.allocator) -> ^ast.StType {
-	if t == nil || len(bindings) == 0 do return t
-	switch x in t^ {
-	case ast.StNamedType:
-		if len(x.TypeArgs) == 0 {
-			if bound, ok := bindings[x.Name]; ok && bound != nil {
-				return bound
-			}
-			return t
-		}
-		new_args := make([]^ast.StType, len(x.TypeArgs), arena)
-		for ta, idx in x.TypeArgs {
-			new_args[idx] = substitute_type_params(ta, bindings, arena)
-		}
-		return make_named_type(x.Name, new_args, arena)
-	case ast.StTupleType:
-		new_elems := make([]^ast.StType, len(x.ElemTypes), arena)
-		for el, idx in x.ElemTypes {
-			new_elems[idx] = substitute_type_params(el, bindings, arena)
-		}
-		out := new(ast.StType, arena)
-		out^ = ast.StTupleType{ElemTypes = new_elems}
-		return out
-	case ast.StFuncType:
-		new_params := make([]^ast.StType, len(x.ParamTypes), arena)
-		for pt, idx in x.ParamTypes {
-			new_params[idx] = substitute_type_params(pt, bindings, arena)
-		}
-		out := new(ast.StType, arena)
-		out^ = ast.StFuncType{
-			ParamTypes = new_params,
-			ReturnType = substitute_type_params(x.ReturnType, bindings, arena),
-		}
-		return out
-	}
-	return t
 }
 
 unify_param_type :: proc(

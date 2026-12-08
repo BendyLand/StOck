@@ -7,6 +7,8 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 
+import "../types"
+
 // ============================================================================
 // Call-Depth Limits & Stack Overflow Diagnostics
 // ============================================================================
@@ -277,4 +279,62 @@ vm_fatal_exit :: proc(vm: ^VM) -> ! {
 		fmt.eprint(format_stock_backtrace(vm, context.temp_allocator))
 	}
 	os.exit(1)
+}
+
+record_user_assertion_failure :: proc(vm: ^VM, msg: string, allocator: mem.Allocator) {
+	if vm.test_mode {
+		if !vm.test_failed {
+			vm.test_failed = true
+			vm.test_failure_msg = strings.clone(msg, allocator)
+		}
+		return
+	}
+	flush_all_vm_outputs(vm)
+	fmt.eprintfln("Assertion failed: %s", msg)
+	vm_fatal_exit(vm)
+}
+
+assert_msg :: proc(cond: bool, msg: string, vm: ^VM, arena: mem.Allocator) {
+	if cond {
+		return
+	}
+	if vm.comptime_mode {
+		vm.comptime_aborted = true
+	}
+	flush_all_vm_outputs(vm)
+	fmt.eprintfln("RuntimeError: %s", msg)
+	if dbg, found := os.lookup_env_alloc("STOCK_DEBUG_VM", context.temp_allocator); found && dbg != "" && dbg != "0" {
+		fmt.eprintfln("pc:    %d", vm.pc)
+		fmt.eprintfln("sp:    %d", vm.sp)
+		for i in 0 ..< vm.sp {
+			fmt.eprintfln("  [%d]: %v", i, vm.stack[i])
+		}
+		fmt.eprintln("memory:")
+		for name, index in vm.symbols {
+			if index < len(vm.memory) {
+				fmt.eprintfln("  %q -> [%d] = %v", name, index, vm.memory[index])
+			}
+		}
+	}
+	vm_fatal_exit(vm)
+}
+
+pop :: proc(vm: ^VM, arena: mem.Allocator) -> types.Data {
+	assert_msg(vm.sp > 0, "Nothing to pop.", vm, arena)
+	vm.sp -= 1
+	return vm.stack[vm.sp]
+}
+
+pop_call_args :: #force_inline proc(
+	vm: ^VM,
+	arity: int,
+	buf: ^[8]types.Data,
+	allocator: mem.Allocator,
+) -> (receiver: types.Data, args: []types.Data) {
+	args = buf[:arity] if arity <= len(buf^) else make([]types.Data, arity, allocator)
+	for i := arity - 1; i >= 0; i -= 1 {
+		args[i] = pop(vm, allocator)
+	}
+	receiver = pop(vm, allocator)
+	return receiver, args
 }

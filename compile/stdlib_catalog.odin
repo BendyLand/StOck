@@ -86,13 +86,18 @@ STDLIB_MODULE_DOCS := [?]StdModuleDoc{
 }
 
 FS_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"readString", true, "(path: String)", "Result[String, IoError]", "def readString(path: String): Result[String, IoError]", "Reads an entire UTF-8 text file into a String."},
 	{"readText", true, "(path: String)", "Result[String, IoError]", "def readText(path: String): Result[String, IoError]", "Reads an entire UTF-8 text file into a String."},
 	{"readBytes", true, "(path: String)", "Result[Bytes, IoError]", "def readBytes(path: String): Result[Bytes, IoError]", "Reads an entire file into a dense Bytes buffer."},
 	{"readLines", true, "(path: String)", "Result[List[String], IoError]", "def readLines(path: String): Result[List[String], IoError]", "Reads all lines of a UTF-8 file into a List[String]."},
+	{"writeString", true, "(path: String, content: String)", "Result[Unit, IoError]", "def writeString(path: String, content: String): Result[Unit, IoError]", "Writes UTF-8 text to path, creating or truncating the file."},
 	{"writeText", true, "(path: String, content: String)", "Result[Unit, IoError]", "def writeText(path: String, content: String): Result[Unit, IoError]", "Writes UTF-8 text to path, creating or truncating the file."},
 	{"writeBytes", true, "(path: String, data: Bytes)", "Result[Unit, IoError]", "def writeBytes(path: String, data: Bytes): Result[Unit, IoError]", "Writes raw Bytes to path, creating or truncating the file."},
+	{"appendString", true, "(path: String, content: String)", "Result[Unit, IoError]", "def appendString(path: String, content: String): Result[Unit, IoError]", "Appends UTF-8 text to path, creating the file if needed."},
 	{"appendText", true, "(path: String, content: String)", "Result[Unit, IoError]", "def appendText(path: String, content: String): Result[Unit, IoError]", "Appends UTF-8 text to path, creating the file if needed."},
-	{"open", true, "(path: String, mode: String = \"r\")", "Result[File, IoError]", "def open(path: String, mode: String = \"r\"): Result[File, IoError]", "Opens a streaming File handle with mode (\"r\", \"w\", \"a\", \"r+\", \"w+\")."},
+	{"appendBytes", true, "(path: String, data: Bytes)", "Result[Unit, IoError]", "def appendBytes(path: String, data: Bytes): Result[Unit, IoError]", "Appends raw Bytes to path, creating the file if needed."},
+	{"open", true, "(path: String, mode: String = \"r\")", "Result[File, IoError]", "def open(path: String, mode: String = \"r\"): Result[File, IoError]", "Opens a streaming File handle with mode (\"r\", \"w\", \"wx\", \"a\", \"r+\", \"w+\", \"a+\")."},
+	{"withFile", true, "(path: String, mode: String = \"r\", fn: File => T)", "Result[T, IoError]", "def withFile[T](path: String, mode: String = \"r\", fn: File => T): Result[T, IoError]", "Opens a File handle, runs fn(file), and closes the handle before returning."},
 	{"exists", true, "(path: String)", "Boolean", "def exists(path: String): Boolean", "Returns true if path exists on the filesystem."},
 	{"isFile", true, "(path: String)", "Boolean", "def isFile(path: String): Boolean", "Returns true if path exists and is a regular file."},
 	{"isDir", true, "(path: String)", "Boolean", "def isDir(path: String): Boolean", "Returns true if path exists and is a directory."},

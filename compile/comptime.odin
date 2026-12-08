@@ -6,7 +6,6 @@ import "core:os"
 import "core:strings"
 
 import "../ast"
-import "../heap"
 import inst "../instructions"
 import tok "../tokens"
 import "../types"
@@ -15,82 +14,6 @@ import "../vm"
 // ============================================================================
 // Compile-Time VM Evaluation & Constant Pool Serialization
 // ============================================================================
-
-lookup_comptime_local :: proc(fs: ^FuncScope, name: string) -> (int, bool) {
-	for i := len(fs.comptime_locals) - 1; i >= 0; i -= 1 {
-		if cidx, ok := fs.comptime_locals[i][name]; ok {
-			return cidx, true
-		}
-	}
-	return -1, false
-}
-
-bind_comptime_local :: proc(fs: ^FuncScope, name: string, const_idx: int) {
-	if len(fs.comptime_locals) > 0 {
-		fs.comptime_locals[len(fs.comptime_locals) - 1][name] = const_idx
-	}
-}
-
-is_const_deeply_immutable :: proc(c: ^StCompiler, const_idx: int) -> bool {
-	seen := make(map[int]bool, allocator = c.arena)
-	return is_const_deeply_immutable_rec(c, const_idx, &seen)
-}
-
-is_const_deeply_immutable_rec :: proc(c: ^StCompiler, const_idx: int, seen: ^map[int]bool) -> bool {
-	if const_idx < 0 || const_idx >= len(c.consts^) {
-		return false
-	}
-	if seen[const_idx] {
-		return true
-	}
-	seen[const_idx] = true
-
-	e := c.consts[const_idx]
-	switch e.kind {
-	case .Primitive, .Regex:
-		return true
-	case .Array, .Cell, .Bytes:
-		return false
-	case .List, .Variant, .Closure, .Map, .Set:
-		for child in e.elems {
-			if !is_const_deeply_immutable_rec(c, child, seen) {
-				return false
-			}
-		}
-		return true
-	case .Struct:
-		tname := e.str_name
-		if len(tname) > 7 && tname[:7] == "object$" {
-			qobj := tname[7:]
-			if obj_decl, ok := c.objects[qobj]; ok {
-				for f in obj_decl.Fields {
-					if f.IsVar do return false
-				}
-			} else {
-				return false
-			}
-		} else {
-			if cls_decl, ok := c.classes[tname]; ok {
-				if len(cls_decl.AuxCtors) > 0 do return false
-				for p in cls_decl.Params {
-					if p.IsVar do return false
-				}
-				for f in cls_decl.Fields {
-					if f.IsVar || f.Init == nil do return false
-				}
-			} else if tname != "DateTime" && tname != "RegexMatch" {
-				return false
-			}
-		}
-		for cf in e.fields {
-			if !is_const_deeply_immutable_rec(c, cf.const_idx, seen) {
-				return false
-			}
-		}
-		return true
-	}
-	return false
-}
 
 // Checks that `expr` does not assign to any variable declared outside `expr` itself
 has_external_mutation :: proc(expr: ^ast.StExpr, local_bound: map[string]bool, arena: mem.Allocator) -> bool {

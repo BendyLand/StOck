@@ -2,37 +2,14 @@ package compile
 
 import "core:fmt"
 import "core:mem"
-import "core:slice"
 import "core:strings"
 
 import "../ast"
 import "../types"
 
 // ============================================================================
-// Trait Resolution, Default Method & Field Inheritance
+// Trait Default Method & Field Inheritance
 // ============================================================================
-
-collect_all_traits_rec :: proc(
-	c: ^StCompiler,
-	pkg_id: string,
-	file_imports: ^FileImports,
-	extends_list: []string,
-	out: ^[dynamic]string,
-	filepath: string,
-) {
-	for raw_parent in extends_list {
-		qtr, ok := resolve_pkg_trait(c, pkg_id, file_imports, raw_parent)
-		if !ok {
-			compile_error(filepath, "Compile error: unknown parent trait '%s'", raw_parent)
-			continue
-		}
-		if !slice.contains(out[:], qtr) {
-			rt := c.traits[qtr]
-			collect_all_traits_rec(c, rt.site.pkg_id, rt.site.file_imports, rt.decl.Extends, out, rt.site.filepath)
-			append(out, qtr)
-		}
-	}
-}
 
 InheritedField :: struct {
 	field: ast.StFieldDecl,
@@ -600,181 +577,19 @@ emit_deferred_lambda :: proc(c: ^StCompiler, dl: DeferredLambda) {
 	st_emit(c, .Return, nil)
 }
 
-
-// ============================================================================
-// Default & Named Argument Resolution
-// ============================================================================
-
-can_match_params :: proc(params: []ast.StParam, args: []^ast.StExpr, arg_names: []string) -> bool {
-	if len(args) > len(params) {
-		return false
-	}
-	filled := make([]bool, len(params))
-	defer delete(filled)
-
-	seen_named := false
-	for idx in 0 ..< len(args) {
-		aname := arg_names[idx] if arg_names != nil && idx < len(arg_names) else ""
-		if aname != "" {
-			seen_named = true
-			found := -1
-			for p, pi in params {
-				if p.Name == aname {
-					found = pi
-					break
-				}
-			}
-			if found < 0 || filled[found] {
-				return false
-			}
-			filled[found] = true
-		} else {
-			if seen_named || filled[idx] {
-				return false
-			}
-			filled[idx] = true
-		}
-	}
-	for p, pi in params {
-		if !filled[pi] && p.Default == nil {
-			return false
-		}
-	}
-	return true
-}
-
-pick_matching_ctor :: proc(
-	cls: ast.StClassDecl,
-	call: ast.StCall,
-	filepath: string,
-) -> ([]ast.StParam, int) {
-	// 1. Prefer exact arity match when no named arguments are passed
-	if call.ArgNames == nil {
-		if cls.HasPrimaryCtor && len(cls.Params) == len(call.Args) {
-			return cls.Params, len(cls.Params)
-		}
-		for aux in cls.AuxCtors {
-			if len(aux.Params) == len(call.Args) {
-				return aux.Params, len(aux.Params)
-			}
-		}
-	}
-	// 2. Match with named / default arguments
-	if cls.HasPrimaryCtor && can_match_params(cls.Params, call.Args, call.ArgNames) {
-		return cls.Params, len(cls.Params)
-	}
-	for aux in cls.AuxCtors {
-		if can_match_params(aux.Params, call.Args, call.ArgNames) {
-			return aux.Params, len(aux.Params)
-		}
-	}
-	compile_error(filepath, "Compile error: no constructor on '%s' matches %d argument(s)", cls.Name, len(call.Args))
-	return nil, 0
-}
-
-emit_resolved_args :: proc(
-	c: ^StCompiler,
-	caller_fs: ^FuncScope,
-	call: ast.StCall,
-	params: []ast.StParam,
-	def_site: DeclSiteInfo,
-	callee_name: string,
-	owner_class: string = "",
-	owner_object: string = "",
-	owner_enum: string = "",
-	receiver_slot: int = -1,
-) {
-	// Fast path: purely positional, exact arity, no defaults needed!
-	if call.ArgNames == nil && len(call.Args) == len(params) {
-		check_resolved_call_arg_types(c, caller_fs, call, params, def_site, callee_name, owner_class, owner_object, owner_enum)
-		for arg in call.Args {
-			emit_st_expr(c, caller_fs, arg)
-		}
+drain_pending_lambdas_to_defs :: proc(c: ^StCompiler, emitted_so_far: ^int) {
+	if len(c.pending_lambdas) <= emitted_so_far^ {
 		return
 	}
-
-	if !can_match_params(params, call.Args, call.ArgNames) {
-		compile_error(
-			caller_fs.filepath,
-			"Compile error: invalid arguments in call to '%s' (got %d, expected up to %d)",
-			callee_name, len(call.Args), len(params),
-		)
-		for arg in call.Args {
-			emit_st_expr(c, caller_fs, arg)
-			st_emit(c, .Pop, nil)
-		}
-		for _ in 0 ..< len(params) {
-			st_emit(c, .Push, types.data(nil, nil))
-		}
-		return
+	def_em := make_sub_emitter(c)
+	saved := c.emitter
+	c.emitter = def_em
+	for emitted_so_far^ < len(c.pending_lambdas) {
+		idx := emitted_so_far^
+		emitted_so_far^ += 1
+		emit_deferred_lambda(c, c.pending_lambdas[idx])
 	}
-	check_resolved_call_arg_types(c, caller_fs, call, params, def_site, callee_name, owner_class, owner_object, owner_enum)
-
-	// Allocate local slots in `caller_fs` for each formal parameter
-	param_slots := make([]int, len(params), c.arena)
-	filled := make([]bool, len(params), c.arena)
-	for _, pi in params {
-		param_slots[pi] = alloc_slot(caller_fs)
-	}
-
-	// 1. Evaluate caller-provided arguments in strict left-to-right call-site order
-	for idx in 0 ..< len(call.Args) {
-		aname := call.ArgNames[idx] if call.ArgNames != nil && idx < len(call.ArgNames) else ""
-		target_pi := idx
-		if aname != "" {
-			for p, pi in params {
-				if p.Name == aname {
-					target_pi = pi
-					break
-				}
-			}
-		}
-		emit_st_expr(c, caller_fs, call.Args[idx])
-		st_emit(c, .StoreLocal, types.data(i64(param_slots[target_pi]), nil))
-		filled[target_pi] = true
-	}
-
-	// 2. Evaluate default expressions for omitted parameters in `def_site` context
-	def_pkg := def_site.pkg_id if def_site.filepath != "" else caller_fs.pkg_id
-	def_fp := def_site.filepath if def_site.filepath != "" else caller_fs.filepath
-	def_imp := def_site.file_imports if def_site.file_imports != nil else caller_fs.file_imports
-
-	has_owner := owner_class != "" || owner_object != "" || owner_enum != ""
-	def_fs := make_func_scope(c.arena, def_pkg, def_fp, def_imp, owner_class, owner_object, owner_enum, has_owner)
-	def_fs.next_slot = caller_fs.next_slot
-	if has_owner {
-		if receiver_slot >= 0 {
-			def_fs.scopes[0]["this"] = LocalBinding{
-				slot   = receiver_slot,
-				is_var = false,
-				boxed  = false,
-			}
-		} else if owner_object != "" {
-			this_slot := bind_local(&def_fs, "this", false, false)
-			obj_key := fmt.aprintf("object$%s", owner_object, allocator = c.arena)
-			st_emit(c, .Load, types.data(obj_key, c.arena))
-			st_emit(c, .StoreLocal, types.data(i64(this_slot), nil))
-		}
-	}
-
-	for p, pi in params {
-		def_fs.scopes[0][p.Name] = LocalBinding{
-			slot   = param_slots[pi],
-			is_var = false,
-			boxed  = false,
-		}
-		if !filled[pi] {
-			scan_captured_vars_in_expr(p.Default, &def_fs.captured_vars, c.arena)
-			emit_st_expr(c, &def_fs, p.Default)
-			st_emit(c, .StoreLocal, types.data(i64(param_slots[pi]), nil))
-			filled[pi] = true
-		}
-	}
-	caller_fs.next_slot = max(caller_fs.next_slot, def_fs.next_slot)
-
-	// 3. Push resolved arguments in formal parameter order
-	for pi in 0 ..< len(params) {
-		st_emit(c, .LoadLocal, types.data(i64(param_slots[pi]), nil))
-	}
+	c.emitter = saved
+	append_emitter_to_code_defs(c, def_em)
 }
 

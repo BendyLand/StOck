@@ -13,59 +13,6 @@ import "../utils"
 
 MAX_HOC_NESTING :: 8192
 
-HocOp :: enum u8 {
-	SeqMap,
-	SeqFilter,
-	SeqFlatMap,
-	SeqForeach,
-	SeqFoldLeft,
-	SeqFoldRight,
-	SeqReduce,
-	SeqExists,
-	SeqForall,
-	SeqCount,
-	SeqFind,
-	SeqTakeWhile,
-	SeqDropWhile,
-	SeqPartition,
-	OptMap,
-	OptFlatMap,
-	OptFilter,
-	OptBool,
-	OptForeach,
-	ResMap,
-	ResMapErr,
-	ResPassthrough,
-	ResForeach,
-	ResBool,
-}
-
-HocState :: struct {
-	op:          HocOp,
-	seq_kind:    SeqKind,
-	resume_pc:   int,
-	caller_pc:   int,
-	closure:     ^heap.Closure,
-	closure_ref: i64,
-	param_arity: int,
-	elems:       []types.Data,
-	out_slice:   []types.Data,
-	out_dyn:     [dynamic]types.Data,
-	out_dyn2:    [dynamic]types.Data,
-	acc:         types.Data,
-	count:       i64,
-	idx:         int,
-}
-
-get_closure_arity_cached :: #force_inline proc(vm: ^VM, cl: ^heap.Closure) -> int {
-	if cl.cached_arity != 0 {
-		return -1 if cl.cached_arity < 0 else int(cl.cached_arity) - 1
-	}
-	ar := closure_param_arity(vm, int(cl.func_pc))
-	cl.cached_arity = -1 if ar < 0 else i32(ar + 1)
-	return ar
-}
-
 resolve_hoc_callable :: #force_inline proc(vm: ^VM, fn_val: types.Data, allocator: mem.Allocator) -> (^heap.Closure, i64) {
 	assert_msg(fn_val.kind == types.ref, "Higher-order function argument is not callable", vm, allocator)
 	ref := i64(fn_val.value.(types.ref))

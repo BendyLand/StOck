@@ -25,18 +25,6 @@ math_next_u64 :: proc(vm: ^VM) -> u64 {
 	return mix_u64(vm.rng_state)
 }
 
-to_math_f64 :: proc(d: types.Data) -> f64 {
-	#partial switch v in d.value {
-	case f64:
-		return v
-	case i64:
-		return f64(v)
-	case rune:
-		return f64(v)
-	}
-	return utils.to_float(d.value)
-}
-
 math_rint_f64 :: proc(x: f64) -> f64 {
 	if math.is_nan(x) || math.is_inf(x, 0) || x == 0.0 {
 		return x

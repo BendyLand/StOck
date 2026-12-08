@@ -12,87 +12,6 @@ import "../heap"
 import "../types"
 import "../utils"
 
-InputStream :: struct {
-	is_os_stdin: bool,
-	buf:         [dynamic]u8,
-	pos:         int,
-	eof:         bool,
-}
-
-OutputStreamKind :: enum {
-	Stdout,
-	Stderr,
-	Buffer,
-}
-
-OutputStream :: struct {
-	kind:          OutputStreamKind,
-	buffered:      bool,
-	buf:           [dynamic]u8,
-	bytes_written: i64,
-}
-
-init_vm_io :: proc(vm: ^VM) {
-	vm.in_streams = make([dynamic]InputStream, 0, 2)
-	if override_str, has_override := vm.stdin_override.?; has_override {
-		raw := make([dynamic]u8, len(override_str))
-		copy(raw[:], transmute([]u8)override_str)
-		append(&vm.in_streams, InputStream{
-			is_os_stdin = false,
-			buf         = raw,
-			pos         = 0,
-			eof         = true,
-		})
-	} else {
-		append(&vm.in_streams, InputStream{
-			is_os_stdin = true,
-			buf         = make([dynamic]u8, 0, 256),
-			pos         = 0,
-			eof         = false,
-		})
-	}
-
-	vm.out_streams = make([dynamic]OutputStream, 0, 2)
-	append(&vm.out_streams, OutputStream{
-		kind          = .Stdout,
-		buffered      = false,
-		buf           = make([dynamic]u8, 0),
-		bytes_written = 0,
-	})
-	append(&vm.out_streams, OutputStream{
-		kind          = .Stderr,
-		buffered      = false,
-		buf           = make([dynamic]u8, 0),
-		bytes_written = 0,
-	})
-}
-
-flush_all_vm_outputs :: proc(vm: ^VM) {
-	if vm.comptime_mode {
-		return
-	}
-	for &outs in vm.out_streams {
-		if outs.kind != .Buffer && len(outs.buf) > 0 {
-			out_flush(vm, &outs)
-		}
-	}
-}
-
-destroy_vm_io :: proc(vm: ^VM) {
-	flush_all_vm_outputs(vm)
-	for &outs in vm.out_streams {
-		delete(outs.buf)
-	}
-	delete(vm.out_streams)
-	vm.out_streams = {}
-
-	for &ins in vm.in_streams {
-		delete(ins.buf)
-	}
-	delete(vm.in_streams)
-	vm.in_streams = {}
-}
-
 alloc_io_variant :: proc(vm: ^VM, tag: string, stream_idx: int = -1) -> types.Data {
 	v := alloc_variant_raw(vm, tag, 1 if stream_idx >= 0 else 0)
 	if stream_idx >= 0 {
@@ -100,10 +19,6 @@ alloc_io_variant :: proc(vm: ^VM, tag: string, stream_idx: int = -1) -> types.Da
 	}
 	id := alloc_heap_obj(vm, v)
 	return types.data(types.ref(id), nil)
-}
-
-is_io_variant_tag :: proc(tag: string) -> bool {
-	return tag == "IO#StdIn" || tag == "IO#StdOut" || tag == "IO#StdErr" || tag == "IO#Console"
 }
 
 get_in_stream :: proc(vm: ^VM, v: ^heap.Variant, allocator: mem.Allocator) -> ^InputStream {
@@ -385,25 +300,6 @@ out_write_bytes :: proc(vm: ^VM, s: ^OutputStream, raw: []u8) {
 
 out_write_string :: proc(vm: ^VM, s: ^OutputStream, str: string) {
 	out_write_bytes(vm, s, transmute([]u8)str)
-}
-
-out_flush :: proc(vm: ^VM, s: ^OutputStream) {
-	if s.kind == .Buffer {
-		return
-	}
-	if vm.comptime_mode {
-		vm.comptime_aborted = true
-		return
-	}
-	if len(s.buf) > 0 {
-		if s.kind == .Stdout && vm.capture_stdout {
-			append(&vm.captured_stdout, ..s.buf[:])
-		} else {
-			handle := os.stdout if s.kind == .Stdout else os.stderr
-			_, _ = os.write(handle, s.buf[:])
-		}
-		clear(&s.buf)
-	}
 }
 
 ansi_code_for_token :: proc(tok: string) -> string {
@@ -695,32 +591,6 @@ format_printf :: proc(
 // ============================================================================
 // StdIn / StdOut / StdErr / Console Member & Method Dispatch
 // ============================================================================
-
-format_io_variant :: proc(vm: ^VM, v: ^heap.Variant) -> string {
-	switch v.tag {
-	case "IO#StdIn":
-		if len(v.fields) > 0 {
-			idx := int(utils.to_int(v.fields[0].value))
-			if idx >= 0 && idx < len(vm.in_streams) && !vm.in_streams[idx].is_os_stdin {
-				return "StdIn(buffer)"
-			}
-		}
-		return "StdIn"
-	case "IO#StdOut":
-		if len(v.fields) > 0 {
-			idx := int(utils.to_int(v.fields[0].value))
-			if idx >= 0 && idx < len(vm.out_streams) && vm.out_streams[idx].kind == .Buffer {
-				return "StdOut(buffer)"
-			}
-		}
-		return "StdOut"
-	case "IO#StdErr":
-		return "StdErr"
-	case "IO#Console":
-		return "Console"
-	}
-	return v.tag
-}
 
 eval_stdin_property :: proc(vm: ^VM, v: ^heap.Variant, member: string, allocator: mem.Allocator) -> (types.Data, bool) {
 	s := get_in_stream(vm, v, allocator)

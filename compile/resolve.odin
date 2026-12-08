@@ -3,6 +3,7 @@ package compile
 import "base:builtin"
 import "core:fmt"
 import "core:mem"
+import "core:slice"
 import "core:strings"
 
 import "../ast"
@@ -66,51 +67,6 @@ pop_block_scope :: proc(fs: ^FuncScope) {
 	}
 	if len(fs.defer_scopes) > 0 {
 		_ = builtin.pop(&fs.defer_scopes)
-	}
-}
-
-has_active_defers :: proc(fs: ^FuncScope, from_depth: int) -> bool {
-	for i := len(fs.defer_scopes) - 1; i >= from_depth && i >= 0; i -= 1 {
-		if len(fs.defer_scopes[i]) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-emit_unwind_defers :: proc(c: ^StCompiler, fs: ^FuncScope, from_depth: int) {
-	if !has_active_defers(fs, from_depth) {
-		return
-	}
-	orig_outer := make([][]^ast.StExpr, len(fs.defer_scopes), c.arena)
-	for sc, idx in fs.defer_scopes {
-		snap := make([]^ast.StExpr, len(sc), c.arena)
-		copy(snap, sc[:])
-		orig_outer[idx] = snap
-	}
-
-	for sc_idx := len(orig_outer) - 1; sc_idx >= from_depth && sc_idx >= 0; sc_idx -= 1 {
-		snap := orig_outer[sc_idx]
-		for d_idx := len(snap) - 1; d_idx >= 0; d_idx -= 1 {
-			clear(&fs.defer_scopes)
-			for k in 0 ..= sc_idx {
-				sub := make([dynamic]^ast.StExpr, 0, c.arena)
-				limit := d_idx if k == sc_idx else len(orig_outer[k])
-				for m in 0 ..< limit {
-					append(&sub, orig_outer[k][m])
-				}
-				append(&fs.defer_scopes, sub)
-			}
-			emit_st_expr(c, fs, snap[d_idx])
-			st_emit(c, .Pop, nil)
-		}
-	}
-
-	clear(&fs.defer_scopes)
-	for snap in orig_outer {
-		restored := make([dynamic]^ast.StExpr, len(snap), c.arena)
-		copy(restored[:], snap)
-		append(&fs.defer_scopes, restored)
 	}
 }
 
@@ -804,5 +760,235 @@ find_method_on_qtype :: proc(c: ^StCompiler, qtype: string, method_name: string)
 		return find_method_in_traits(c, rt.site.pkg_id, rt.site.file_imports, rt.decl.Extends, method_name)
 	}
 	return ast.StMethodDecl{}, DeclSiteInfo{}, false
+}
+
+lookup_comptime_local :: proc(fs: ^FuncScope, name: string) -> (int, bool) {
+	for i := len(fs.comptime_locals) - 1; i >= 0; i -= 1 {
+		if cidx, ok := fs.comptime_locals[i][name]; ok {
+			return cidx, true
+		}
+	}
+	return -1, false
+}
+
+bind_comptime_local :: proc(fs: ^FuncScope, name: string, const_idx: int) {
+	if len(fs.comptime_locals) > 0 {
+		fs.comptime_locals[len(fs.comptime_locals) - 1][name] = const_idx
+	}
+}
+
+is_const_deeply_immutable :: proc(c: ^StCompiler, const_idx: int) -> bool {
+	seen := make(map[int]bool, allocator = c.arena)
+	return is_const_deeply_immutable_rec(c, const_idx, &seen)
+}
+
+is_const_deeply_immutable_rec :: proc(c: ^StCompiler, const_idx: int, seen: ^map[int]bool) -> bool {
+	if const_idx < 0 || const_idx >= len(c.consts^) {
+		return false
+	}
+	if seen[const_idx] {
+		return true
+	}
+	seen[const_idx] = true
+
+	e := c.consts[const_idx]
+	switch e.kind {
+	case .Primitive, .Regex:
+		return true
+	case .Array, .Cell, .Bytes:
+		return false
+	case .List, .Variant, .Closure, .Map, .Set:
+		for child in e.elems {
+			if !is_const_deeply_immutable_rec(c, child, seen) {
+				return false
+			}
+		}
+		return true
+	case .Struct:
+		tname := e.str_name
+		if len(tname) > 7 && tname[:7] == "object$" {
+			qobj := tname[7:]
+			if obj_decl, ok := c.objects[qobj]; ok {
+				for f in obj_decl.Fields {
+					if f.IsVar do return false
+				}
+			} else {
+				return false
+			}
+		} else {
+			if cls_decl, ok := c.classes[tname]; ok {
+				if len(cls_decl.AuxCtors) > 0 do return false
+				for p in cls_decl.Params {
+					if p.IsVar do return false
+				}
+				for f in cls_decl.Fields {
+					if f.IsVar || f.Init == nil do return false
+				}
+			} else if tname != "DateTime" && tname != "RegexMatch" {
+				return false
+			}
+		}
+		for cf in e.fields {
+			if !is_const_deeply_immutable_rec(c, cf.const_idx, seen) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+is_shadowed :: proc(c: ^StCompiler, fs: ^FuncScope, name: string) -> bool {
+	if _, ok := lookup_local(fs, name); ok do return true
+	if _, is_ct := lookup_comptime_local(fs, name); is_ct do return true
+	if _, ok := fs.upvalues[name]; ok do return true
+	if fs.has_this && owner_has_field(c, fs, name) do return true
+	return false
+}
+
+collect_all_traits_rec :: proc(
+	c: ^StCompiler,
+	pkg_id: string,
+	file_imports: ^FileImports,
+	extends_list: []string,
+	out: ^[dynamic]string,
+	filepath: string,
+) {
+	for raw_parent in extends_list {
+		qtr, ok := resolve_pkg_trait(c, pkg_id, file_imports, raw_parent)
+		if !ok {
+			compile_error(filepath, "Compile error: unknown parent trait '%s'", raw_parent)
+			continue
+		}
+		if !slice.contains(out[:], qtr) {
+			rt := c.traits[qtr]
+			collect_all_traits_rec(c, rt.site.pkg_id, rt.site.file_imports, rt.decl.Extends, out, rt.site.filepath)
+			append(out, qtr)
+		}
+	}
+}
+
+make_named_type :: proc(name: string, targs: []^ast.StType, arena := context.allocator) -> ^ast.StType {
+	t := new(ast.StType, arena)
+	t^ = ast.StNamedType{Name = name, TypeArgs = targs}
+	return t
+}
+
+substitute_type_params :: proc(t: ^ast.StType, bindings: map[string]^ast.StType, arena := context.allocator) -> ^ast.StType {
+	if t == nil || len(bindings) == 0 do return t
+	switch x in t^ {
+	case ast.StNamedType:
+		if len(x.TypeArgs) == 0 {
+			if bound, ok := bindings[x.Name]; ok && bound != nil {
+				return bound
+			}
+			return t
+		}
+		new_args := make([]^ast.StType, len(x.TypeArgs), arena)
+		for ta, idx in x.TypeArgs {
+			new_args[idx] = substitute_type_params(ta, bindings, arena)
+		}
+		return make_named_type(x.Name, new_args, arena)
+	case ast.StTupleType:
+		new_elems := make([]^ast.StType, len(x.ElemTypes), arena)
+		for el, idx in x.ElemTypes {
+			new_elems[idx] = substitute_type_params(el, bindings, arena)
+		}
+		out := new(ast.StType, arena)
+		out^ = ast.StTupleType{ElemTypes = new_elems}
+		return out
+	case ast.StFuncType:
+		new_params := make([]^ast.StType, len(x.ParamTypes), arena)
+		for pt, idx in x.ParamTypes {
+			new_params[idx] = substitute_type_params(pt, bindings, arena)
+		}
+		out := new(ast.StType, arena)
+		out^ = ast.StFuncType{
+			ParamTypes = new_params,
+			ReturnType = substitute_type_params(x.ReturnType, bindings, arena),
+		}
+		return out
+	}
+	return t
+}
+
+resolve_variant_pattern_target :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	pat: ast.StVariantPattern,
+) -> (match_tag: string, case_cls: ast.StClassDecl, is_case_cls: bool, is_const_val: bool) {
+	if pat.EnumName != "" {
+		// 1. `pkg.Enum.Case`
+		if dot := strings.last_index_byte(pat.EnumName, '.'); dot > 0 {
+			pkg_alias := pat.EnumName[:dot]
+			enum_name := pat.EnumName[dot + 1:]
+			if tpkg, is_p := resolve_import_alias(c, fs, pkg_alias); is_p {
+				qen := pkg_qual(tpkg, enum_name, c.arena)
+				if _, ok := c.enums[qen]; ok {
+					return fmt.aprintf("%s#%s", qen, pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
+				}
+			}
+		}
+		// 2. `pkg.CaseClass` or `pkg.CONST`
+		if tpkg, is_p := resolve_import_alias(c, fs, pat.EnumName); is_p {
+			q := pkg_qual(tpkg, pat.TagName, c.arena)
+			if cls, ok := c.classes[q]; ok {
+				return q, cls, true, false
+			}
+			if !pat.HasParens {
+				if _, is_tv := c.top_vars[q]; is_tv {
+					return "", ast.StClassDecl{}, false, true
+				}
+			}
+		}
+		// 3. `Enum.Case` or `Obj.CONST`
+		if qen, _, is_en := resolve_pkg_enum(c, fs, pat.EnumName); is_en {
+			return fmt.aprintf("%s#%s", qen, pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
+		}
+		if pat.EnumName == "Option" && (pat.TagName == "Some" || pat.TagName == "None") {
+			return fmt.aprintf("Option#%s", pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
+		}
+		if pat.EnumName == "Result" && (pat.TagName == "Ok" || pat.TagName == "Err") {
+			return fmt.aprintf("Result#%s", pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
+		}
+		if pat.EnumName == "IoError" || pat.EnumName == "NetError" || pat.EnumName == "SeekFrom" {
+			return fmt.aprintf("%s#%s", pat.EnumName, pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
+		}
+		if !pat.HasParens {
+			if _, is_obj := resolve_pkg_object(c, fs, pat.EnumName); is_obj {
+				return "", ast.StClassDecl{}, false, true
+			}
+		}
+		return pat.TagName, ast.StClassDecl{}, false, false
+	}
+
+	// Unqualified `Tag(...)` or `Tag`
+	if qcls, is_cls := resolve_pkg_class(c, fs, pat.TagName); is_cls {
+		return qcls, c.classes[qcls], true, false
+	}
+	if qen, _, is_ec := resolve_imported_enum_case(c, fs, pat.TagName); is_ec {
+		return fmt.aprintf("%s#%s", qen, pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
+	}
+	if pat.TagName == "Some" || pat.TagName == "None" || pat.TagName == "Ok" || pat.TagName == "Err" {
+		return pat.TagName, ast.StClassDecl{}, false, false
+	}
+	if !pat.HasParens {
+		any_enum_case := false
+		for _, emap in c.enums {
+			if _, has_c := emap[pat.TagName]; has_c {
+				any_enum_case = true
+				break
+			}
+		}
+		if !any_enum_case {
+			if _, ok_l := lookup_local(fs, pat.TagName); ok_l {
+				return "", ast.StClassDecl{}, false, true
+			}
+			if _, _, ok_v := resolve_pkg_var(c, fs, pat.TagName); ok_v {
+				return "", ast.StClassDecl{}, false, true
+			}
+		}
+	}
+	return pat.TagName, ast.StClassDecl{}, false, false
 }
 

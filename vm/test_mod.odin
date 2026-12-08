@@ -1,34 +1,16 @@
 package vm
 
-import "base:builtin"
 import "core:fmt"
 import "core:math"
 import "core:mem"
-import "core:slice"
-import "core:strings"
-import "core:time"
 
 import "../heap"
-import inst "../instructions"
 import "../types"
 import "../utils"
 
 // ============================================================================
-// Built-in `std.test` / `Assert` Module & Native `@test` Execution Engine
+// Built-in `std.test` / `Assert` Module
 // ============================================================================
-
-record_user_assertion_failure :: proc(vm: ^VM, msg: string, allocator: mem.Allocator) {
-	if vm.test_mode {
-		if !vm.test_failed {
-			vm.test_failed = true
-			vm.test_failure_msg = strings.clone(msg, allocator)
-		}
-		return
-	}
-	flush_all_vm_outputs(vm)
-	fmt.eprintfln("Assertion failed: %s", msg)
-	vm_fatal_exit(vm)
-}
 
 test_values_equal :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 	if data_equals(vm, lhs, rhs) {
@@ -231,134 +213,4 @@ handle_assert_module_invoke :: proc(
 
 	fmt.eprintfln("Unknown Assert method: %s/%d", method_name, arity)
 	vm_fatal_exit(vm)
-}
-
-// ============================================================================
-// `@test` Discovery & Isolated Execution
-// ============================================================================
-
-DiscoveredTest :: struct {
-	label_key: string,
-	name:      string,
-	pc:        int,
-}
-
-TestCaseOutcome :: struct {
-	name:         string,
-	passed:       bool,
-	failure_msg:  string,
-	captured_out: string,
-	elapsed_ns:   i64,
-}
-
-contains_case_insensitive :: proc(haystack: string, needle: string, alloc: mem.Allocator) -> bool {
-	if len(needle) == 0 {
-		return true
-	}
-	h_low := strings.to_lower(haystack, alloc)
-	n_low := strings.to_lower(needle, alloc)
-	return strings.contains(h_low, n_low)
-}
-
-discover_tests_in_methods :: proc(
-	methods: map[string]int,
-	suite_label: string,
-	filter: string,
-	alloc: mem.Allocator,
-) -> []DiscoveredTest {
-	keys := make([dynamic]string, 0, alloc)
-	for k in methods {
-		if strings.has_prefix(k, "test$") {
-			append(&keys, k)
-		}
-	}
-	slice.sort(keys[:])
-
-	out := make([dynamic]DiscoveredTest, 0, len(keys), alloc)
-	for k in keys {
-		rest := k[5:] // strip "test$"
-		sep := strings.index_byte(rest, '$')
-		display_name := rest[sep + 1:] if sep >= 0 else rest
-		if len(filter) > 0 {
-			full_label := fmt.aprintf("%s :: %s", suite_label, display_name, allocator = alloc)
-			if !contains_case_insensitive(full_label, filter, alloc) {
-				continue
-			}
-		}
-		append(&out, DiscoveredTest{
-			label_key = k,
-			name      = display_name,
-			pc        = methods[k],
-		})
-	}
-	return out[:]
-}
-
-run_single_discovered_test :: proc(
-	bytecode: ^[dynamic]^inst.Instruction,
-	methods: map[string]int,
-	consts: []heap.ConstEntry,
-	tc: DiscoveredTest,
-	alloc: mem.Allocator,
-) -> TestCaseOutcome {
-	t0 := time.tick_now()
-
-	state := VM {
-		program               = bytecode,
-		methods               = methods,
-		const_pool            = consts,
-		capture_stdout        = true,
-		keep_alive_after_halt = true,
-		test_mode             = true,
-	}
-
-	init_vm_core(&state)
-
-	defer {
-		state.keep_alive_after_halt = false
-		destroy_vm_state(&state)
-	}
-
-	// 1. Run module/object/top-level initialization, stopping before `@main` if present
-	stop_init_pc, has_entry_main := methods["__entry_main"]
-	init_end := stop_init_pc if has_entry_main else len(state.program)
-	exec_vm_until(&state, 0, init_end, alloc)
-
-	if state.test_failed {
-		flush_all_vm_outputs(&state)
-		elapsed := i64(time.duration_nanoseconds(time.tick_since(t0)))
-		return TestCaseOutcome {
-			name         = tc.name,
-			passed       = false,
-			failure_msg  = fmt.aprintf("(top-level init) %s", state.test_failure_msg, allocator = alloc),
-			captured_out = strings.clone(string(state.captured_stdout[:]), alloc),
-			elapsed_ns   = elapsed,
-		}
-	}
-
-	// 2. Invoke `@test` target PC in a dedicated call frame
-	target_depth := len(state.frames)
-	sentinel_pc := len(state.program)
-	push_call_frame(&state, sentinel_pc)
-	state.pc = tc.pc
-	exec_vm_until(&state, target_depth, sentinel_pc, alloc)
-
-	// Unwind any leftover call frames cleanly if aborted mid-call
-	if len(state.frames) > target_depth {
-		state.locals_top = state.frames[target_depth].locals_base
-		resize(&state.frames, target_depth)
-	}
-	clear(&state.hoc_stack)
-	state.sp = 0
-	state.gc_inhibit = 0
-	flush_all_vm_outputs(&state)
-
-	elapsed := i64(time.duration_nanoseconds(time.tick_since(t0)))
-	return TestCaseOutcome {
-		name         = tc.name,
-		passed       = !state.test_failed,
-		failure_msg  = state.test_failure_msg,
-		captured_out = strings.clone(string(state.captured_stdout[:]), alloc),
-		elapsed_ns   = elapsed,
-	}
 }

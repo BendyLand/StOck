@@ -2,124 +2,13 @@ package vm
 
 import "core:fmt"
 import "core:mem"
-import "core:strings"
 
 import "../heap"
 import "../types"
-import "../utils"
 
 // ============================================================================
-// Built-in `Option[T]`, `Result[T, E]`, `IoError`, & `NetError` Runtime Support
+// Built-in `Option[T]`, `Result[T, E]`, `IoError`, & `NetError` Method Dispatch
 // ============================================================================
-
-alloc_none_variant :: #force_inline proc(vm: ^VM) -> types.Data {
-	return types.Data{kind = types.OptNone}
-}
-
-alloc_some_variant :: #force_inline proc(vm: ^VM, inner: types.Data) -> types.Data {
-	if !types.is_unboxed_adt(inner.kind) {
-		return types.Data{kind = types.OptSome, value = inner.value}
-	}
-	v := alloc_variant_raw(vm, "Option#Some", 1)
-	v.fields[0] = inner
-	id := alloc_heap_obj(vm, v)
-	return types.Data{kind = types.ref, value = types.ref(id)}
-}
-
-alloc_ok_variant :: #force_inline proc(vm: ^VM, inner: types.Data) -> types.Data {
-	if inner.kind == types.OptNone {
-		return types.Data{kind = types.ResOkOptNone}
-	}
-	if inner.kind == types.OptSome {
-		return types.Data{kind = types.ResOkOptSome, value = inner.value}
-	}
-	if !types.is_unboxed_adt(inner.kind) {
-		return types.Data{kind = types.ResOk, value = inner.value}
-	}
-	v := alloc_variant_raw(vm, "Result#Ok", 1)
-	v.fields[0] = inner
-	id := alloc_heap_obj(vm, v)
-	return types.Data{kind = types.ref, value = types.ref(id)}
-}
-
-alloc_err_variant :: #force_inline proc(vm: ^VM, err_val: types.Data) -> types.Data {
-	if !types.is_unboxed_adt(err_val.kind) {
-		return types.Data{kind = types.ResErr, value = err_val.value}
-	}
-	v := alloc_variant_raw(vm, "Result#Err", 1)
-	v.fields[0] = err_val
-	id := alloc_heap_obj(vm, v)
-	return types.Data{kind = types.ref, value = types.ref(id)}
-}
-
-// Decodes an unboxed `Option` or `Result` `types.Data` into its canonical tag and single payload.
-unbox_adt_full :: #force_inline proc(d: types.Data) -> (full_tag: string, short_tag: string, payload: types.Data, has_payload: bool, ok: bool) {
-	switch d.kind {
-	case types.OptNone:
-		return "Option#None", "None", types.Data{}, false, true
-	case types.OptSome:
-		return "Option#Some", "Some", types.payload_from_value(d.value), true, true
-	case types.ResOk:
-		return "Result#Ok", "Ok", types.payload_from_value(d.value), true, true
-	case types.ResErr:
-		return "Result#Err", "Err", types.payload_from_value(d.value), true, true
-	case types.ResOkOptNone:
-		return "Result#Ok", "Ok", types.Data{kind = types.OptNone}, true, true
-	case types.ResOkOptSome:
-		return "Result#Ok", "Ok", types.Data{kind = types.OptSome, value = d.value}, true, true
-	}
-	return "", "", types.Data{}, false, false
-}
-
-inspect_option_data :: #force_inline proc(vm: ^VM, d: types.Data) -> (is_opt: bool, is_some: bool, payload: types.Data) {
-	if d.kind == types.OptNone {
-		return true, false, types.Data{}
-	}
-	if d.kind == types.OptSome {
-		return true, true, types.payload_from_value(d.value)
-	}
-	if d.kind == types.ref {
-		if v, is_v := heap_at(vm, i64(d.value.(types.ref))).(^heap.Variant); is_v {
-			if io, is_s := is_option_variant(v.tag); io {
-				if is_s && len(v.fields) == 1 {
-					return true, true, v.fields[0]
-				}
-				return true, false, types.Data{}
-			}
-		}
-	}
-	return false, false, types.Data{}
-}
-
-inspect_result_data :: #force_inline proc(vm: ^VM, d: types.Data) -> (is_res: bool, is_ok: bool, payload: types.Data) {
-	switch d.kind {
-	case types.ResOk:
-		return true, true, types.payload_from_value(d.value)
-	case types.ResErr:
-		return true, false, types.payload_from_value(d.value)
-	case types.ResOkOptNone:
-		return true, true, types.Data{kind = types.OptNone}
-	case types.ResOkOptSome:
-		return true, true, types.Data{kind = types.OptSome, value = d.value}
-	case types.ref:
-		if v, is_v := heap_at(vm, i64(d.value.(types.ref))).(^heap.Variant); is_v {
-			if ir, iok := is_result_variant(v.tag); ir && len(v.fields) == 1 {
-				return true, iok, v.fields[0]
-			}
-		}
-	}
-	return false, false, types.Data{}
-}
-
-is_option_variant :: #force_inline proc(tag: string) -> (is_opt: bool, is_some: bool) {
-	if tag == "Option#Some" || tag == "Some" {
-		return true, true
-	}
-	if tag == "Option#None" || tag == "None" {
-		return true, false
-	}
-	return false, false
-}
 
 eval_option_property :: proc(
 	vm: ^VM,
@@ -212,27 +101,6 @@ handle_option_invoke_method :: proc(
 	}
 	fmt.eprintfln("Unknown Option method: %s/%d", method_name, arity)
 	vm_fatal_exit(vm)
-}
-
-is_result_variant :: proc(tag: string) -> (is_res: bool, is_ok: bool) {
-	short := variant_short_tag(tag)
-	if tag == "Result#Ok" || short == "Ok" {
-		return true, true
-	}
-	if tag == "Result#Err" || short == "Err" {
-		return true, false
-	}
-	return false, false
-}
-
-is_std_error_variant :: proc(tag: string) -> bool {
-	return strings.has_prefix(tag, "IoError#") || strings.has_prefix(tag, "NetError#")
-}
-
-is_error_module_tag :: proc(tag: string) -> (string, bool) {
-	if tag == "IoError#Module" do return "IoError", true
-	if tag == "NetError#Module" do return "NetError", true
-	return "", false
 }
 
 eval_result_property :: proc(
@@ -367,13 +235,4 @@ handle_error_variant_member :: proc(
 		return types.Data{kind = string, value = format_data(vm, receiver, allocator)}, true
 	}
 	return types.Data{}, false
-}
-
-alloc_std_error_case :: proc(vm: ^VM, prefix: string, case_name: string, args: []types.Data, allocator: mem.Allocator) -> types.Data {
-	v := alloc_variant_raw(vm, fmt.aprintf("%s#%s", prefix, case_name, allocator = allocator), len(args))
-	for a, idx in args {
-		v.fields[idx] = a
-	}
-	id := alloc_heap_obj(vm, v)
-	return types.data(types.ref(id), nil)
 }

@@ -14,13 +14,6 @@ import "../utils"
 // Structural Equality, Structural Hashing, Natural Ordering & Value Formatting
 // ============================================================================
 
-mix_u64 :: proc(x: u64) -> u64 {
-	z := x + 0x9E3779B97F4A7C15
-	z = (z ~ (z >> 30)) * 0xBF58476D1CE4E5B9
-	z = (z ~ (z >> 27)) * 0x94D049BB133111EB
-	return z ~ (z >> 31)
-}
-
 fnv1a_bytes :: proc(raw: []u8) -> u64 {
 	h: u64 = 0xcbf29ce484222325
 	for b in raw {
@@ -624,4 +617,384 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 	}
 	strings.write_string(b, strings.clone("", allocator))
 	return
+}
+
+deques_equal :: proc(vm: ^VM, a, b: ^heap.Deque) -> bool {
+	if a.count != b.count {
+		return false
+	}
+	for i in 0 ..< a.count {
+		if !data_equals(vm, deque_get(a, i), deque_get(b, i)) {
+			return false
+		}
+	}
+	return true
+}
+
+// ============================================================================
+// Structural Hash-Table Primitives (`Map` & `Set` Buckets, Equality & Formatting)
+// ============================================================================
+
+SMALL_MAP_LINEAR_LIMIT :: 8
+
+alloc_map_obj :: proc(vm: ^VM, is_mutable: bool, cap_hint: int = 0) -> (^heap.Map, types.Data) {
+	m := new(heap.Map)
+	m.is_mutable = is_mutable
+	m.live_count = 0
+	if cap_hint > SMALL_MAP_LINEAR_LIMIT {
+		m.buckets = make(map[u64]int, cap_hint * 2)
+		m.has_buckets = true
+		m.entries = make([dynamic]heap.MapEntry, 0, cap_hint)
+	} else if cap_hint > 0 {
+		m.entries = make([dynamic]heap.MapEntry, 0, cap_hint)
+	}
+	id := alloc_heap_obj(vm, m)
+	return m, types.data(types.ref(id), nil)
+}
+
+map_upgrade_to_buckets :: proc(vm: ^VM, m: ^heap.Map) {
+	if m.has_buckets {
+		return
+	}
+	m.buckets = make(map[u64]int, max(32, len(m.entries) * 2))
+	m.has_buckets = true
+	for i in 0 ..< len(m.entries) {
+		if !m.entries[i].active do continue
+		h := hash_data(vm, m.entries[i].key)
+		prev_head, has_head := m.buckets[h]
+		m.entries[i].next_in_bucket = prev_head if has_head else -1
+		m.buckets[h] = i
+	}
+}
+
+map_find_idx :: proc(vm: ^VM, m: ^heap.Map, key: types.Data) -> (u64, int) {
+	if !m.has_buckets {
+		if key.kind == string {
+			ks := key.value.(string)
+			for i in 0 ..< len(m.entries) {
+				if m.entries[i].active && m.entries[i].key.kind == string && m.entries[i].key.value.(string) == ks {
+					return 0, i
+				}
+			}
+			return 0, -1
+		}
+		for i in 0 ..< len(m.entries) {
+			if m.entries[i].active && data_equals(vm, m.entries[i].key, key) {
+				return 0, i
+			}
+		}
+		return 0, -1
+	}
+	h := hash_data(vm, key)
+	if head_idx, ok := m.buckets[h]; ok {
+		for entry_idx := head_idx; entry_idx >= 0; entry_idx = m.entries[entry_idx].next_in_bucket {
+			if m.entries[entry_idx].active && data_equals(vm, m.entries[entry_idx].key, key) {
+				return h, entry_idx
+			}
+		}
+	}
+	return h, -1
+}
+
+map_get_opt :: proc(vm: ^VM, m: ^heap.Map, key: types.Data) -> (types.Data, bool) {
+	_, idx := map_find_idx(vm, m, key)
+	if idx >= 0 {
+		return m.entries[idx].value, true
+	}
+	return types.Data{}, false
+}
+
+map_put_internal :: proc(vm: ^VM, m: ^heap.Map, key: types.Data, val: types.Data) -> (types.Data, bool) {
+	if types.has_heap_ref(key) || types.has_heap_ref(val) {
+		m.has_refs = true
+	}
+	if !m.has_buckets {
+		_, idx := map_find_idx(vm, m, key)
+		if idx >= 0 {
+			old := m.entries[idx].value
+			m.entries[idx].value = val
+			return old, true
+		}
+		if len(m.entries) < SMALL_MAP_LINEAR_LIMIT {
+			append(&m.entries, heap.MapEntry{
+				key            = key,
+				value          = val,
+				next_in_bucket = -1,
+				active         = true,
+			})
+			m.live_count += 1
+			return types.Data{}, false
+		}
+		map_upgrade_to_buckets(vm, m)
+	}
+	h, idx := map_find_idx(vm, m, key)
+	if idx >= 0 {
+		old := m.entries[idx].value
+		m.entries[idx].value = val
+		return old, true
+	}
+	prev_head, has_head := m.buckets[h]
+	new_idx := len(m.entries)
+	append(&m.entries, heap.MapEntry{
+		key            = key,
+		value          = val,
+		next_in_bucket = prev_head if has_head else -1,
+		active         = true,
+	})
+	m.buckets[h] = new_idx
+	m.live_count += 1
+	return types.Data{}, false
+}
+
+map_ensure_dense :: proc(vm: ^VM, m: ^heap.Map) {
+	if len(m.entries) == m.live_count {
+		return
+	}
+	if !m.has_buckets {
+		write_i := 0
+		for read_i in 0 ..< len(m.entries) {
+			if m.entries[read_i].active {
+				m.entries[write_i] = m.entries[read_i]
+				write_i += 1
+			}
+		}
+		resize(&m.entries, write_i)
+		return
+	}
+	clear(&m.buckets)
+
+	write_i := 0
+	for read_i in 0 ..< len(m.entries) {
+		e := m.entries[read_i]
+		if !e.active do continue
+		h := hash_data(vm, e.key)
+		prev_head, has_head := m.buckets[h]
+		e.next_in_bucket = prev_head if has_head else -1
+		m.entries[write_i] = e
+		m.buckets[h] = write_i
+		write_i += 1
+	}
+	resize(&m.entries, write_i)
+}
+
+map_remove_internal :: proc(vm: ^VM, m: ^heap.Map, key: types.Data) -> (types.Data, bool) {
+	h, idx := map_find_idx(vm, m, key)
+	if idx < 0 {
+		return types.Data{}, false
+	}
+	old := m.entries[idx].value
+	m.entries[idx].active = false
+	m.live_count -= 1
+
+	if m.has_buckets {
+		if head_idx, ok := m.buckets[h]; ok {
+			if head_idx == idx {
+				next_i := m.entries[idx].next_in_bucket
+				if next_i >= 0 {
+					m.buckets[h] = next_i
+				} else {
+					delete_key(&m.buckets, h)
+				}
+			} else {
+				prev := head_idx
+				for prev >= 0 {
+					nxt := m.entries[prev].next_in_bucket
+					if nxt == idx {
+						m.entries[prev].next_in_bucket = m.entries[idx].next_in_bucket
+						break
+					}
+					prev = nxt
+				}
+			}
+		}
+	}
+	if len(m.entries) > 16 && m.live_count * 2 < len(m.entries) {
+		map_ensure_dense(vm, m)
+	}
+	return old, true
+}
+
+clone_map_obj :: proc(vm: ^VM, src: ^heap.Map, as_mutable: bool) -> (^heap.Map, types.Data) {
+	dst, dst_ref := alloc_map_obj(vm, as_mutable, src.live_count)
+	for e in src.entries {
+		if e.active {
+			_, _ = map_put_internal(vm, dst, e.key, e.value)
+		}
+	}
+	return dst, dst_ref
+}
+
+maps_equal :: proc(vm: ^VM, a, b: ^heap.Map) -> bool {
+	if a.live_count != b.live_count {
+		return false
+	}
+	for e in a.entries {
+		if !e.active do continue
+		bv, found := map_get_opt(vm, b, e.key)
+		if !found || !data_equals(vm, e.value, bv) {
+			return false
+		}
+	}
+	return true
+}
+
+format_map :: proc(vm: ^VM, m: ^heap.Map, allocator: mem.Allocator) -> string {
+	b := strings.builder_make(allocator)
+	fmt.sbprint(&b, "MutableMap(" if m.is_mutable else "Map(")
+	first := true
+	for e in m.entries {
+		if !e.active do continue
+		if !first {
+			fmt.sbprint(&b, ", ")
+		}
+		first = false
+		format_data_into(vm, &b, e.key, allocator)
+		fmt.sbprint(&b, " -> ")
+		format_data_into(vm, &b, e.value, allocator)
+	}
+	fmt.sbprint(&b, ")")
+	return strings.to_string(b)
+}
+
+alloc_set_obj :: proc(vm: ^VM, is_mutable: bool, cap_hint: int = 0) -> (^heap.Set, types.Data) {
+	s := new(heap.Set)
+	s.is_mutable = is_mutable
+	s.live_count = 0
+	if cap_hint > 0 {
+		s.buckets = make(map[u64]int, cap_hint * 2)
+		s.elems = make([dynamic]heap.SetEntry, 0, cap_hint)
+	} else {
+		s.buckets = make(map[u64]int)
+	}
+	id := alloc_heap_obj(vm, s)
+	return s, types.data(types.ref(id), nil)
+}
+
+set_find_idx :: proc(vm: ^VM, s: ^heap.Set, elem: types.Data) -> (u64, int) {
+	h := hash_data(vm, elem)
+	if head_idx, ok := s.buckets[h]; ok {
+		for idx := head_idx; idx >= 0; idx = s.elems[idx].next_in_bucket {
+			if s.elems[idx].active && data_equals(vm, s.elems[idx].elem, elem) {
+				return h, idx
+			}
+		}
+	}
+	return h, -1
+}
+
+set_contains :: proc(vm: ^VM, s: ^heap.Set, elem: types.Data) -> bool {
+	_, idx := set_find_idx(vm, s, elem)
+	return idx >= 0
+}
+
+set_add_internal :: proc(vm: ^VM, s: ^heap.Set, elem: types.Data) -> bool {
+	if types.has_heap_ref(elem) {
+		s.has_refs = true
+	}
+	h, idx := set_find_idx(vm, s, elem)
+	if idx >= 0 {
+		return false
+	}
+	prev_head, has_head := s.buckets[h]
+	new_idx := len(s.elems)
+	append(&s.elems, heap.SetEntry{
+		elem           = elem,
+		next_in_bucket = prev_head if has_head else -1,
+		active         = true,
+	})
+	s.buckets[h] = new_idx
+	s.live_count += 1
+	return true
+}
+
+set_ensure_dense :: proc(vm: ^VM, s: ^heap.Set) {
+	if len(s.elems) == s.live_count {
+		return
+	}
+	clear(&s.buckets)
+
+	write_i := 0
+	for read_i in 0 ..< len(s.elems) {
+		e := s.elems[read_i]
+		if !e.active do continue
+		h := hash_data(vm, e.elem)
+		prev_head, has_head := s.buckets[h]
+		e.next_in_bucket = prev_head if has_head else -1
+		s.elems[write_i] = e
+		s.buckets[h] = write_i
+		write_i += 1
+	}
+	resize(&s.elems, write_i)
+}
+
+set_remove_internal :: proc(vm: ^VM, s: ^heap.Set, elem: types.Data) -> bool {
+	h, idx := set_find_idx(vm, s, elem)
+	if idx < 0 {
+		return false
+	}
+	s.elems[idx].active = false
+	s.live_count -= 1
+
+	if head_idx, ok := s.buckets[h]; ok {
+		if head_idx == idx {
+			next_i := s.elems[idx].next_in_bucket
+			if next_i >= 0 {
+				s.buckets[h] = next_i
+			} else {
+				delete_key(&s.buckets, h)
+			}
+		} else {
+			prev := head_idx
+			for prev >= 0 {
+				nxt := s.elems[prev].next_in_bucket
+				if nxt == idx {
+					s.elems[prev].next_in_bucket = s.elems[idx].next_in_bucket
+					break
+				}
+				prev = nxt
+			}
+		}
+	}
+	if len(s.elems) > 16 && s.live_count * 2 < len(s.elems) {
+		set_ensure_dense(vm, s)
+	}
+	return true
+}
+
+clone_set_obj :: proc(vm: ^VM, src: ^heap.Set, as_mutable: bool) -> (^heap.Set, types.Data) {
+	dst, dst_ref := alloc_set_obj(vm, as_mutable, src.live_count)
+	for e in src.elems {
+		if e.active {
+			_ = set_add_internal(vm, dst, e.elem)
+		}
+	}
+	return dst, dst_ref
+}
+
+sets_equal :: proc(vm: ^VM, a, b: ^heap.Set) -> bool {
+	if a.live_count != b.live_count {
+		return false
+	}
+	for e in a.elems {
+		if e.active && !set_contains(vm, b, e.elem) {
+			return false
+		}
+	}
+	return true
+}
+
+format_set :: proc(vm: ^VM, s: ^heap.Set, allocator: mem.Allocator) -> string {
+	b := strings.builder_make(allocator)
+	fmt.sbprint(&b, "MutableSet(" if s.is_mutable else "Set(")
+	first := true
+	for e in s.elems {
+		if !e.active do continue
+		if !first {
+			fmt.sbprint(&b, ", ")
+		}
+		first = false
+		format_data_into(vm, &b, e.elem, allocator)
+	}
+	fmt.sbprint(&b, ")")
+	return strings.to_string(b)
 }

@@ -1,79 +1,9 @@
 package compile
 
 import "core:mem"
-import "core:slice"
 import "core:strings"
 
 import "../ast"
-import "../types"
-
-emit_lambda :: proc(c: ^StCompiler, fs: ^FuncScope, lam: ast.StLambda) {
-	mentions := make(map[string]bool, allocator = c.arena)
-	bound := make(map[string]bool, allocator = c.arena)
-	for p in lam.Params {
-		bound[p] = true
-	}
-	collect_free_mentions(lam.Body, bound, &mentions, c.arena)
-
-	captures := make([dynamic]string, 0, c.arena)
-	boxed_uv := make(map[string]bool, allocator = c.arena)
-	needs_this := false
-
-	for name in mentions {
-		if b, ok := lookup_local(fs, name); ok {
-			append(&captures, name)
-			if b.boxed {
-				boxed_uv[name] = true
-			}
-		} else if _, is_ct := lookup_comptime_local(fs, name); is_ct {
-			append(&captures, name)
-		} else if _, ok := fs.upvalues[name]; ok {
-			append(&captures, name)
-			if fs.boxed_upvalues[name] {
-				boxed_uv[name] = true
-			}
-		} else if fs.has_this {
-			if name == "this" || owner_has_field(c, fs, name) {
-				needs_this = true
-			} else if _, _, has_m := owner_find_method(c, fs, name); has_m {
-				needs_this = true
-			}
-		}
-	}
-	if needs_this && !slice.contains(captures[:], "this") {
-		append(&captures, "this")
-	}
-
-	lbl := st_new_lambda_label(c)
-	append(&c.pending_lambdas, DeferredLambda{
-		label            = lbl,
-		params           = lam.Params,
-		body             = lam.Body,
-		captures         = captures[:],
-		boxed_upvalues   = boxed_uv,
-		enclosing_class  = fs.enclosing_class if needs_this else "",
-		enclosing_object = fs.enclosing_object if needs_this else "",
-		enclosing_enum   = fs.enclosing_enum if needs_this else "",
-		has_this         = needs_this,
-		pkg_id           = fs.pkg_id,
-		filepath         = fs.filepath,
-		file_imports     = fs.file_imports,
-	})
-
-	for cap_name in captures {
-		if cap_name == "this" {
-			emit_load_this(c, fs)
-		} else if b, ok := lookup_local(fs, cap_name); ok {
-			st_emit(c, .LoadLocal, types.data(i64(b.slot), nil))
-		} else if cidx, is_ct := lookup_comptime_local(fs, cap_name); is_ct {
-			st_emit(c, .PushConst, types.data(i64(cidx), nil))
-		} else if uv_idx, ok := fs.upvalues[cap_name]; ok {
-			st_emit(c, .LoadUpvalue, types.data(i64(uv_idx), nil))
-		}
-	}
-	st_emit(c, .Push, types.data(i64(len(captures)), nil))
-	st_emit_jump(c, .MakeClosure, lbl)
-}
 
 // ============================================================================
 // Free-Variable, Pattern-Binding, and Captured-Var Analysis Helpers
