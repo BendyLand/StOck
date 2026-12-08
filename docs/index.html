@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>StOck Language — Modular Standard Library &amp; Runtime Reference</title>
+  <title>StOck Language — Beginner Guide &amp; Standard Library Docs</title>
   <style>
     :root {
       --bg: #0d1017;
@@ -30,8 +30,8 @@
       --cyan: #38bdf8;
       --cyan-soft: rgba(56, 189, 248, 0.13);
       --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-      --sidebar-w: 295px;
-      --header-h: 60px;
+      --sidebar-w: 280px;
+      --header-h: 62px;
       --radius: 8px;
       --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Oxygen, Ubuntu, sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
@@ -68,7 +68,7 @@
 
     html {
       scroll-behavior: smooth;
-      scroll-padding-top: calc(var(--header-h) + 18px);
+      scroll-padding-top: calc(var(--header-h) + 20px);
     }
 
     body {
@@ -76,8 +76,8 @@
       background: var(--bg);
       color: var(--text);
       font-family: var(--font-sans);
-      font-size: 14.8px;
-      line-height: 1.58;
+      font-size: 15px;
+      line-height: 1.62;
     }
 
     a { color: var(--accent); text-decoration: none; }
@@ -95,14 +95,14 @@
     }
 
     pre {
-      margin: 0.65rem 0 0;
-      padding: 0.8rem 0.95rem;
+      margin: 0.7rem 0 0;
+      padding: 0.85rem 1rem;
       background: var(--bg-code);
       border: 1px solid var(--border-subtle);
-      border-radius: 6px;
+      border-radius: 7px;
       overflow-x: auto;
-      font-size: 13px;
-      line-height: 1.48;
+      font-size: 13.2px;
+      line-height: 1.52;
     }
 
     pre code {
@@ -124,15 +124,21 @@
       align-items: center;
       justify-content: space-between;
       padding: 0 1.25rem;
-      gap: 1rem;
+      gap: 0.9rem;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 0.9rem;
     }
 
     .brand {
       display: flex;
       align-items: center;
-      gap: 0.65rem;
+      gap: 0.55rem;
       font-weight: 700;
-      font-size: 1.08rem;
+      font-size: 1.06rem;
       color: var(--text);
       text-decoration: none;
       white-space: nowrap;
@@ -154,21 +160,44 @@
       font-weight: 800;
     }
 
-    .brand-sub {
-      font-size: 0.76rem;
-      font-weight: 500;
+    /* Top-Level View Tabs */
+    .top-tabs {
+      display: inline-flex;
+      align-items: center;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.2rem;
+      gap: 0.2rem;
+    }
+
+    .tab-btn {
+      background: transparent;
+      border: none;
       color: var(--text-muted);
-      padding: 0.14rem 0.5rem;
-      border-radius: 999px;
+      font-family: var(--font-sans);
+      font-size: 0.84rem;
+      font-weight: 600;
+      padding: 0.36rem 0.78rem;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.14s, color 0.14s;
+    }
+    .tab-btn:hover {
+      color: var(--text);
       background: var(--bg-hover);
-      border: 1px solid var(--border-subtle);
+    }
+    .tab-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
     }
 
     /* Fuzzy Search */
     .search-wrap {
       position: relative;
       flex: 1;
-      max-width: 580px;
+      max-width: 470px;
     }
 
     .search-input-box {
@@ -199,9 +228,10 @@
       border: none;
       color: var(--text);
       font-family: var(--font-sans);
-      font-size: 0.91rem;
-      padding: 0.46rem 0;
+      font-size: 0.89rem;
+      padding: 0.44rem 0;
       outline: none;
+      min-width: 120px;
     }
     #fuzzy-input::placeholder { color: var(--text-dim); }
 
@@ -279,7 +309,7 @@
 
     .search-item-name {
       font-family: var(--font-mono);
-      font-size: 0.88rem;
+      font-size: 0.87rem;
       font-weight: 600;
       color: var(--text);
     }
@@ -293,7 +323,7 @@
     }
 
     .search-item-mod {
-      font-size: 0.7rem;
+      font-size: 0.69rem;
       font-weight: 600;
       font-family: var(--font-mono);
       padding: 0.1rem 0.45rem;
@@ -302,6 +332,10 @@
       border: 1px solid var(--border);
       color: var(--cyan);
       white-space: nowrap;
+    }
+    .search-item-mod.is-guide {
+      background: var(--green-soft);
+      color: var(--green);
     }
 
     .search-item-sig {
@@ -334,7 +368,7 @@
     .topbar-actions {
       display: flex;
       align-items: center;
-      gap: 0.5rem;
+      gap: 0.45rem;
     }
 
     .btn-icon {
@@ -343,7 +377,7 @@
       color: var(--text-muted);
       border-radius: 6px;
       padding: 0.36rem 0.65rem;
-      font-size: 0.81rem;
+      font-size: 0.8rem;
       font-family: var(--font-sans);
       cursor: pointer;
       display: inline-flex;
@@ -358,10 +392,10 @@
 
     .mobile-nav-btn { display: none; }
 
-    /* Layout & Sidebar Tree */
+    /* Layout & Contextual Sidebar */
     .layout {
       display: flex;
-      max-width: 1480px;
+      max-width: 1460px;
       margin: 0 auto;
       min-height: calc(100vh - var(--header-h));
     }
@@ -375,10 +409,13 @@
       top: var(--header-h);
       height: calc(100vh - var(--header-h));
       overflow-y: auto;
-      padding: 1rem 0.8rem 3rem;
+      padding: 1.05rem 0.85rem 3rem;
     }
 
-    .nav-group { margin-bottom: 1.1rem; }
+    .sidebar-pane { display: none; }
+    .sidebar-pane.active { display: block; }
+
+    .nav-group { margin-bottom: 1.15rem; }
 
     .nav-group-title {
       font-size: 0.69rem;
@@ -387,12 +424,45 @@
       letter-spacing: 0.08em;
       color: var(--text-dim);
       padding: 0.25rem 0.55rem;
-      margin-bottom: 0.2rem;
+      margin-bottom: 0.25rem;
+    }
+
+    details.nav-collapse {
+      margin-bottom: 0.85rem;
+    }
+    details.nav-collapse > summary {
+      list-style: none;
+      cursor: pointer;
+      font-size: 0.71rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--text-muted);
+      padding: 0.32rem 0.55rem;
+      border-radius: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+    }
+    details.nav-collapse > summary::-webkit-details-marker { display: none; }
+    details.nav-collapse > summary:hover {
+      background: var(--bg-hover);
+      color: var(--text);
+    }
+    details.nav-collapse > summary::after {
+      content: "▾";
+      font-size: 0.78rem;
+      color: var(--text-dim);
+      transition: transform 0.15s;
+    }
+    details.nav-collapse:not([open]) > summary::after {
+      transform: rotate(-90deg);
     }
 
     .nav-list {
       list-style: none;
-      margin: 0;
+      margin: 0.15rem 0 0;
       padding: 0;
     }
 
@@ -400,10 +470,10 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0.3rem 0.55rem;
-      border-radius: 5px;
+      padding: 0.34rem 0.58rem;
+      border-radius: 6px;
       color: var(--text-muted);
-      font-size: 0.84rem;
+      font-size: 0.85rem;
       text-decoration: none;
       transition: background 0.12s, color 0.12s;
     }
@@ -427,39 +497,278 @@
 
     .nav-pkg {
       font-family: var(--font-mono);
-      font-size: 0.68rem;
+      font-size: 0.67rem;
       color: var(--text-dim);
       background: var(--bg-code);
       border: 1px solid var(--border-subtle);
-      padding: 0.04rem 0.34rem;
+      padding: 0.03rem 0.34rem;
       border-radius: 4px;
     }
 
-    /* Main Content */
+    .sidebar-switch-card {
+      margin-top: 1.25rem;
+      padding: 0.75rem 0.8rem;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+    .sidebar-switch-card strong {
+      display: block;
+      color: var(--text);
+      margin-bottom: 0.25rem;
+      font-size: 0.83rem;
+    }
+
+    /* Main Content & View Panels */
     .content {
       flex: 1;
       min-width: 0;
-      padding: 2rem 2.5rem 5rem;
-      max-width: 1080px;
+      padding: 2.1rem 2.6rem 5rem;
+      max-width: 1060px;
     }
 
+    .view-panel { display: none; }
+    .view-panel.active { display: block; }
+
     .hero {
-      padding-bottom: 1.6rem;
+      padding-bottom: 1.65rem;
       border-bottom: 1px solid var(--border);
       margin-bottom: 2rem;
     }
 
+    .hero-eyebrow {
+      display: inline-block;
+      font-size: 0.73rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 0.18rem 0.6rem;
+      border-radius: 999px;
+      margin-bottom: 0.65rem;
+    }
+
     .hero h1 {
-      margin: 0 0 0.45rem;
-      font-size: 1.95rem;
+      margin: 0 0 0.55rem;
+      font-size: 2rem;
       letter-spacing: -0.02em;
+      line-height: 1.22;
     }
 
     .hero p {
       margin: 0;
       color: var(--text-muted);
-      max-width: 820px;
+      max-width: 780px;
+      font-size: 1rem;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem;
+      margin-top: 1.25rem;
+    }
+
+    .btn-primary, .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.55rem 1.05rem;
+      border-radius: 7px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      border: 1px solid transparent;
+      font-family: var(--font-sans);
+      transition: transform 0.1s, background 0.15s, border-color 0.15s;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #0b101b;
+    }
+    html[data-theme="light"] .btn-primary {
+      color: #ffffff;
+    }
+    .btn-primary:hover {
+      background: var(--accent-strong);
+      text-decoration: none;
+    }
+    .btn-secondary {
+      background: var(--bg-card);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .btn-secondary:hover {
+      background: var(--bg-hover);
+      border-color: var(--accent);
+      text-decoration: none;
+    }
+
+    /* Path / Navigation Cards & Category Launcher */
+    .path-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 1rem;
+      margin: 1.1rem 0 2rem;
+    }
+
+    .path-card {
+      display: block;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.15rem 1.25rem;
+      color: var(--text);
+      text-decoration: none;
+      transition: border-color 0.15s, transform 0.12s, background 0.15s;
+    }
+    .path-card:hover {
+      border-color: var(--accent);
+      background: var(--bg-card);
+      text-decoration: none;
+      transform: translateY(-1px);
+    }
+    .path-card-tag {
+      display: inline-block;
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 0.1rem 0.5rem;
+      border-radius: 999px;
+      margin-bottom: 0.5rem;
+    }
+    .path-card h3 {
+      margin: 0 0 0.35rem;
+      font-size: 1.05rem;
+      color: var(--text);
+    }
+    .path-card p {
+      margin: 0;
+      font-size: 0.86rem;
+      color: var(--text-muted);
+    }
+
+    /* Quick Category Cards on Stdlib Tab */
+    .cat-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 0.8rem;
+      margin: 0.5rem 0 1.75rem;
+    }
+    .cat-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 0.9rem 1.05rem;
+    }
+    .cat-card h4 {
+      margin: 0 0 0.3rem;
+      font-size: 0.92rem;
+      color: var(--text);
+    }
+    .cat-card p {
+      margin: 0 0 0.55rem;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+    .cat-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.32rem;
+    }
+
+    /* Step Cards & Callouts for Beginner Guide */
+    .step-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(265px, 1fr));
+      gap: 1rem;
+      margin: 0.85rem 0;
+    }
+    .step-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 1rem 1.15rem;
+    }
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.76rem;
+      font-weight: 700;
+      margin-right: 0.45rem;
+    }
+    .step-box h4 {
+      margin: 0 0 0.4rem;
       font-size: 0.96rem;
+      display: flex;
+      align-items: center;
+    }
+    .step-box p {
+      margin: 0;
+      font-size: 0.86rem;
+      color: var(--text-muted);
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 1rem;
+      margin: 0.85rem 0;
+    }
+
+    .callout {
+      margin: 1rem 0 0.4rem;
+      padding: 0.8rem 1rem;
+      border-left: 3px solid var(--accent);
+      background: var(--bg-card);
+      border-radius: 0 7px 7px 0;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+    }
+    .callout strong { color: var(--text); }
+    .callout.tip { border-left-color: var(--green); }
+    .callout.note { border-left-color: var(--amber); }
+
+    .guide-prose p {
+      margin: 0.55rem 0 0.75rem;
+      color: var(--text-muted);
+      font-size: 0.94rem;
+    }
+    .guide-prose h3 {
+      margin: 1.35rem 0 0.45rem;
+      font-size: 1.03rem;
+      color: var(--text);
+    }
+    .guide-prose ul {
+      margin: 0.45rem 0 0.85rem;
+      padding-left: 1.3rem;
+      color: var(--text-muted);
+      font-size: 0.92rem;
+    }
+    .guide-prose li { margin-bottom: 0.3rem; }
+
+    .guide-footer-cta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 1rem;
+      padding: 1.25rem 1.4rem;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-top: 2rem;
     }
 
     .filter-bar {
@@ -477,7 +786,7 @@
 
     /* Tier Banner */
     .tier-banner {
-      margin: 2.75rem 0 1.25rem;
+      margin: 2.5rem 0 1.15rem;
       padding: 0.55rem 0.9rem;
       border-left: 3px solid var(--accent);
       background: var(--bg-elev);
@@ -489,13 +798,17 @@
       color: var(--accent);
     }
 
-    /* Module Container Section */
+    /* Module / Chapter Container Section */
     .doc-section {
-      margin-bottom: 2.6rem;
+      margin-bottom: 2.35rem;
       background: var(--bg-elev);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 1.35rem 1.5rem 1.5rem;
+    }
+    .doc-section.flash-target {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
     }
 
     .module-header {
@@ -511,7 +824,7 @@
 
     .module-title-block h2 {
       margin: 0;
-      font-size: 1.35rem;
+      font-size: 1.32rem;
       letter-spacing: -0.01em;
       display: flex;
       align-items: center;
@@ -547,7 +860,7 @@
     .section-desc {
       color: var(--text-muted);
       margin: 0 0 0.85rem;
-      font-size: 0.91rem;
+      font-size: 0.92rem;
     }
 
     /* Auto-generated Module Method Index Bar */
@@ -611,7 +924,7 @@
     /* Info Grid */
     .info-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(285px, 1fr));
       gap: 0.9rem;
       margin: 0.85rem 0 0.25rem;
     }
@@ -699,6 +1012,41 @@
       font-size: 0.87rem;
     }
 
+    /* Collapsible Directory Details */
+    details.directory-drawer {
+      margin-bottom: 2rem;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.85rem 1.25rem;
+    }
+    details.directory-drawer > summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.95rem;
+      color: var(--text);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    details.directory-drawer > summary::-webkit-details-marker { display: none; }
+    details.directory-drawer > summary::after {
+      content: "Show full table ▾";
+      font-size: 0.78rem;
+      color: var(--accent);
+      font-weight: 500;
+    }
+    details.directory-drawer[open] > summary::after {
+      content: "Hide table ▴";
+    }
+    details.directory-drawer .doc-section {
+      margin: 0.9rem 0 0.25rem;
+      padding: 0;
+      border: none;
+      background: transparent;
+    }
+
     /* Tables */
     .table-wrap {
       overflow-x: auto;
@@ -765,7 +1113,7 @@
 
     .hidden-by-filter { display: none !important; }
 
-    @media (max-width: 980px) {
+    @media (max-width: 1060px) {
       .mobile-nav-btn { display: inline-flex; }
       .sidebar {
         position: fixed;
@@ -778,22 +1126,43 @@
         box-shadow: var(--shadow);
       }
       .sidebar.open { transform: translateX(0); }
-      .content { padding: 1.4rem 1rem 4rem; }
-      .brand-sub { display: none; }
+      .content { padding: 1.4rem 1.1rem 4rem; }
+    }
+
+    @media (max-width: 760px) {
+      .topbar {
+        flex-wrap: wrap;
+        height: auto;
+        padding: 0.55rem 0.85rem;
+      }
+      .search-wrap {
+        order: 3;
+        max-width: 100%;
+        flex-basis: 100%;
+      }
+      .tab-btn {
+        padding: 0.3rem 0.55rem;
+        font-size: 0.79rem;
+      }
     }
   </style>
 </head>
 <body>
 
-  <!-- Sticky Header with Fuzzy Search -->
+  <!-- Sticky Header with 3-Section Switcher & Global Search -->
   <header class="topbar">
-    <div style="display:flex; align-items:center; gap:0.6rem;">
-      <button class="btn-icon mobile-nav-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">&#9776; Modules</button>
-      <a href="#top" class="brand">
+    <div class="topbar-left">
+      <button class="btn-icon mobile-nav-btn" id="menu-toggle" type="button" aria-label="Toggle navigation">&#9776;</button>
+      <a href="#start" class="brand" data-switch-tab="start">
         <span class="brand-mark">St</span>
-        <span>StOck API</span>
-        <span class="brand-sub">Modular Stdlib Reference</span>
+        <span>StOck Docs</span>
       </a>
+
+      <nav class="top-tabs" aria-label="Documentation sections">
+        <button class="tab-btn active" type="button" data-tab-btn="start">Start Here</button>
+        <button class="tab-btn" type="button" data-tab-btn="guide">Language Guide</button>
+        <button class="tab-btn" type="button" data-tab-btn="stdlib">Standard Library</button>
+      </nav>
     </div>
 
     <div class="search-wrap" role="combobox" aria-expanded="false" aria-owns="fuzzy-results">
@@ -804,8 +1173,8 @@
           type="text"
           autocomplete="off"
           spellcheck="false"
-          placeholder="Search module or method (e.g. Fs.open, Path.withExt, Regex.compile, PriorityQueue)..."
-          aria-label="Fuzzy search API documentation"
+          placeholder="Search guide topics or stdlib (e.g. match, for loop, List.map, Fs.open)..."
+          aria-label="Search guide and API documentation"
         />
         <button id="search-clear" class="search-clear" type="button" title="Clear search">&times;</button>
         <span class="search-kbd" id="search-kbd">/</span>
@@ -814,140 +1183,679 @@
     </div>
 
     <div class="topbar-actions">
-      <button class="btn-icon" id="filter-page-btn" type="button" title="Filter modules &amp; methods in-page">Filter Page</button>
+      <button class="btn-icon" id="filter-page-btn" type="button" title="Filter Standard Library methods in-page">Filter API</button>
       <button class="btn-icon" id="theme-toggle" type="button" title="Switch Light / Dark theme">Light / Dark</button>
     </div>
   </header>
 
   <div class="layout" id="top">
-    <!-- Module-Organized Navigation Sidebar -->
+    <!-- Contextual Left Navigation Sidebar (swaps cleanly with active tab) -->
     <aside class="sidebar" id="sidebar">
-      <div class="nav-group">
-        <div class="nav-group-title">I. Language &amp; Core</div>
-        <ul class="nav-list">
-          <li><a href="#overview">Runtime, <code>comptime</code>, &amp; <code>defer</code></a></li>
-          <li><a href="#module-index">Module Directory</a></li>
-          <li><a href="#prelude">Global Prelude <span class="nav-pkg">global</span></a></li>
-          <li><a href="#primitives">Primitives, Tuples &amp; Ranges</a></li>
-        </ul>
+
+      <!-- Sidebar 1: Start Here -->
+      <div class="sidebar-pane active" data-tab-pane="start">
+        <div class="nav-group">
+          <div class="nav-group-title">Start Here</div>
+          <ul class="nav-list">
+            <li><a href="#welcome">Welcome &amp; First Look</a></li>
+            <li><a href="#quickstart">3-Step Quickstart</a></li>
+            <li><a href="#next-steps">Choose Your Path</a></li>
+            <li><a href="#cheatsheet">Syntax Cheat Sheet</a></li>
+          </ul>
+        </div>
+
+        <div class="sidebar-switch-card">
+          <strong>Ready to dive in?</strong>
+          Walk through StOck step by step in the <a href="#guide">Language Guide</a>, or press <kbd>/</kbd> anytime to search.
+        </div>
       </div>
 
-      <div class="nav-group">
-        <div class="nav-group-title">II. Errors, Text &amp; Binary</div>
-        <ul class="nav-list">
-          <li><a href="#mod-option"><code>Option[T]</code> <span class="nav-pkg">global</span></a></li>
-          <li><a href="#mod-result"><code>Result</code> &amp; Errors <span class="nav-pkg">std.errors</span></a></li>
-          <li class="sub"><a href="#result-methods"><code>Result[T, E]</code> Methods</a></li>
-          <li class="sub"><a href="#error-adts"><code>IoError</code> &amp; <code>NetError</code></a></li>
-          <li><a href="#mod-string"><code>String</code> &amp; <code>Char</code> <span class="nav-pkg">global</span></a></li>
-          <li class="sub"><a href="#string-methods"><code>String</code> Methods</a></li>
-          <li class="sub"><a href="#char-methods"><code>Char</code> Methods</a></li>
-          <li><a href="#mod-stringbuilder"><code>StringBuilder</code> <span class="nav-pkg">std.text</span></a></li>
-          <li><a href="#mod-bytes"><code>Bytes</code> <span class="nav-pkg">std.bytes</span></a></li>
-          <li class="sub"><a href="#bytes-factories">Factories &amp; Slicing</a></li>
-          <li class="sub"><a href="#bytes-endian">Binary Endian R/W</a></li>
-          <li><a href="#mod-regex"><code>Regex</code> <span class="nav-pkg">std.regex</span></a></li>
-        </ul>
+      <!-- Sidebar 2: Language Guide -->
+      <div class="sidebar-pane" data-tab-pane="guide">
+        <div class="nav-group">
+          <div class="nav-group-title">Part 1 &middot; Getting Comfortable</div>
+          <ul class="nav-list">
+            <li><a href="#guide-running">1. Running Scripts &amp; <code>@main</code></a></li>
+            <li><a href="#guide-basics">2. Variables, Types &amp; Strings</a></li>
+            <li><a href="#guide-control">3. Indentation &amp; Control Flow</a></li>
+            <li><a href="#guide-functions">4. Functions &amp; Lambdas</a></li>
+          </ul>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-title">Part 2 &middot; Modeling &amp; Projects</div>
+          <ul class="nav-list">
+            <li><a href="#guide-data">5. Records, Enums &amp; Classes</a></li>
+            <li><a href="#guide-matching">6. Pattern Matching (<code>match</code>)</a></li>
+            <li><a href="#guide-errors">7. Collections, Errors &amp; <code>defer</code></a></li>
+            <li><a href="#guide-packages">8. Packages, <code>@test</code> &amp; <code>comptime</code></a></li>
+          </ul>
+        </div>
+
+        <div class="sidebar-switch-card">
+          <strong>Need method details?</strong>
+          Jump over to the <a href="#stdlib">Standard Library</a> tab for every built-in type and module.
+        </div>
       </div>
 
-      <div class="nav-group">
-        <div class="nav-group-title">III. Collections</div>
-        <ul class="nav-list">
-          <li><a href="#mod-seq"><code>List</code> &amp; <code>Array</code> <span class="nav-pkg">global</span></a></li>
-          <li class="sub"><a href="#seq-slicing">Indexing &amp; Slicing</a></li>
-          <li class="sub"><a href="#seq-combinators">Higher-Order &amp; Sorting</a></li>
-          <li><a href="#mod-arraybuffer"><code>ArrayBuffer[T]</code> <span class="nav-pkg">std.collections</span></a></li>
-          <li><a href="#mod-deque"><code>Deque[T]</code> <span class="nav-pkg">std.collections</span></a></li>
-          <li><a href="#mod-pq"><code>PriorityQueue[T]</code> <span class="nav-pkg">std.collections</span></a></li>
-          <li><a href="#mod-map"><code>Map</code> &amp; <code>MutableMap</code> <span class="nav-pkg">std.collections</span></a></li>
-          <li><a href="#mod-set"><code>Set</code> &amp; <code>MutableSet</code> <span class="nav-pkg">std.collections</span></a></li>
-        </ul>
-      </div>
+      <!-- Sidebar 3: Standard Library Reference -->
+      <div class="sidebar-pane" data-tab-pane="stdlib">
+        <div class="nav-group">
+          <div class="nav-group-title">Browse</div>
+          <ul class="nav-list">
+            <li><a href="#stdlib-browse">Category Quick-Jump</a></li>
+            <li><a href="#prelude">Global Prelude <span class="nav-pkg">global</span></a></li>
+            <li><a href="#primitives">Primitives, Tuples &amp; Ranges</a></li>
+          </ul>
+        </div>
 
-      <div class="nav-group">
-        <div class="nav-group-title">IV. Math, I/O &amp; OS Modules</div>
-        <ul class="nav-list">
-          <li><a href="#mod-math"><code>Math</code> <span class="nav-pkg">std.math</span></a></li>
-          <li class="sub"><a href="#math-constants">Constants &amp; Limits</a></li>
-          <li class="sub"><a href="#math-functions">Numeric, Trig &amp; Bits</a></li>
-          <li class="sub"><a href="#math-prng">Seeded PRNG</a></li>
-          <li><a href="#mod-stdio"><code>StdIn</code>, <code>StdOut</code>, <code>Console</code> <span class="nav-pkg">std.io</span></a></li>
-          <li class="sub"><a href="#stdin-methods"><code>StdIn</code> Readers</a></li>
-          <li class="sub"><a href="#stdout-methods"><code>StdOut</code> / <code>StdErr</code> &amp; <code>printf</code></a></li>
-          <li class="sub"><a href="#console-methods"><code>Console</code> Facade</a></li>
-          <li><a href="#mod-path"><code>Path</code> <span class="nav-pkg">std.path</span></a></li>
-          <li><a href="#mod-fs"><code>Fs</code> &amp; <code>File</code> <span class="nav-pkg">std.fs</span></a></li>
-          <li class="sub"><a href="#fs-module-methods"><code>Fs</code> Module Operations</a></li>
-          <li class="sub"><a href="#file-handle-methods"><code>File</code> Handle &amp; <code>SeekFrom</code></a></li>
-          <li class="sub"><a href="#fs-types"><code>FileStat</code> &amp; <code>DirEntry</code></a></li>
-          <li><a href="#mod-sys"><code>Sys</code> <span class="nav-pkg">std.os</span></a></li>
-          <li><a href="#mod-process"><code>Process</code> &amp; <code>ChildProcess</code> <span class="nav-pkg">std.process</span></a></li>
-          <li><a href="#mod-time"><code>Time</code> &amp; <code>DateTime</code> <span class="nav-pkg">std.time</span></a></li>
-          <li><a href="#mod-test"><code>@test</code> &amp; <code>Assert</code> <span class="nav-pkg">std.test</span></a></li>
-        </ul>
+        <details class="nav-collapse" open>
+          <summary>Errors, Text &amp; Regex</summary>
+          <ul class="nav-list">
+            <li><a href="#mod-option"><code>Option[T]</code> <span class="nav-pkg">global</span></a></li>
+            <li><a href="#mod-result"><code>Result</code> &amp; Errors <span class="nav-pkg">std.result</span></a></li>
+            <li class="sub"><a href="#result-methods"><code>Result[T, E]</code> Methods</a></li>
+            <li class="sub"><a href="#error-adts"><code>IoError</code> &amp; <code>NetError</code></a></li>
+            <li><a href="#mod-string"><code>String</code> &amp; <code>Char</code> <span class="nav-pkg">global</span></a></li>
+            <li class="sub"><a href="#string-methods"><code>String</code> Methods</a></li>
+            <li class="sub"><a href="#char-methods"><code>Char</code> Methods</a></li>
+            <li><a href="#mod-stringbuilder"><code>StringBuilder</code> <span class="nav-pkg">std.text</span></a></li>
+            <li><a href="#mod-bytes"><code>Bytes</code> <span class="nav-pkg">std.bytes</span></a></li>
+            <li><a href="#mod-regex"><code>Regex</code> <span class="nav-pkg">std.regex</span></a></li>
+          </ul>
+        </details>
+
+        <details class="nav-collapse" open>
+          <summary>Collections</summary>
+          <ul class="nav-list">
+            <li><a href="#mod-seq"><code>List</code> &amp; <code>Array</code> <span class="nav-pkg">global</span></a></li>
+            <li class="sub"><a href="#seq-slicing">Indexing &amp; Slicing</a></li>
+            <li class="sub"><a href="#seq-combinators">Higher-Order &amp; Sorting</a></li>
+            <li><a href="#mod-arraybuffer"><code>ArrayBuffer[T]</code> <span class="nav-pkg">collections</span></a></li>
+            <li><a href="#mod-deque"><code>Deque[T]</code> <span class="nav-pkg">collections</span></a></li>
+            <li><a href="#mod-pq"><code>PriorityQueue[T]</code> <span class="nav-pkg">collections</span></a></li>
+            <li><a href="#mod-map"><code>Map</code> &amp; <code>MutableMap</code> <span class="nav-pkg">collections</span></a></li>
+            <li><a href="#mod-set"><code>Set</code> &amp; <code>MutableSet</code> <span class="nav-pkg">collections</span></a></li>
+          </ul>
+        </details>
+
+        <details class="nav-collapse" open>
+          <summary>Files, OS, Math &amp; Tests</summary>
+          <ul class="nav-list">
+            <li><a href="#mod-path"><code>Path</code> <span class="nav-pkg">std.path</span></a></li>
+            <li><a href="#mod-fs"><code>Fs</code> &amp; <code>File</code> <span class="nav-pkg">std.fs</span></a></li>
+            <li class="sub"><a href="#fs-module-methods"><code>Fs</code> Operations</a></li>
+            <li class="sub"><a href="#file-handle-methods"><code>File</code> Handle</a></li>
+            <li><a href="#mod-stdio"><code>StdIn</code>, <code>StdOut</code>, <code>Console</code> <span class="nav-pkg">std.io</span></a></li>
+            <li><a href="#mod-sys"><code>Sys</code> <span class="nav-pkg">std.os</span></a></li>
+            <li><a href="#mod-process"><code>Process</code> <span class="nav-pkg">std.process</span></a></li>
+            <li><a href="#mod-time"><code>Time</code> &amp; <code>DateTime</code> <span class="nav-pkg">std.time</span></a></li>
+            <li><a href="#mod-math"><code>Math</code> <span class="nav-pkg">std.math</span></a></li>
+            <li><a href="#mod-test"><code>@test</code> &amp; <code>Assert</code> <span class="nav-pkg">std.test</span></a></li>
+            <li><a href="#overview">Runtime &amp; <code>comptime</code> Notes</a></li>
+          </ul>
+        </details>
       </div>
     </aside>
 
-    <!-- Main Documentation Content -->
+    <!-- Main Content Area -->
     <main class="content">
-      <div class="hero">
-        <h1>StOck Standard Library &amp; Module Reference</h1>
-        <p>
-          Structured module-by-module reference for the <strong>StOck</strong> language (<code>.st</code> source &rarr; <code>.star</code> portable bytecode).
-          Each module documents its import path, companion constructors, and instance methods individually. Press <kbd>/</kbd> or <kbd>Ctrl+K</kbd> to fuzzy-search any <code>Module.method</code>.
-        </p>
-      </div>
 
-      <div id="active-filter-banner" class="filter-bar">
-        <span id="active-filter-text">Filtering API entries...</span>
-        <button class="btn-icon" id="clear-filter-btn" type="button">Reset Filter</button>
-      </div>
-
-      <div class="tier-banner">I. Language Fundamentals &amp; Module Directory</div>
-
-      <!-- ================================================================ -->
-      <!-- OVERVIEW: CLI, COMPTIME, DEFER, GC                               -->
-      <!-- ================================================================ -->
-      <section class="doc-section" id="overview" data-skip-index="true">
-        <div class="module-header">
-          <div class="module-title-block">
-            <h2>Runtime, <code>comptime</code>, &amp; Block-Scoped <code>defer</code> <a class="anchor-link" href="#overview">#</a></h2>
-          </div>
-          <div class="badges"><span class="badge badge-alias">.star Bytecode VM</span><span class="badge badge-comptime">Mark &amp; Sweep GC</span></div>
-        </div>
-        <p class="section-desc">
-          StOck compiles multi-package <code>.st</code> programs into standalone <code>.star</code> bytecode archives executed by a garbage-collected stack VM.
-        </p>
-
-        <div class="info-grid">
-          <div class="info-box">
-            <h4>Entrypoints &amp; CLI Arguments</h4>
-            <p>Declare <code>@main def run(): Unit</code> or accept CLI arguments directly with <code>@main def run(args: List[String]): Unit</code>:</p>
-            <pre><code><span class="cm"># Pass script arguments directly or after --</span>
-stock app.st --port 8080 input.txt
-stock app.star -- --flag target.st</code></pre>
-          </div>
-
-          <div class="info-box" id="comptime">
-            <h4>Sandboxed <code>comptime</code> Evaluation</h4>
-            <p>Pure <code>val</code> initializers and <code>comptime</code> blocks run at compile time and serialize constants (primitives, <code>List</code>, immutable <code>Map</code>/<code>Set</code>, <code>Bytes</code>, <code>Regex</code>, <code>DateTime</code>) into the <code>.star</code> pool:</p>
-            <pre><code><span class="kw">val</span> KV_RE = <span class="kw">comptime</span> Regex.compile(<span class="st">"([a-z]+)=([0-9]+)"</span>).unwrap
-<span class="kw">val</span> MAGIC = <span class="kw">comptime</span> Bytes.fromHex(<span class="st">"CAFEBABE"</span>).unwrap</code></pre>
-          </div>
-
-          <div class="info-box" id="defer-overview">
-            <h4>Deterministic Cleanup with <code>defer</code></h4>
-            <p><code>defer &lt;expr | block&gt;</code> schedules cleanup in LIFO order when exiting the enclosing lexical block — across normal completion, early <code>return</code>, <code>break</code>, and <code>continue</code>:</p>
-            <pre><code><span class="kw">val</span> f = Fs.open(path, <span class="st">"w"</span>).unwrap
-<span class="kw">defer</span> { <span class="kw">val</span> _ = f.close() }
-<span class="kw">val</span> _ = f.writeLine(<span class="st">"saved safely"</span>)</code></pre>
+      <!-- ================================================================== -->
+      <!-- VIEW 1: START HERE (DEFAULT FRIENDLY LANDING PAGE)                 -->
+      <!-- ================================================================== -->
+      <div class="view-panel active" id="view-start" data-view="start">
+        <div class="hero" id="welcome">
+          <span class="hero-eyebrow">Welcome to StOck</span>
+          <h1>Clean, expressive code that runs like a script.</h1>
+          <p>
+            <strong>StOck</strong> (<code>.st</code>) blends readable indentation-based syntax with helpful static types, pattern matching, and a batteries-included standard library. Run single-line scripts right away, or scale up to multi-file packages and standalone <code>.star</code> bytecode binaries.
+          </p>
+          <div class="hero-actions">
+            <a class="btn-primary" href="#guide">Read the Language Guide &rarr;</a>
+            <a class="btn-secondary" href="#stdlib">Browse Standard Library</a>
+            <a class="btn-secondary" href="#cheatsheet">Jump to Syntax Cheat Sheet</a>
           </div>
         </div>
-      </section>
 
-      <!-- ================================================================ -->
-      <!-- MODULE DIRECTORY TABLE                                           -->
-      <!-- ================================================================ -->
+        <div class="two-col">
+          <div class="doc-section" style="margin-bottom:0;" data-skip-index="true">
+            <div class="module-header">
+              <div class="module-title-block">
+                <h2 style="font-size:1.1rem;">Start as a 2-line script</h2>
+              </div>
+              <span class="badge badge-comptime">hello.st</span>
+            </div>
+            <p class="section-desc">No boilerplate wrapper class needed—top-level statements run top to bottom:</p>
+            <pre><code><span class="kw">val</span> name = <span class="st">"world"</span>
+println(<span class="st">s"Hello, $name!"</span>)</code></pre>
+          </div>
+
+          <div class="doc-section" style="margin-bottom:0;" data-skip-index="true">
+            <div class="module-header">
+              <div class="module-title-block">
+                <h2 style="font-size:1.1rem;">Grow into expressive domain types</h2>
+              </div>
+              <span class="badge badge-alias">shapes.st</span>
+            </div>
+            <p class="section-desc">Model variants cleanly with <code>enum</code> and compiler-checked <code>match</code>:</p>
+            <pre><code><span class="kw">enum</span> <span class="ty">Shape</span>:
+  <span class="kw">case</span> Circle(r: <span class="ty">Double</span>)
+  <span class="kw">case</span> Box(w: <span class="ty">Double</span>, h: <span class="ty">Double</span>)
+
+<span class="kw">def</span> area(s: <span class="ty">Shape</span>): <span class="ty">Double</span> =
+  s <span class="kw">match</span>
+    <span class="kw">case</span> Shape.Circle(r) =&gt; Math.PI * r * r
+    <span class="kw">case</span> Shape.Box(w, h) =&gt; w * h</code></pre>
+          </div>
+        </div>
+
+        <!-- 3-Step Quickstart -->
+        <section class="doc-section" id="quickstart" style="margin-top:1.75rem;" data-skip-index="true"
+                 data-guide-title="Quickstart: Build &amp; Run StOck"
+                 data-guide-keywords="install build cli run hello world star test"
+                 data-guide-desc="Build the stock binary with Odin and run your first .st script in 60 seconds.">
+          <div class="module-header">
+            <div class="module-title-block">
+              <h2>Up and Running in 60 Seconds <a class="anchor-link" href="#quickstart">#</a></h2>
+            </div>
+          </div>
+          <div class="step-grid">
+            <div class="step-box">
+              <h4><span class="step-num">1</span> Build the <code>stock</code> CLI</h4>
+              <p>Requires an <a href="https://odin-lang.org/" target="_blank" rel="noopener">Odin</a> compiler and zero external libraries:</p>
+              <pre><code>odin build . -o:speed -out:stock</code></pre>
+            </div>
+            <div class="step-box">
+              <h4><span class="step-num">2</span> Run any <code>.st</code> script</h4>
+              <p>Execute a source file directly (and pass optional arguments after the path):</p>
+              <pre><code>./stock hello.st
+./stock examples/example1.st</code></pre>
+            </div>
+            <div class="step-box">
+              <h4><span class="step-num">3</span> Test or bundle</h4>
+              <p>Run built-in <code>@test</code> suites or compile a standalone <code>.star</code> bytecode file:</p>
+              <pre><code>./stock test
+./stock app.st -o app.star</code></pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- Choose Your Path -->
+        <div id="next-steps">
+          <div class="path-grid">
+            <a class="path-card" href="#guide-basics">
+              <span class="path-card-tag" style="background:var(--green-soft); color:var(--green);">New to StOck</span>
+              <h3>Step-by-Step Language Guide &rarr;</h3>
+              <p>Learn variables, indentation, loops, functions, <code>case class</code>, <code>enum</code>, pattern matching, and error handling at an easy pace.</p>
+            </a>
+            <a class="path-card" href="#stdlib-browse">
+              <span class="path-card-tag" style="background:var(--cyan-soft); color:var(--cyan);">API Reference</span>
+              <h3>Standard Library Explorer &rarr;</h3>
+              <p>Look up methods on <code>String</code>, <code>List</code>, <code>Map</code>, <code>Option</code>, <code>Result</code>, <code>Fs</code>, <code>Path</code>, <code>Regex</code>, and more.</p>
+            </a>
+            <a class="path-card" href="#guide-packages">
+              <span class="path-card-tag" style="background:var(--purple-soft); color:var(--purple);">Projects &amp; Tooling</span>
+              <h3>Packages, <code>@test</code> &amp; Bytecode &rarr;</h3>
+              <p>Organize multi-file packages, write unit tests with <code>stock test</code>, and precompute constants with <code>comptime</code>.</p>
+            </a>
+          </div>
+        </div>
+
+        <!-- Syntax Cheat Sheet -->
+        <section class="doc-section" id="cheatsheet" data-skip-index="true"
+                 data-guide-title="Syntax Cheat Sheet"
+                 data-guide-keywords="syntax cheat sheet val var def if for match case class option result"
+                 data-guide-desc="Side-by-side summary of everyday StOck syntax.">
+          <div class="module-header">
+            <div class="module-title-block">
+              <h2>StOck Syntax at a Glance <a class="anchor-link" href="#cheatsheet">#</a></h2>
+            </div>
+            <div class="badges"><span class="badge badge-alias">Quick Cheat Sheet</span></div>
+          </div>
+          <p class="section-desc">Coming from Python, Scala, Kotlin, or Rust? Here are the 90% everyday patterns you'll use most:</p>
+
+          <div class="info-grid">
+            <div class="info-box">
+              <h4>Variables &amp; String Interpolation</h4>
+              <pre><code><span class="kw">val</span> limit = <span class="nu">10</span>        <span class="cm">// immutable</span>
+<span class="kw">var</span> count = <span class="nu">0</span>         <span class="cm">// mutable</span>
+count += <span class="nu">1</span>
+println(<span class="st">s"Count: $count / ${limit * 2}"</span>)</code></pre>
+            </div>
+
+            <div class="info-box">
+              <h4><code>if</code> Expressions &amp; <code>for</code> Loops</h4>
+              <pre><code><span class="kw">val</span> tag = <span class="kw">if</span> count &gt; <span class="nu">5</span> <span class="kw">then</span> <span class="st">"high"</span> <span class="kw">else</span> <span class="st">"low"</span>
+
+<span class="kw">for</span> i &lt;- <span class="nu">1</span> to <span class="nu">3</span> <span class="kw">do</span>
+  println(i)
+
+<span class="kw">val</span> evens = <span class="kw">for</span> n &lt;- <span class="nu">1</span> to <span class="nu">6</span> <span class="kw">if</span> n % <span class="nu">2</span> == <span class="nu">0</span> <span class="kw">yield</span> n</code></pre>
+            </div>
+
+            <div class="info-box">
+              <h4>Functions &amp; Short Lambdas</h4>
+              <pre><code><span class="kw">def</span> add(a: <span class="ty">Int</span>, b: <span class="ty">Int</span> = <span class="nu">1</span>): <span class="ty">Int</span> =
+  a + b
+
+<span class="kw">val</span> nums = List(<span class="nu">1</span>, <span class="nu">2</span>, <span class="nu">3</span>)
+<span class="kw">val</span> doubled = nums.map(_ * <span class="nu">2</span>)</code></pre>
+            </div>
+
+            <div class="info-box">
+              <h4>Lists, Maps &amp; Sets</h4>
+              <pre><code><span class="kw">val</span> items = List(<span class="st">"a"</span>, <span class="st">"b"</span>)
+<span class="kw">val</span> scores = Map((<span class="st">"alice"</span>, <span class="nu">95</span>), (<span class="st">"bob"</span>, <span class="nu">88</span>))
+<span class="kw">val</span> flags = Set(<span class="st">"read"</span>, <span class="st">"write"</span>)</code></pre>
+            </div>
+
+            <div class="info-box">
+              <h4>Records (<code>case class</code>)</h4>
+              <pre><code><span class="kw">case class</span> <span class="ty">Point</span>(x: <span class="ty">Int</span>, y: <span class="ty">Int</span>)
+
+<span class="kw">val</span> p1 = Point(<span class="nu">2</span>, <span class="nu">3</span>)
+<span class="kw">val</span> p2 = p1.copy(y = <span class="nu">10</span>)</code></pre>
+            </div>
+
+            <div class="info-box">
+              <h4>Safe Errors (<code>Option</code> &amp; <code>Result</code>)</h4>
+              <pre><code><span class="kw">val</span> port = <span class="st">"8080"</span>.toIntOpt.getOrElse(<span class="nu">3000</span>)
+
+Fs.readString(<span class="st">"notes.txt"</span>) <span class="kw">match</span>
+  <span class="kw">case</span> Ok(text) =&gt; println(text)
+  <span class="kw">case</span> Err(err) =&gt; eprintln(err.message)</code></pre>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- ================================================================== -->
+      <!-- VIEW 2: BEGINNER-FRIENDLY LANGUAGE GUIDE                           -->
+      <!-- ================================================================== -->
+      <div class="view-panel" id="view-guide" data-view="guide">
+        <div class="hero">
+          <span class="hero-eyebrow">Step-by-Step Tutorial</span>
+          <h1>StOck Language Guide</h1>
+          <p>
+            A progressive walkthrough of the StOck language—from running a one-line script to modeling data with <code>enum</code>s, handling errors safely with <code>Result</code>, and splitting code into packages.
+          </p>
+        </div>
+
+        <!-- Chapter 1 -->
+        <section class="doc-section guide-prose" id="guide-running" data-skip-index="true"
+                 data-guide-title="1. Running Scripts &amp; @main"
+                 data-guide-keywords="main args cli shebang script run hello"
+                 data-guide-desc="Run top-level .st scripts, executable #! scripts, or @main functions with CLI arguments.">
+          <div class="module-header">
+            <div class="module-title-block">
+              <h2>1. Running Scripts &amp; <code>@main</code> <a class="anchor-link" href="#guide-running">#</a></h2>
+            </div>
+            <span class="badge badge-comptime">Chapter 1</span>
+          </div>
+          <p>
+            In StOck, you can start small: any top-level statements in a <code>.st</code> file run directly from top to bottom. You can even put <code>#!/usr/bin/env stock</code> on line 1 to run a <code>.st</code> file as an executable shell script.
+          </p>
+          <pre><code><span class="cm">// hello.st — run with: stock hello.st</span>
+println(<span class="st">"Hello from StOck!"</span>)</code></pre>
+
+          <h3>Accepting Command-Line Arguments with <code>@main</code></h3>
+          <p>
+            When your script grows into an application, mark an entry function with <code>@main</code>. Add <code>args: List[String]</code> if you want to read command-line arguments passed after the filename:
+          </p>
+          <pre><code><span class="kw">@main def</span> main(args: <span class="ty">List</span>[<span class="ty">String</span>]): <span class="ty">Unit</span> =
+  <span class="kw">if</span> args.isEmpty <span class="kw">then</span>
+    println(<span class="st">"Pass one or more names: stock greet.st Alice Bob"</span>)
+  <span class="kw">else</span>
+    <span class="kw">for</span> person &lt;- args <span class="kw">do</span>
+      println(<span class="st">s"Welcome, $person!"</span>)</code></pre>
+          <div class="callout tip">
+            <strong>Tip:</strong> If your program accepts its own flags like <code>--port 8080</code> or <code>--help</code>, pass <code>--</code> so <code>stock</code> forwards every remaining flag directly to your script: <code>stock app.st -- --help</code>.
+          </div>
+        </section>
+
+        <!-- Chapter 2 -->
+        <section class="doc-section guide-prose" id="guide-basics" data-skip-index="true"
+                 data-guide-title="2. Variables, Types &amp; Strings"
+                 data-guide-keywords="val var int double boolean string char interpolation toIntOpt comments"
+                 data-guide-desc="Immutable val vs mutable var, everyday primitive types, type inference, and s-string interpolation.">
+          <div class="module-header">
+            <div class="module-title-block">
+              <h2>2. Variables, Types &amp; Strings <a class="anchor-link" href="#guide-basics">#</a></h2>
+            </div>
+            <span class="badge badge-comptime">Chapter 2</span>
+          </div>
+          <p>
+            Use <code>val</code> for values that never get reassigned (recommended by default) and <code>var</code> when you need to mutate a variable in place. StOck infers local types automatically, or you can write <code>: Type</code> explicitly:
+          </p>
+          <pre><code><span class="kw">val</span> maxLives = <span class="nu">3</span>              <span class="cm">// inferred as Int</span>
+<span class="kw">val</span> gravity: <span class="ty">Double</span> = <span class="nu">9.81</span>    <span class="cm">// explicit type annotation</span>
+<span class="kw">var</span> score = <span class="nu">0</span>
+score += <span class="nu">10</span></code></pre>
+
+          <h3>Core Built-In Types</h3>
+          <ul>
+            <li><strong>Numbers:</strong> <code>Int</code> (e.g. <code>42</code>, <code>1_000_000</code>, <code>0xFF</code>), <code>Long</code> (<code>9000000000L</code>), <code>Double</code> (<code>3.14</code>, <code>2.5e-3</code>), <code>Byte</code>, <code>UInt</code></li>
+            <li><strong>Booleans &amp; Text:</strong> <code>Boolean</code> (<code>true</code>, <code>false</code> with short-circuit <code>&amp;&amp;</code>, <code>||</code>, <code>!</code>), <code>Char</code> (<code>'A'</code>), <code>String</code> (<code>"UTF-8 text"</code>)</li>
+            <li><strong>No meaningful value:</strong> <code>Unit</code> (returned by side-effecting functions like <code>println</code>)</li>
+          </ul>
+
+          <h3>String Interpolation &amp; Safe Parsing</h3>
+          <p>
+            Prefix strings with <code>s</code> to splice variables (<code>$name</code>) or expressions (<code>${a + b}</code>). Use triple quotes <code>&quot;&quot;&quot;...&quot;&quot;&quot;</code> for raw or multi-line strings.
+          </p>
+          <pre><code><span class="kw">val</span> item = <span class="st">"coffee"</span>
+<span class="kw">val</span> cups = <span class="nu">2</span>
+println(<span class="st">s"Ordered $cups x $item (total = $$${cups * 4})"</span>) <span class="cm">// $$ prints a literal $</span>
+
+<span class="cm">// Safe string-to-number parsing returns Option (Some or None) instead of crashing:</span>
+<span class="kw">val</span> parsed = <span class="st">"42"</span>.toIntOpt       <span class="cm">// Some(42)</span>
+<span class="kw">val</span> invalid = <span class="st">"oops"</span>.toIntOpt    <span class="cm">// None</span></code></pre>
+        </section>
+
+        <!-- Chapter 3 -->
+        <section class="doc-section guide-prose" id="guide-control" data-skip-index="true"
+                 data-guide-title="3. Indentation &amp; Control Flow"
+                 data-guide-keywords="indentation blocks expressions if then else for yield while break continue range to until"
+                 data-guide-desc="How indentation blocks return values, if/then/else expressions, for loops, for-yield comprehensions, and while loops.">
+          <div class="module-header">
+            <div class="module-title-block">
+              <h2>3. Indentation &amp; Control Flow <a class="anchor-link" href="#guide-control">#</a></h2>
+            </div>
+            <span class="badge badge-comptime">Chapter 3</span>
+          </div>
+          <p>
+            Blocks in StOck are indented (tabs or spaces both work—just be consistent inside a block). Almost everything is an <strong>expression</strong> whose value is the last expression evaluated in the block:
+          </p>
+          <pre><code><span class="kw">val</span> tempC = <span class="nu">14</span>
+<span class="kw">val</span> advice =
+  <span class="kw">if</span> tempC &lt; <span class="nu">5</span> <span class="kw">then</span> <span class="st">"heavy coat"</span>
+  <span class="kw">else if</span> tempC &lt; <span class="nu">18</span> <span class="kw">then</span> <span class="st">"light jacket"</span>
+  <span class="kw">else</span> <span class="st">"t-shirt"</span></code></pre>
+
+          <h3><code>for</code> Loops &amp; <code>for ... yield</code> Comprehensions</h3>
+          <p>
+            Use <code>to</code> for inclusive ranges, <code>until</code> to stop before the end, and <code>by</code> for custom steps. Swap <code>do</code> for <code>yield</code> whenever you want to transform elements into a new <code>List</code>:
+          </p>
+          <pre><code><span class="cm">// Side-effect loop over 0, 1, 2, 3, 4</span>
+<span class="kw">for</span> idx &lt;- <span class="nu">0</span> until <span class="nu">5</span> <span class="kw">do</span>
+  println(<span class="st">s"Step $idx"</span>)
+
+<span class="cm">// Build a new List with generators and an `if` filter</span>
+<span class="kw">val</span> oddSquares = <span class="kw">for</span> n &lt;- <span class="nu">1</span> to <span class="nu">7</span> <span class="kw">if</span> n % <span class="nu">2</span> == <span class="nu">1</span> <span class="kw">yield</span> n * n
+<span class="cm">// List(1, 9, 25, 49)</span></code></pre>
+
+          <h3><code>while</code> Loops</h3>
+          <pre><code><span class="kw">var</span> n = <span class="nu">1</span>
+<span class="kw">while</span> n &lt; <span class="nu">100</span> <span class="kw">do</span>
+  <span class="kw">if</span> n == <span class="nu">16</span> <span class="kw">then</span> <span class="kw">break</span>
+  n *= <span class="nu">2</span></code></pre>
+        </section>
+
+        <!-- Chapter 4 -->
+        <section class="doc-section guide-prose" id="guide-functions" data-skip-index="true"
+                 data-guide-title="4. Functions &amp; Lambdas"
+                 data-guide-keywords="def function return default named arguments lambda closure placeholder underscore"
+                 data-guide-desc="Defining functions with def, default &amp; named parameters, closures, and _ placeholder lambdas.">
+          <div class="module-header">
+            <div class="module-title-block">
+              <h2>4. Functions &amp; Lambdas <a class="anchor-link" href="#guide-functions">#</a></h2>
+            </div>
+            <span class="badge badge-comptime">Chapter 4</span>
+          </div>
+          <p>
+            Declare functions with <code>def</code>. Parameters can declare default values, and callers can pass arguments by position or by name. The last expression in the body is returned automatically:
+          </p>
+          <pre><code><span class="kw">def</span> formatBadge(label: <span class="ty">String</span>, prefix: <span class="ty">String</span> = <span class="st">"["</span>, suffix: <span class="ty">String</span> = <span class="st">"]"</span>): <span class="ty">String</span> =
+  <span class="st">s"$prefix$label$suffix"</span>
+
+println(formatBadge(<span class="st">"OK"</span>))                        <span class="cm">// [OK]</span>
+println(formatBadge(<span class="st">"WARN"</span>, suffix = <span class="st">"!]"</span>))       <span class="cm">// [WARN!]</span></code></pre>
+
+          <h3>First-Class Lambdas &amp; <code>_</code> Shorthand</h3>
+          <p>
+            Pass anonymous functions using <code>x =&gt; ...</code>, or use <code>_</code> placeholders for short one-liners:
+          </p>
+          <pre><code><span class="kw">val</span> prices = List(<span class="nu">10</span>, <span class="nu">25</span>, <span class="nu">40</span>)
+<span class="kw">val</span> discounted = prices.map(p =&gt; p - <span class="nu">5</span>)
+<span class="kw">val</span> sum = prices.foldLeft(<span class="nu">0</span>, _ + _)       <span class="cm">// shorthand for (acc, x) =&gt; acc + x</span>
+
+<span class="cm">// Lists of tuples automatically unpack into (a, b) lambda parameters:</span>
+<span class="kw">val</span> pairs = List((<span class="st">"a"</span>, <span class="nu">1</span>), (<span class="st">"b"</span>, <span class="nu">2</span>))
+<span class="kw">val</span> labels = pairs.map((k, v) =&gt; <span class="st">s"$k=$v"</span>)</code></pre>
+        </section>
+
+        <!-- Chapter 5 -->
+        <section class="doc-section guide-prose" id="guide-data" data-skip-index="true"
+                 data-guide-title="5. Records, Enums &amp; Classes"
+                 data-guide-keywords="tuple case class copy enum adt class trait extends with object companion private"
+                 data-guide-desc="Model domain data with tuples, immutable case classes, algebraic enums, classes, traits, and singleton objects.">
+          <div class="module-header">
+            <div class="module-title-block">
+              <h2>5. Records, Enums &amp; Classes <a class="anchor-link" href="#guide-data">#</a></h2>
+            </div>
+            <span class="badge badge-alias">Chapter 5</span>
+          </div>
+          <p>StOck gives you three main tools for structuring data—pick the lightest one that fits:</p>
+          <ul>
+            <li><strong><code>case class</code></strong> — Immutable record with automatic value equality (<code>==</code>), hashing, <code>.toString</code>, <code>.copy(...)</code>, and pattern destructuring.</li>
+            <li><strong><code>enum</code></strong> — A closed set of variants (each variant can carry its own fields!), great for states, commands, or tree nodes.</li>
+            <li><strong><code>class</code>, <code>trait</code>, and <code>object</code></strong> — Stateful objects with <code>private</code> members, shared interfaces with default methods (<code>extends A with B</code>), and singletons/companions.</li>
+          </ul>
+          <pre><code><span class="cm">// 1. Immutable record</span>
+<span class="kw">case class</span> <span class="ty">Task</span>(title: <span class="ty">String</span>, done: <span class="ty">Boolean</span> = <span class="kw">false</span>):
+  <span class="kw">def</span> complete: <span class="ty">Task</span> = this.copy(done = <span class="kw">true</span>)
+
+<span class="cm">// 2. Enum with data-carrying variants</span>
+<span class="kw">enum</span> <span class="ty">Payment</span>:
+  <span class="kw">case</span> Cash
+  <span class="kw">case</span> Card(last4: <span class="ty">String</span>)
+
+<span class="cm">// 3. Trait + stateful Class (no `new` keyword needed!)</span>
+<span class="kw">trait</span> <span class="ty">Named</span>:
+  <span class="kw">def</span> name: <span class="ty">String</span>
+
+<span class="kw">class</span> <span class="ty">Counter</span>(<span class="kw">val</span> name: <span class="ty">String</span>) <span class="kw">extends</span> <span class="ty">Named</span>:
+  <span class="kw">private var</span> n: <span class="ty">Int</span> = <span class="nu">0</span>
+  <span class="kw">def</span> inc(): <span class="ty">Int</span> =
+    n += <span class="nu">1</span>
+    n</code></pre>
+        </section>
+
+        <!-- Chapter 6 -->
+        <section class="doc-section guide-prose" id="guide-matching" data-skip-index="true"
+                 data-guide-title="6. Pattern Matching (match)"
+                 data-guide-keywords="match case destructuring exhaustiveness guard list cons nil wildcard"
+                 data-guide-desc="Unpack enums, case classes, tuples, and lists safely with compiler exhaustiveness checks.">
+          <div class="module-header">
+            <div class="module-title-block">
+              <h2>6. Pattern Matching (<code>match</code>) <a class="anchor-link" href="#guide-matching">#</a></h2>
+            </div>
+            <span class="badge badge-alias">Chapter 6</span>
+          </div>
+          <p>
+            <code>match</code> lets you branch on the shape of data and bind inner fields in one step. When matching on an <code>enum</code>, the compiler checks that every variant is covered!
+          </p>
+          <pre><code><span class="kw">def</span> receiptLine(p: <span class="ty">Payment</span>, cents: <span class="ty">Int</span>): <span class="ty">String</span> =
+  p <span class="kw">match</span>
+    <span class="kw">case</span> Payment.Cash               =&gt; <span class="st">s"Paid $cents¢ in cash"</span>
+    <span class="kw">case</span> Payment.Card(<span class="st">"0000"</span>)      =&gt; <span class="st">"Test card (no charge)"</span>
+    <span class="kw">case</span> Payment.Card(d) <span class="kw">if</span> cents &gt; <span class="nu">0</span> =&gt; <span class="st">s"Charged $cents¢ to card *$d"</span>
+    <span class="kw">case</span> Payment.Card(_)            =&gt; <span class="st">"Zero-amount card check"</span></code></pre>
+          <p>
+            You can also match lists with <code>Nil</code> and <code>head :: tail</code>, combine alternatives with <code>|</code> (<code>case "y" | "yes" =&gt; ...</code>), or test runtime types with <code>case s: String =&gt; ...</code>.
+          </p>
+        </section>
+
+        <!-- Chapter 7 -->
+        <section class="doc-section guide-prose" id="guide-errors" data-skip-index="true"
+                 data-guide-title="7. Collections, Errors &amp; defer"
+                 data-guide-keywords="list map set arraybuffer option some none result ok err defer file fs"
+                 data-guide-desc="Work with List/Map/Set, handle missing or failing operations via Option &amp; Result, and close resources with defer.">
+          <div class="module-header">
+            <div class="module-title-block">
+              <h2>7. Collections, Errors &amp; <code>defer</code> <a class="anchor-link" href="#guide-errors">#</a></h2>
+            </div>
+            <span class="badge badge-alias">Chapter 7</span>
+          </div>
+          <p>
+            <code>List</code>, <code>Map</code>, <code>Set</code>, <code>ArrayBuffer</code>, <code>Option</code>, and <code>Result</code> are ready to use in every file without ceremony:
+          </p>
+          <pre><code><span class="cm">// Build Map entries from (key, value) tuple pairs:</span>
+<span class="kw">val</span> ports = Map((<span class="st">"http"</span>, <span class="nu">80</span>), (<span class="st">"https"</span>, <span class="nu">443</span>))
+println(ports.get(<span class="st">"https"</span>))            <span class="cm">// Some(443)</span>
+println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span>))    <span class="cm">// 22</span></code></pre>
+
+          <div class="callout note">
+            <strong>Syntax note:</strong> Write <code>Map</code> entries as 2-element tuples <code>Map(("key", value))</code> rather than using <code>-&gt;</code>.
+          </div>
+
+          <h3>No Surprise Exceptions: <code>Result[T, E]</code> + <code>defer</code></h3>
+          <p>
+            Functions that can fail return <code>Result[T, E]</code> (<code>Ok(value)</code> or <code>Err(error)</code>). Pair streaming resources like <code>Fs.open</code> with <code>defer</code> so cleanup runs automatically when the block exits—even on early <code>return</code>, <code>break</code>, or <code>continue</code>:
+          </p>
+          <pre><code><span class="kw">def</span> writeReport(path: <span class="ty">String</span>, lines: <span class="ty">List</span>[<span class="ty">String</span>]): <span class="ty">Result</span>[<span class="ty">Unit</span>, <span class="ty">IoError</span>] =
+  Fs.open(path, <span class="st">"w"</span>) <span class="kw">match</span>
+    <span class="kw">case</span> Err(e) =&gt; Err(e)
+    <span class="kw">case</span> Ok(f) =&gt;
+      <span class="kw">defer</span> { <span class="kw">val</span> _ = f.close() }
+      <span class="kw">for</span> line &lt;- lines <span class="kw">do</span>
+        <span class="kw">val</span> _ = f.writeLine(line)
+      Ok(())</code></pre>
+        </section>
+
+        <!-- Chapter 8 -->
+        <section class="doc-section guide-prose" id="guide-packages" data-skip-index="true"
+                 data-guide-title="8. Packages, @test &amp; comptime"
+                 data-guide-keywords="package import test assertEq stock test star bytecode comptime"
+                 data-guide-desc="Split code into multi-file packages, run built-in @test unit tests, compile .star bytecode, and precompute with comptime.">
+          <div class="module-header">
+            <div class="module-title-block">
+              <h2>8. Packages, <code>@test</code> &amp; <code>comptime</code> <a class="anchor-link" href="#guide-packages">#</a></h2>
+            </div>
+            <span class="badge badge-alias">Chapter 8</span>
+          </div>
+          <h3>Multi-File Packages</h3>
+          <p>
+            Place related <code>.st</code> files in a subdirectory with <code>package mypkg</code> at the top of each file, then import from other files using wildcards, selective braces, or aliases:
+          </p>
+          <pre><code><span class="kw">import</span> geometry.*
+<span class="kw">import</span> geometry.{Vec2, Box <span class="kw">as</span> Rect}
+<span class="kw">import</span> geo <span class="st">"geometry"</span></code></pre>
+
+          <h3>Built-In Unit Testing (<code>stock test</code>)</h3>
+          <p>Import <code>std.test.*</code>, annotate zero-argument functions with <code>@test</code>, and run <code>stock test</code>:</p>
+          <pre><code><span class="kw">import</span> std.test.*
+
+<span class="kw">@test</span>(<span class="st">"list filtering and summing"</span>)
+<span class="kw">def</span> testListOps(): <span class="ty">Unit</span> =
+  <span class="kw">val</span> nums = List(<span class="nu">1</span>, <span class="nu">2</span>, <span class="nu">3</span>, <span class="nu">4</span>)
+  assertEq(nums.filter(_ % <span class="nu">2</span> == <span class="nu">0</span>), List(<span class="nu">2</span>, <span class="nu">4</span>))</code></pre>
+
+          <h3>Compile-Time Constants (<code>comptime</code>)</h3>
+          <p>
+            Wrap pure setup work (like compiling a <code>Regex</code> or building a lookup <code>Map</code>) in <code>comptime</code>. The compiler executes it during compilation and embeds the finished object directly into your <code>.star</code> bytecode file:
+          </p>
+          <pre><code><span class="kw">val</span> TAG_RE: <span class="ty">Regex</span> = <span class="kw">comptime</span> Regex.compile(<span class="st">"^#([a-z0-9_]+)$"</span>).unwrap</code></pre>
+        </section>
+
+        <div class="guide-footer-cta">
+          <div>
+            <strong style="font-size:1.02rem;">You know the core language!</strong>
+            <div style="color:var(--text-muted); font-size:0.88rem; margin-top:0.15rem;">Explore every built-in type, collection, and OS module in the Standard Library Reference.</div>
+          </div>
+          <a class="btn-primary" href="#stdlib">Explore Standard Library &rarr;</a>
+        </div>
+      </div>
+
+      <!-- ================================================================== -->
+      <!-- VIEW 3: STANDARD LIBRARY & MODULE REFERENCE                        -->
+      <!-- ================================================================== -->
+      <div class="view-panel" id="view-stdlib" data-view="stdlib">
+        <div class="hero" id="stdlib-browse">
+          <span class="hero-eyebrow">API Reference</span>
+          <h1>Standard Library Reference</h1>
+          <p>
+            Every built-in type and module included with StOck. Pick a category below to jump straight to a module, or press <kbd>/</kbd> (<kbd>Ctrl+K</kbd>) to fuzzy-search any method name.
+          </p>
+        </div>
+
+        <div id="active-filter-banner" class="filter-bar">
+          <span id="active-filter-text">Filtering API entries...</span>
+          <button class="btn-icon" id="clear-filter-btn" type="button">Reset Filter</button>
+        </div>
+
+        <!-- Friendly Task-Oriented Category Quick-Jump Grid -->
+        <div class="cat-grid">
+          <div class="cat-card">
+            <h4>Core &amp; Printing</h4>
+            <p>Console helpers, assertions, numbers, ranges &amp; tuples.</p>
+            <div class="cat-links">
+              <a class="method-chip" href="#prelude">Prelude</a>
+              <a class="method-chip" href="#primitives">Primitives &amp; Ranges</a>
+            </div>
+          </div>
+
+          <div class="cat-card">
+            <h4>Errors &amp; Optional Values</h4>
+            <p>Typed error handling without null or surprise exceptions.</p>
+            <div class="cat-links">
+              <a class="method-chip" href="#mod-option">Option[T]</a>
+              <a class="method-chip" href="#mod-result">Result[T, E]</a>
+              <a class="method-chip" href="#error-adts">IoError</a>
+            </div>
+          </div>
+
+          <div class="cat-card">
+            <h4>Text, Binary &amp; Regex</h4>
+            <p>UTF-8 strings, builders, byte buffers &amp; regexes.</p>
+            <div class="cat-links">
+              <a class="method-chip" href="#mod-string">String &amp; Char</a>
+              <a class="method-chip" href="#mod-stringbuilder">StringBuilder</a>
+              <a class="method-chip" href="#mod-bytes">Bytes</a>
+              <a class="method-chip" href="#mod-regex">Regex</a>
+            </div>
+          </div>
+
+          <div class="cat-card">
+            <h4>Lists, Maps &amp; Queues</h4>
+            <p>Immutable &amp; mutable sequences, heaps, maps, and sets.</p>
+            <div class="cat-links">
+              <a class="method-chip" href="#mod-seq">List &amp; Array</a>
+              <a class="method-chip" href="#mod-arraybuffer">ArrayBuffer</a>
+              <a class="method-chip" href="#mod-map">Map</a>
+              <a class="method-chip" href="#mod-set">Set</a>
+              <a class="method-chip" href="#mod-deque">Deque</a>
+              <a class="method-chip" href="#mod-pq">PriorityQueue</a>
+            </div>
+          </div>
+
+          <div class="cat-card">
+            <h4>Files, Paths &amp; Streams</h4>
+            <p>Read/write files, join paths, and style terminal output.</p>
+            <div class="cat-links">
+              <a class="method-chip" href="#mod-fs">Fs &amp; File</a>
+              <a class="method-chip" href="#mod-path">Path</a>
+              <a class="method-chip" href="#mod-stdio">StdIn / StdOut / Console</a>
+            </div>
+          </div>
+
+          <div class="cat-card">
+            <h4>OS, Subprocesses, Time &amp; Tests</h4>
+            <p>CLI env, child commands, timers, math, and <code>@test</code>.</p>
+            <div class="cat-links">
+              <a class="method-chip" href="#mod-sys">Sys</a>
+              <a class="method-chip" href="#mod-process">Process</a>
+              <a class="method-chip" href="#mod-time">Time &amp; DateTime</a>
+              <a class="method-chip" href="#mod-math">Math</a>
+              <a class="method-chip" href="#mod-test">@test &amp; Assert</a>
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible Full Module Import Table (keeps upfront density low while remaining 1 click away) -->
+        <details class="directory-drawer" id="module-directory-drawer">
+          <summary>All 14 Standard Library Import Paths &amp; Comptime Matrix</summary>
       <section class="doc-section" id="module-index" data-skip-index="true">
         <div class="module-header">
           <div class="module-title-block">
@@ -1057,6 +1965,10 @@ stock app.star -- --flag target.st</code></pre>
           </table>
         </div>
       </section>
+
+        </details>
+
+        <div class="tier-banner">I. Core Prelude &amp; Primitives</div>
 
       <!-- ================================================================ -->
       <!-- GLOBAL PRELUDE                                                   -->
@@ -2281,12 +3193,54 @@ stock app.star -- --flag target.st</code></pre>
           </article>
         </div>
       </section>
+
+
+        <div class="tier-banner">V. Runtime, <code>comptime</code> &amp; Resource Notes</div>
+      <section class="doc-section" id="overview" data-skip-index="true">
+        <div class="module-header">
+          <div class="module-title-block">
+            <h2>Runtime, <code>comptime</code>, &amp; Block-Scoped <code>defer</code> <a class="anchor-link" href="#overview">#</a></h2>
+          </div>
+          <div class="badges"><span class="badge badge-alias">.star Bytecode VM</span><span class="badge badge-comptime">Mark &amp; Sweep GC</span></div>
+        </div>
+        <p class="section-desc">
+          StOck compiles multi-package <code>.st</code> programs into standalone <code>.star</code> bytecode archives executed by a garbage-collected stack VM.
+        </p>
+
+        <div class="info-grid">
+          <div class="info-box">
+            <h4>Entrypoints &amp; CLI Arguments</h4>
+            <p>Declare <code>@main def run(): Unit</code> or accept CLI arguments directly with <code>@main def run(args: List[String]): Unit</code>:</p>
+            <pre><code><span class="cm"># Pass script arguments directly or after --</span>
+stock app.st --port 8080 input.txt
+stock app.star -- --flag target.st</code></pre>
+          </div>
+
+          <div class="info-box" id="comptime">
+            <h4>Sandboxed <code>comptime</code> Evaluation</h4>
+            <p>Pure <code>val</code> initializers and <code>comptime</code> blocks run at compile time and serialize constants (primitives, <code>List</code>, immutable <code>Map</code>/<code>Set</code>, <code>Bytes</code>, <code>Regex</code>, <code>DateTime</code>) into the <code>.star</code> pool:</p>
+            <pre><code><span class="kw">val</span> KV_RE = <span class="kw">comptime</span> Regex.compile(<span class="st">"([a-z]+)=([0-9]+)"</span>).unwrap
+<span class="kw">val</span> MAGIC = <span class="kw">comptime</span> Bytes.fromHex(<span class="st">"CAFEBABE"</span>).unwrap</code></pre>
+          </div>
+
+          <div class="info-box" id="defer-overview">
+            <h4>Deterministic Cleanup with <code>defer</code></h4>
+            <p><code>defer &lt;expr | block&gt;</code> schedules cleanup in LIFO order when exiting the enclosing lexical block — across normal completion, early <code>return</code>, <code>break</code>, and <code>continue</code>:</p>
+            <pre><code><span class="kw">val</span> f = Fs.open(path, <span class="st">"w"</span>).unwrap
+<span class="kw">defer</span> { <span class="kw">val</span> _ = f.close() }
+<span class="kw">val</span> _ = f.writeLine(<span class="st">"saved safely"</span>)</code></pre>
+          </div>
+        </div>
+      </section>
+
+      </div>
+
     </main>
   </div>
 
   <a href="#top" class="back-to-top" id="back-to-top">&uarr; Top</a>
 
-  <!-- Standalone Module Method Indexer, Fuzzy Search, In-Page Filter, ScrollSpy & Theme Script -->
+  <!-- Tab Router, Per-Module Method Indexer, Unified Guide+API Fuzzy Search, ScrollSpy & Theme Script -->
   <script>
     (function () {
       "use strict";
@@ -2319,8 +3273,117 @@ stock app.star -- --flag target.st</code></pre>
         }
       });
 
-      // 2. Auto-generate per-module Quick Method Index bars & build Fuzzy Search Index
-      document.querySelectorAll(".doc-section").forEach(function (sec) {
+      // 2. Top-Level View Switcher (Start Here / Language Guide / Standard Library)
+      const VALID_VIEWS = ["start", "guide", "stdlib"];
+      let currentView = "start";
+      const tabBtns = Array.from(document.querySelectorAll("[data-tab-btn]"));
+      const viewPanels = Array.from(document.querySelectorAll(".view-panel"));
+      const sidebarPanes = Array.from(document.querySelectorAll(".sidebar-pane"));
+
+      function activateView(viewName, scrollTopIfSwitch) {
+        if (VALID_VIEWS.indexOf(viewName) === -1) viewName = "start";
+        const changed = currentView !== viewName;
+        currentView = viewName;
+
+        tabBtns.forEach(function (btn) {
+          btn.classList.toggle("active", btn.getAttribute("data-tab-btn") === viewName);
+        });
+        viewPanels.forEach(function (panel) {
+          panel.classList.toggle("active", panel.getAttribute("data-view") === viewName);
+        });
+        sidebarPanes.forEach(function (pane) {
+          pane.classList.toggle("active", pane.getAttribute("data-tab-pane") === viewName);
+        });
+
+        if (changed && scrollTopIfSwitch) {
+          window.scrollTo({ top: 0, behavior: "auto" });
+        }
+        onScroll();
+      }
+
+      function ensureTargetVisible(target) {
+        if (!target) return;
+        const owningPanel = target.closest(".view-panel");
+        if (owningPanel) {
+          const viewName = owningPanel.getAttribute("data-view");
+          if (viewName && viewName !== currentView) {
+            activateView(viewName, false);
+          }
+        }
+        const parentDrawer = target.closest("details");
+        if (parentDrawer && !parentDrawer.open) {
+          parentDrawer.open = true;
+        }
+      }
+
+      function navigateToHash(rawHash, smooth, flash) {
+        const clean = (rawHash || "").replace(/^#/, "");
+        if (!clean || clean === "top" || clean === "start") {
+          activateView("start", true);
+          return;
+        }
+        if (clean === "guide") {
+          activateView("guide", true);
+          return;
+        }
+        if (clean === "stdlib") {
+          activateView("stdlib", true);
+          return;
+        }
+        const target = document.getElementById(clean);
+        if (!target) return;
+        ensureTargetVisible(target);
+        requestAnimationFrame(function () {
+          target.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: flash ? "center" : "start" });
+          if (flash) {
+            target.classList.remove("flash-target");
+            void target.offsetWidth;
+            target.classList.add("flash-target");
+            setTimeout(function () { target.classList.remove("flash-target"); }, 1800);
+          }
+          onScroll();
+        });
+      }
+
+      tabBtns.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const v = btn.getAttribute("data-tab-btn");
+          history.replaceState(null, "", "#" + v);
+          activateView(v, true);
+        });
+      });
+
+      document.addEventListener("click", function (e) {
+        const link = e.target.closest("a[href^='#']");
+        if (!link || link.classList.contains("search-item")) return;
+        const href = link.getAttribute("href");
+        if (!href || href === "#") return;
+        const id = href.slice(1);
+        if (id === "top") {
+          e.preventDefault();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
+        if (VALID_VIEWS.indexOf(id) !== -1) {
+          e.preventDefault();
+          history.pushState(null, "", "#" + id);
+          activateView(id, true);
+          return;
+        }
+        const target = document.getElementById(id);
+        if (target) {
+          e.preventDefault();
+          history.pushState(null, "", "#" + id);
+          navigateToHash(id, true, target.classList.contains("api-card"));
+        }
+      });
+
+      window.addEventListener("hashchange", function () {
+        navigateToHash(window.location.hash, false, false);
+      });
+
+      // 3. Auto-generate per-module Quick Method Index bars & build Unified Search Index
+      document.querySelectorAll("#view-stdlib .doc-section").forEach(function (sec) {
         if (sec.getAttribute("data-skip-index") === "true") return;
         const cards = sec.querySelectorAll(".api-card");
         if (cards.length === 0) return;
@@ -2370,6 +3433,27 @@ stock app.star -- --flag target.st</code></pre>
       });
 
       const searchEntries = [];
+
+      // Index Guide & Start-Here Topics
+      document.querySelectorAll("[data-guide-title]").forEach(function (sec) {
+        const id = sec.id;
+        const name = sec.getAttribute("data-guide-title") || "";
+        const keywords = sec.getAttribute("data-guide-keywords") || "";
+        const desc = sec.getAttribute("data-guide-desc") || "";
+        searchEntries.push({
+          id: id,
+          el: sec,
+          isGuide: true,
+          name: name,
+          module: "Guide",
+          aliases: keywords,
+          sig: "Language Guide",
+          desc: desc,
+          haystack: (name + " Guide " + keywords + " " + desc).toLowerCase()
+        });
+      });
+
+      // Index Stdlib API Cards
       document.querySelectorAll(".api-card").forEach(function (card) {
         const id = card.id;
         const headEl = card.querySelector(".api-card-head");
@@ -2397,6 +3481,7 @@ stock app.star -- --flag target.st</code></pre>
         searchEntries.push({
           id: id,
           el: card,
+          isGuide: false,
           name: name,
           module: mod,
           aliases: aliases,
@@ -2415,6 +3500,7 @@ stock app.star -- --flag target.st</code></pre>
         searchEntries.push({
           id: id,
           el: row,
+          isGuide: false,
           name: name,
           module: mod,
           aliases: "",
@@ -2424,7 +3510,7 @@ stock app.star -- --flag target.st</code></pre>
         });
       });
 
-      // 3. Fuzzy Subsequence Scorer
+      // 4. Fuzzy Subsequence Scorer
       function isBoundary(str, idx) {
         if (idx === 0) return true;
         const prev = str.charCodeAt(idx - 1);
@@ -2484,7 +3570,8 @@ stock app.star -- --flag target.st</code></pre>
         return { score: score, positions: positions };
       }
 
-      function scoreEntry(rawQuery, entry) {
+      function scoreEntry(rawQuery, entry, apiOnly) {
+        if (apiOnly && entry.isGuide) return null;
         const tokens = rawQuery.trim().split(/\s+/).filter(Boolean);
         if (tokens.length === 0) return null;
 
@@ -2509,9 +3596,14 @@ stock app.star -- --flag target.st</code></pre>
           }
 
           if (entry.aliases) {
-            const aliasHit = fuzzyMatchSymbol(tok, entry.aliases);
-            if (aliasHit && aliasHit.score + 20 > bestTokScore) {
-              bestTokScore = aliasHit.score + 20;
+            const aliasWords = entry.aliases.toLowerCase().split(/\s+/);
+            if (aliasWords.indexOf(tokLower) !== -1 && 175 > bestTokScore) {
+              bestTokScore = 175;
+            } else {
+              const aliasHit = fuzzyMatchSymbol(tok, entry.aliases);
+              if (aliasHit && aliasHit.score + 20 > bestTokScore) {
+                bestTokScore = aliasHit.score + 20;
+              }
             }
           }
 
@@ -2557,7 +3649,7 @@ stock app.star -- --flag target.st</code></pre>
         return out;
       }
 
-      // 4. Dropdown Rendering & Keyboard Navigation
+      // 5. Dropdown Rendering & Keyboard Navigation
       const inputEl = document.getElementById("fuzzy-input");
       const clearBtn = document.getElementById("search-clear");
       const kbdHint = document.getElementById("search-kbd");
@@ -2571,10 +3663,10 @@ stock app.star -- --flag target.st</code></pre>
       let activeIndex = 0;
       let pageFilterActive = false;
 
-      function getRankedMatches(query) {
+      function getRankedMatches(query, apiOnly) {
         const ranked = [];
         for (let i = 0; i < searchEntries.length; i++) {
-          const res = scoreEntry(query, searchEntries[i]);
+          const res = scoreEntry(query, searchEntries[i], apiOnly);
           if (res) ranked.push(res);
         }
         ranked.sort(function (a, b) { return b.score - a.score; });
@@ -2582,36 +3674,39 @@ stock app.star -- --flag target.st</code></pre>
       }
 
       function jumpToEntry(id) {
-        const target = document.getElementById(id);
-        if (!target) return;
         dropdownEl.classList.remove("open");
-        history.replaceState(null, "", "#" + id);
-        target.scrollIntoView({ behavior: "smooth", block: "center" });
-        target.classList.remove("flash-target");
-        void target.offsetWidth;
-        target.classList.add("flash-target");
-        setTimeout(function () { target.classList.remove("flash-target"); }, 1800);
+        history.pushState(null, "", "#" + id);
+        navigateToHash(id, true, true);
       }
 
       function applyInPageFilter(query) {
         const q = query.trim();
+        const apiEntries = searchEntries.filter(function (e) { return !e.isGuide; });
         if (!q || !pageFilterActive) {
-          searchEntries.forEach(function (e) { e.el.classList.remove("hidden-by-filter"); });
-          document.querySelectorAll(".doc-section, .tier-banner").forEach(function (el) {
+          apiEntries.forEach(function (e) { e.el.classList.remove("hidden-by-filter"); });
+          document.querySelectorAll("#view-stdlib .doc-section, #view-stdlib .tier-banner, #view-stdlib .cat-grid, #module-directory-drawer").forEach(function (el) {
             el.classList.remove("hidden-by-filter");
           });
           filterBanner.classList.remove("visible");
           return;
         }
 
-        const ranked = getRankedMatches(q);
+        if (currentView !== "stdlib") {
+          activateView("stdlib", true);
+        }
+
+        const ranked = getRankedMatches(q, true);
         const matchedIds = new Set(ranked.map(function (r) { return r.entry.id; }));
 
-        searchEntries.forEach(function (e) {
+        apiEntries.forEach(function (e) {
           e.el.classList.toggle("hidden-by-filter", !matchedIds.has(e.id));
         });
 
-        document.querySelectorAll(".doc-section").forEach(function (sec) {
+        document.querySelectorAll("#view-stdlib .cat-grid, #module-directory-drawer").forEach(function (el) {
+          el.classList.add("hidden-by-filter");
+        });
+
+        document.querySelectorAll("#view-stdlib .doc-section").forEach(function (sec) {
           if (sec.getAttribute("data-skip-index") === "true") {
             sec.classList.add("hidden-by-filter");
             return;
@@ -2620,7 +3715,7 @@ stock app.star -- --flag target.st</code></pre>
           sec.classList.toggle("hidden-by-filter", visibleItems.length === 0);
         });
 
-        filterBannerText.textContent = "Showing " + matchedIds.size + " match(es) on page for \"" + q + "\"";
+        filterBannerText.textContent = "Showing " + matchedIds.size + " API match(es) for \"" + q + "\"";
         filterBanner.classList.add("visible");
       }
 
@@ -2638,17 +3733,17 @@ stock app.star -- --flag target.st</code></pre>
           return;
         }
 
-        currentResults = getRankedMatches(q).slice(0, 18);
+        currentResults = getRankedMatches(q, false).slice(0, 18);
         activeIndex = 0;
 
         if (currentResults.length === 0) {
-          dropdownEl.innerHTML = '<div class="search-empty">No API entries matched <strong>' + escapeHtml(q) + "</strong></div>";
+          dropdownEl.innerHTML = '<div class="search-empty">No guide topics or API entries matched <strong>' + escapeHtml(q) + "</strong></div>";
           dropdownEl.classList.add("open");
           return;
         }
 
         let html = '<div class="search-meta">' +
-          "<span>" + currentResults.length + " top fuzzy matches</span>" +
+          "<span>" + currentResults.length + " top matches (Guide + Stdlib)</span>" +
           "<span>&uarr;&darr; navigate &middot; Enter jump &middot; Esc close</span>" +
           "</div>";
 
@@ -2656,12 +3751,13 @@ stock app.star -- --flag target.st</code></pre>
           const item = currentResults[i];
           const e = item.entry;
           const activeCls = i === activeIndex ? " active" : "";
+          const modCls = e.isGuide ? "search-item-mod is-guide" : "search-item-mod";
           html += '<a class="search-item' + activeCls + '" href="#' + escapeHtml(e.id) + '" data-idx="' + i + '" data-target="' + escapeHtml(e.id) + '">' +
             '<div class="search-item-top">' +
               '<span class="search-item-name">' + highlightPositions(e.name, item.positions) + "</span>" +
-              '<span class="search-item-mod">' + escapeHtml(e.module) + "</span>" +
+              '<span class="' + modCls + '">' + escapeHtml(e.module) + "</span>" +
             "</div>" +
-            '<div class="search-item-sig">' + escapeHtml(e.sig) + "</div>" +
+            (e.isGuide ? "" : '<div class="search-item-sig">' + escapeHtml(e.sig) + "</div>") +
             '<div class="search-item-desc">' + escapeHtml(e.desc) + "</div>" +
           "</a>";
         }
@@ -2734,6 +3830,9 @@ stock app.star -- --flag target.st</code></pre>
         filterPageBtn.style.borderColor = pageFilterActive ? "var(--accent)" : "";
         filterPageBtn.style.color = pageFilterActive ? "var(--accent)" : "";
         dropdownEl.classList.remove("open");
+        if (pageFilterActive && currentView !== "stdlib") {
+          activateView("stdlib", true);
+        }
         applyInPageFilter(inputEl.value);
       });
 
@@ -2762,34 +3861,42 @@ stock app.star -- --flag target.st</code></pre>
         }
       });
 
-      // 5. Sidebar ScrollSpy & Back-to-Top
-      const navLinks = Array.from(document.querySelectorAll(".sidebar a[href^='#']"));
-      const trackedTargets = navLinks
-        .map(function (a) {
-          const id = a.getAttribute("href").slice(1);
-          return { link: a, target: document.getElementById(id) };
-        })
-        .filter(function (x) { return x.target !== null; });
-
+      // 6. Tab-Aware Sidebar ScrollSpy & Back-to-Top
       const backToTop = document.getElementById("back-to-top");
 
       function onScroll() {
         const scrollY = window.scrollY;
         backToTop.classList.toggle("visible", scrollY > 360);
 
-        const offset = scrollY + 115;
-        let current = trackedTargets[0];
-        for (let i = 0; i < trackedTargets.length; i++) {
-          if (trackedTargets[i].target.offsetTop <= offset) {
-            current = trackedTargets[i];
+        const activePane = document.querySelector(".sidebar-pane.active");
+        if (!activePane) return;
+        const paneLinks = Array.from(activePane.querySelectorAll("a[href^='#']"));
+        const targets = paneLinks
+          .map(function (a) {
+            const id = a.getAttribute("href").slice(1);
+            return { link: a, target: document.getElementById(id) };
+          })
+          .filter(function (x) { return x.target !== null && x.target.offsetParent !== null; });
+
+        const offset = scrollY + 125;
+        let current = targets[0];
+        for (let i = 0; i < targets.length; i++) {
+          if (targets[i].target.offsetTop <= offset) {
+            current = targets[i];
           }
         }
-        navLinks.forEach(function (a) { a.classList.remove("active"); });
+        paneLinks.forEach(function (a) { a.classList.remove("active"); });
         if (current) current.link.classList.add("active");
       }
 
       window.addEventListener("scroll", onScroll, { passive: true });
-      onScroll();
+
+      // Initialize view from URL hash (supports deep links to any #mod-*, #guide-*, or method ID!)
+      if (window.location.hash && window.location.hash.length > 1) {
+        navigateToHash(window.location.hash, false, false);
+      } else {
+        activateView("start", false);
+      }
     })();
   </script>
 </body>

@@ -1,0 +1,128 @@
+# 3. Data Modeling & Pattern Matching
+
+[← 2. Language Basics](02-language-basics.md) · [Docs Home](README.md) · **Next:** [4. Collections, Errors & Files →](04-collections-and-errors.md)
+
+One of StOck's superpowers is making domain data concise to define and safe to unpack. You can start with lightweight tuples, move up to `case class` records and `enum` variants, or use full object-oriented `class`es and `trait`s when you need encapsulated state.
+
+---
+
+## 1. Tuples (Quick Grouping)
+
+Group 2 or more values together with parentheses `(a, b)`. Unpack them either by destructuring or via `._1`, `._2`, etc.:
+
+```st
+val pair = ("status", 200)
+println(pair._1) // "status"
+println(pair._2) // 200
+
+// Destructure directly into named variables:
+val (label, code) = pair
+println(s"$label = $code")
+```
+
+---
+
+## 2. `case class` (Immutable Records)
+
+When tuple positions aren't descriptive enough, define a **`case class`**. Out of the box, you get:
+- Public immutable fields
+- Value-based equality (`==`) and hashing (ready for `Map` keys or `Set` elements)
+- A clean `.toString` representation
+- A `.copy(...)` helper to create modified copies
+- Pattern matching support
+
+```st
+case class User(name: String, role: String, points: Int):
+	def isAdmin: Boolean = role == "admin"
+
+val alice = User("Alice", "member", 10)
+val promoted = alice.copy(role = "admin", points = 50)
+
+println(alice == User("Alice", "member", 10)) // true (compared by value!)
+println(promoted)                             // User(Alice, admin, 50)
+println(promoted.isAdmin)                     // true
+```
+
+---
+
+## 3. `enum` (Variants That Can Hold Data)
+
+An **`enum`** defines a closed set of possibilities. Variants can be simple tags (like `North`, `South`) or carry fields of their own, and enums can have methods right inside their body:
+
+```st
+enum Shape:
+	case Circle(radius: Double)
+	case Rectangle(width: Double, height: Double)
+
+	def area: Double =
+		this match
+			case Shape.Circle(r)       => Math.PI * r * r
+			case Shape.Rectangle(w, h) => w * h
+
+val s = Shape.Rectangle(4.0, 5.0)
+println(s.area) // 20.0
+```
+
+---
+
+## 4. Pattern Matching (`match`)
+
+`match` is like a supercharged `switch` expression. It can inspect values, unpack nested `enum`s, `case class`es, tuples, and lists, check conditions with `if`, and even verify at compile time that you didn't forget an `enum` case!
+
+```st
+def describeItems(items: List[Int]): String =
+	items match
+		case Nil                     => "empty list"
+		case single :: Nil           => s"just one item: $single"
+		case a :: b :: _ if a == b   => s"starts with a duplicate ($a)"
+		case first :: rest           => s"starts with $first (${rest.length} more)"
+
+println(describeItems(List()))          // empty list
+println(describeItems(List(42)))        // just one item: 42
+println(describeItems(List(7, 7, 9)))   // starts with a duplicate (7)
+println(describeItems(List(10, 20, 30))) // starts with 10 (2 more)
+```
+
+Useful pattern tricks:
+- **Alternatives (`|`):** `case "yes" | "y" | "true" => true`
+- **Guards (`if`):** `case User(name, _, pts) if pts >= 100 => s"VIP: $name"`
+- **Wildcard (`_`):** Matches anything you don't need to bind to a name
+- **Type checks (`: Type`):** `case n: Int => n + 1`
+
+---
+
+## 5. Classes, Traits & Singleton Objects
+
+When you need mutable internal fields, `private` encapsulation, shared interfaces, or module-like singletons:
+
+- **`class`**: Supports `val` and `var` constructor fields, `private` helpers, auxiliary `def this(...)` constructors, and `apply`/`update` indexing sugar. (You don't need the `new` keyword to construct classes.)
+- **`trait`**: Defines an interface with abstract methods and optional concrete default implementations. Classes implement traits using `extends TraitA with TraitB`.
+- **`object`**: Declares a single global instance—great for grouping utility functions or acting as a companion factory next to a class of the same name.
+
+```st
+trait Printable:
+	def label: String
+	def printSummary(): Unit =
+		println(s"[Item] $label")
+
+class Counter(val name: String, initial: Int = 0) extends Printable:
+	private var count: Int = initial
+
+	def increment(step: Int = 1): Unit =
+		count += step
+
+	def current: Int = count
+
+	def label: String = s"$name = $count"
+
+object Counter:
+	def zero(name: String): Counter = Counter(name, 0)
+
+val hits = Counter.zero("page_views")
+hits.increment(3)
+hits.printSummary() // [Item] page_views = 3
+```
+
+---
+
+**Previous:** [← 2. Language Basics](02-language-basics.md) · **Next:** [4. Collections, Errors & Files →](04-collections-and-errors.md)

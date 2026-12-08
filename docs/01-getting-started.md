@@ -1,0 +1,118 @@
+# 1. Getting Started
+
+[Docs Home](README.md) · **Next:** [2. Language Basics →](02-language-basics.md)
+
+StOck is a statically typed, indentation-based language (`.st`). If you have ever used Python, Scala, Rust, or Kotlin, most of it will feel immediately familiar:
+- **Clean indentation** instead of curly-brace clutter
+- **Type inference** so you rarely have to spell out types on local variables
+- **Run directly like a script** (`stock hello.st`), or compile into a single portable `.star` bytecode file
+
+---
+
+## 1. Build the `stock` CLI
+
+StOck is written in [Odin](https://odin-lang.org/) with zero external dependencies. From the repository root, compile the `stock` binary:
+
+```sh
+odin build . -o:speed -out:stock
+```
+
+Verify it works:
+
+```sh
+./stock --version
+```
+
+> **Tip:** Put `stock` on your `PATH` (for example, `ln -sf "$PWD/stock" ~/.local/bin/stock`) so you can run `stock` from anywhere.
+
+---
+
+## 2. Your First Program
+
+Create a file named `hello.st`:
+
+```st
+val name = "world"
+println(s"Hello, $name!")
+```
+
+Run it:
+
+```sh
+./stock hello.st
+# Output:
+# Hello, world!
+```
+
+For quick scripts, top-level code runs from top to bottom—no boilerplate class or wrapper function needed.
+
+You can even turn a `.st` file into a standalone Unix script by adding a `#!` shebang on line 1:
+
+```st
+#!/usr/bin/env stock
+
+println("Running directly from the shell!")
+```
+
+```sh
+chmod +x script.st
+./script.st
+```
+
+---
+
+## 3. Using `@main` and Command-Line Arguments
+
+As a program grows beyond a quick script, mark an entry function with `@main`. If your `@main` function accepts `args: List[String]`, StOck passes any command-line arguments straight to it:
+
+```st
+// greet.st
+@main def main(args: List[String]): Unit =
+	if args.isEmpty then
+		println("Hello, stranger! (Pass names after the filename)")
+	else
+		for person <- args do
+			println(s"Hello, $person!")
+```
+
+Try running it with arguments:
+
+```sh
+./stock greet.st Alice Bob
+# Output:
+# Hello, Alice!
+# Hello, Bob!
+```
+
+> **Passing flags to your script:** If your script accepts its own `--flags` that might look like `stock` CLI flags, place `--` before your script's arguments:
+> ```sh
+> ./stock greet.st -- --verbose Alice
+> ```
+
+---
+
+## 4. Helpful CLI Commands
+
+You only need one command (`stock <file.st>`) to get going. Later on, these built-in subcommands come in handy:
+
+| Task | Command |
+| --- | --- |
+| Run a `.st` file or package folder | `stock app.st [args...]` |
+| Run `@test` unit tests | `stock test` |
+| Compile to a standalone `.star` file | `stock app.st -o app.star` |
+| Run a compiled `.star` file | `stock app.star [args...]` |
+| Start the Language Server for editors | `stock lsp` |
+| See all CLI flags | `stock --help` |
+
+---
+
+## 5. Optional: Editor Setup (`stock lsp`)
+
+StOck includes a built-in Language Server (`stock lsp`) that gives you live error squiggles, hover types, go-to-definition, and dot-autocompletion.
+
+- **Helix:** Run `./editors/helix/install.sh` to install the Tree-sitter syntax highlighter and register `stock-lsp`, then check `hx --health stock`.
+- **Neovim:** Add a `FileType` autocmd starting `cmd = { "stock", "lsp" }` for `*.st` files (see the full snippet in the root [`README.md`](../README.md#editor-setup-stock-lsp)).
+
+---
+
+**Next:** [2. Language Basics →](02-language-basics.md)
