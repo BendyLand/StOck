@@ -2,6 +2,7 @@ package vm
 
 import "core:mem/virtual"
 import "core:testing"
+import "core:time"
 
 import "../types"
 import "../utils"
@@ -86,21 +87,44 @@ test_invoke_spec_and_dense_heap_recycling :: proc(t: ^testing.T) {
 	init_vm_core(&state)
 	defer destroy_vm_state(&state)
 
-	// Option#None singleton returns identical heap ref across repeated calls
+	// Unboxed Option/Result values allocate zero heap slots
 	n1 := alloc_none_variant(&state)
 	n2 := alloc_none_variant(&state)
-	testing.expect_value(t, n1.value.(types.ref), n2.value.(types.ref))
+	testing.expect_value(t, n1.kind, types.OptNone)
+	testing.expect_value(t, n2.kind, types.OptNone)
+	s1 := alloc_some_variant(&state, types.data(i64(42), nil))
+	testing.expect_value(t, s1.kind, types.OptSome)
+	testing.expect_value(t, state.heap.live_count, 0)
 
-	// Rooted object survives GC while unrooted object's dense slot ID is recycled
-	keep_id := alloc_some_variant(&state, types.data(i64(42), nil))
-	push(&state, keep_id)
-	dead_ref := alloc_some_variant(&state, types.data(i64(99), nil))
+	// Rooted heap object (even wrapped inside an unboxed `Some(...)`) survives GC
+	// while an unrooted heap object's dense slot ID is recycled.
+	keep_tup := alloc_tuple2(&state, types.data(i64(1), nil), types.data(i64(2), nil))
+	push(&state, alloc_some_variant(&state, keep_tup))
+	dead_ref := alloc_tuple2(&state, types.data(i64(99), nil), types.data(i64(100), nil))
 	dead_id := i64(dead_ref.value.(types.ref))
 
 	collect_garbage(&state)
+	_, keep_alive := heap_lookup(&state, i64(keep_tup.value.(types.ref)))
+	testing.expect(t, keep_alive, "Heap object inside unboxed Some(ref) must survive GC")
 	_, dead_alive := heap_lookup(&state, dead_id)
 	testing.expect(t, !dead_alive, "Unrooted variant slot should be reclaimed by GC")
 
-	reused_ref := alloc_some_variant(&state, types.data(i64(7), nil))
+	reused_ref := alloc_tuple2(&state, types.data(i64(7), nil), types.data(i64(8), nil))
 	testing.expect_value(t, i64(reused_ref.value.(types.ref)), dead_id)
+
+	// Verify `fast_civil_to_unix_ms` matches `core:time` across all months & leap years
+	for yr in ([]i64{1970, 2000, 2024, 2026}) {
+		for mo in i64(1) ..= 12 {
+			tc, ok_tc := time.components_to_time(yr, mo, 15, 21, 30, 45, 0)
+			testing.expect(t, ok_tc)
+			want_ms := time.to_unix_seconds(tc) * 1000 + 123 - (-300) * 60_000
+			got_ms, fast_ok, handled := fast_civil_to_unix_ms(yr, mo, 15, 21, 30, 45, 123, -300)
+			testing.expect(t, handled && fast_ok)
+			testing.expect_value(t, got_ms, want_ms)
+		}
+	}
+	_, feb29_bad, h_bad := fast_civil_to_unix_ms(2026, 2, 29, 0, 0, 0, 0, 0)
+	testing.expect(t, h_bad && !feb29_bad)
+	_, feb29_ok, h_ok := fast_civil_to_unix_ms(2024, 2, 29, 0, 0, 0, 0, 0)
+	testing.expect(t, h_ok && feb29_ok)
 }

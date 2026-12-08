@@ -234,12 +234,8 @@ extract_optional_cwd :: proc(vm: ^VM, d: types.Data) -> string {
 	if d.kind == string {
 		return d.value.(string)
 	}
-	if d.kind == types.ref {
-		if v, is_v := heap_at(vm, i64(d.value.(types.ref))).(^heap.Variant); is_v {
-			if variant_short_tag(v.tag) == "Some" && len(v.fields) == 1 {
-				return utils.to_string(v.fields[0].value)
-			}
-		}
+	if is_opt, is_some, payload := inspect_option_data(vm, d); is_opt && is_some {
+		return utils.to_string(payload.value)
 	}
 	return ""
 }
@@ -283,18 +279,16 @@ alloc_process_result_struct :: proc(
 	stderr_raw: []u8,
 	allocator: mem.Allocator,
 ) -> types.Data {
-	s := new(heap.Struct)
-	s.type_name = "ProcessResult"
-	s.fields = make(map[string]types.Data)
-	s.fields["$fields"] = types.Data{kind = string, value = "exitCode,stdout,stderr"}
-
-	s.fields["exitCode"] = types.data(i64(exit_code), nil)
-	s.fields["stdout"] = types.Data{kind = string, value = strings.clone_from_bytes(stdout_raw, allocator)}
-	s.fields["stderr"] = types.Data{kind = string, value = strings.clone_from_bytes(stderr_raw, allocator)}
+	s := alloc_struct_raw(vm, "ProcessResult")
 	s.has_refs = true
-	s.fields["stdoutBytes"] = make_bytes_from_slice(vm, stdout_raw)
-	s.fields["stderrBytes"] = make_bytes_from_slice(vm, stderr_raw)
-	s.fields["success"] = types.data(exit_code == 0, nil)
+	s.inline[0] = {"$fields", types.Data{kind = string, value = "exitCode,stdout,stderr"}}
+	s.inline[1] = {"exitCode", types.data(i64(exit_code), nil)}
+	s.inline[2] = {"stdout", types.Data{kind = string, value = strings.clone_from_bytes(stdout_raw, allocator)}}
+	s.inline[3] = {"stderr", types.Data{kind = string, value = strings.clone_from_bytes(stderr_raw, allocator)}}
+	s.inline[4] = {"stdoutBytes", make_bytes_from_slice(vm, stdout_raw)}
+	s.inline[5] = {"stderrBytes", make_bytes_from_slice(vm, stderr_raw)}
+	s.inline[6] = {"success", types.data(exit_code == 0, nil)}
+	s.count = 7
 
 	id := alloc_heap_obj(vm, s)
 	return types.data(types.ref(id), nil)
@@ -783,27 +777,26 @@ alloc_datetime_struct :: proc(
 	unix_ms: i64,
 	allocator: mem.Allocator,
 ) -> types.Data {
-	s := new(heap.Struct)
-	s.type_name = "DateTime"
-	s.fields = make(map[string]types.Data, 16)
-	s.fields["$fields"] = types.Data{kind = string, value = "year,month,day,hour,minute,second,millis,offsetMinutes"}
-
+	s := alloc_struct_raw(vm, "DateTime")
 	iso_str := format_iso8601(year, month, day, hour, minute, second, millis, offset_minutes, allocator)
-	t_utc := time.from_nanoseconds(unix_ms * 1_000_000)
-	wday := i64(int(time.weekday(t_utc)))
+	utc_sec := floor_div_i64(unix_ms, 1000)
+	utc_days := floor_div_i64(utc_sec, 86400)
+	wday := ((utc_days + 4) % 7 + 7) % 7
 
-	s.fields["year"] = types.data(year, nil)
-	s.fields["month"] = types.data(month, nil)
-	s.fields["day"] = types.data(day, nil)
-	s.fields["hour"] = types.data(hour, nil)
-	s.fields["minute"] = types.data(minute, nil)
-	s.fields["second"] = types.data(second, nil)
-	s.fields["millis"] = types.data(millis, nil)
-	s.fields["offsetMinutes"] = types.data(offset_minutes, nil)
-	s.fields["unixMillis"] = types.data(unix_ms, nil)
-	s.fields["unixSeconds"] = types.data(floor_div_i64(unix_ms, 1000), nil)
-	s.fields["weekday"] = types.data(wday, nil)
-	s.fields["toIso8601"] = types.Data{kind = string, value = iso_str}
+	s.inline[0] = {"$fields", types.Data{kind = string, value = "year,month,day,hour,minute,second,millis,offsetMinutes"}}
+	s.inline[1] = {"year", types.data(year, nil)}
+	s.inline[2] = {"month", types.data(month, nil)}
+	s.inline[3] = {"day", types.data(day, nil)}
+	s.inline[4] = {"hour", types.data(hour, nil)}
+	s.inline[5] = {"minute", types.data(minute, nil)}
+	s.inline[6] = {"second", types.data(second, nil)}
+	s.inline[7] = {"millis", types.data(millis, nil)}
+	s.inline[8] = {"offsetMinutes", types.data(offset_minutes, nil)}
+	s.inline[9] = {"unixMillis", types.data(unix_ms, nil)}
+	s.inline[10] = {"unixSeconds", types.data(utc_sec, nil)}
+	s.inline[11] = {"weekday", types.data(wday, nil)}
+	s.inline[12] = {"toIso8601", types.Data{kind = string, value = iso_str}}
+	s.count = 13
 
 	id := alloc_heap_obj(vm, s)
 	return types.data(types.ref(id), nil)
@@ -849,7 +842,38 @@ datetime_from_unix_ms_local :: proc(vm: ^VM, unix_ms: i64, allocator: mem.Alloca
 	return alloc_datetime_struct(vm, yr, mo, dy, hr, mn, sc, millis, off_min, unix_ms, allocator)
 }
 
-parse_fixed_digits :: proc(s: string, count: int) -> (i64, bool) {
+// Pure-arithmetic Gregorian calendar check + Unix epoch millisecond conversion
+// for years in 1678..2261, matching `core:time/datetime` + `core:time`.
+fast_civil_to_unix_ms :: #force_inline proc(yr, mo, dy, hr, mn, sc, ms, off_min: i64) -> (utc_ms: i64, ok: bool, handled: bool) {
+	if yr < 1679 || yr > 2260 {
+		return 0, false, false
+	}
+	if mo < 1 || mo > 12 || hr < 0 || hr > 23 || mn < 0 || mn > 59 || sc < 0 || sc > 59 || ms < 0 || ms > 999 {
+		return 0, false, true
+	}
+	is_leap := (yr % 4 == 0 && yr % 100 != 0) || (yr % 400 == 0)
+	max_d: i64 = 31
+	switch mo {
+	case 2:
+		max_d = 29 if is_leap else 28
+	case 4, 6, 9, 11:
+		max_d = 30
+	}
+	if dy < 1 || dy > max_d {
+		return 0, false, true
+	}
+	y_adj := yr - (1 if mo <= 2 else 0)
+	era := y_adj / 400
+	yoe := y_adj - era * 400
+	mp := mo - 3 if mo > 2 else mo + 9
+	doy := (153 * mp + 2) / 5 + dy - 1
+	doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+	days := era * 146097 + doe - 719468
+	utc_sec := days * 86400 + hr * 3600 + mn * 60 + sc
+	return utc_sec * 1000 + ms - off_min * 60_000, true, true
+}
+
+parse_fixed_digits :: #force_inline proc(s: string, count: int) -> (i64, bool) {
 	if len(s) != count do return 0, false
 	acc: i64 = 0
 	for i in 0 ..< count {
@@ -951,6 +975,12 @@ parse_iso8601_datetime :: proc(vm: ^VM, raw: string, allocator: mem.Allocator) -
 		}
 	}
 
+	if fast_ms, fast_ok, handled := fast_civil_to_unix_ms(yr, mo, dy, hr, mn, sc, ms, off_min); handled {
+		if !fast_ok {
+			return types.Data{}, "Out-of-range calendar component in ISO-8601 string", false
+		}
+		return alloc_datetime_struct(vm, yr, mo, dy, hr, mn, sc, ms, off_min, fast_ms, allocator), "", true
+	}
 	if _, dt_err := dt.components_to_datetime(yr, mo, dy, hr, mn, sc, ms * 1_000_000); dt_err != .None {
 		return types.Data{}, "Out-of-range calendar component in ISO-8601 string", false
 	}

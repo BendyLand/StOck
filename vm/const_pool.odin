@@ -58,7 +58,7 @@ materialize_const :: proc(vm: ^VM, const_idx: int, allocator: mem.Allocator) -> 
 	if vm.const_pool[const_idx].kind == .Primitive {
 		return vm.const_pool[const_idx].prim
 	}
-	materialized := make(map[int]i64)
+	materialized := make(map[int]types.Data)
 	defer delete(materialized)
 	return materialize_const_rec(vm, const_idx, &materialized, allocator)
 }
@@ -66,7 +66,7 @@ materialize_const :: proc(vm: ^VM, const_idx: int, allocator: mem.Allocator) -> 
 materialize_const_rec :: proc(
 	vm: ^VM,
 	const_idx: int,
-	materialized: ^map[int]i64,
+	materialized: ^map[int]types.Data,
 	allocator: mem.Allocator,
 ) -> types.Data {
 	e := vm.const_pool[const_idx]
@@ -74,8 +74,8 @@ materialize_const_rec :: proc(
 		return e.prim
 	}
 
-	if existing_id, ok := materialized[const_idx]; ok {
-		return types.data(types.ref(existing_id), nil)
+	if existing_val, ok := materialized[const_idx]; ok {
+		return existing_val
 	}
 
 	switch e.kind {
@@ -85,74 +85,92 @@ materialize_const_rec :: proc(
 		arr := new(heap.Array)
 		arr^ = make(heap.Array, len(e.elems))
 		id := alloc_heap_obj(vm, arr)
-		materialized[const_idx] = id
+		res := types.data(types.ref(id), nil)
+		materialized[const_idx] = res
 		for child_idx, i in e.elems {
 			arr[i] = materialize_const_rec(vm, child_idx, materialized, allocator)
 		}
-		return types.data(types.ref(id), nil)
+		return res
 
 	case .List:
 		lst := new(heap.List)
 		lst^ = make(heap.List, len(e.elems))
 		id := alloc_heap_obj(vm, lst)
-		materialized[const_idx] = id
+		res := types.data(types.ref(id), nil)
+		materialized[const_idx] = res
 		for child_idx, i in e.elems {
 			lst[i] = materialize_const_rec(vm, child_idx, materialized, allocator)
 		}
-		return types.data(types.ref(id), nil)
+		return res
 
 	case .Struct:
-		s := new(heap.Struct)
-		s.type_name = e.str_name
-		s.fields = make(map[string]types.Data)
+		s := alloc_struct_raw(vm, e.str_name)
 		id := alloc_heap_obj(vm, s)
-		materialized[const_idx] = id
+		res := types.data(types.ref(id), nil)
+		materialized[const_idx] = res
 		for cf in e.fields {
 			fv := materialize_const_rec(vm, cf.const_idx, materialized, allocator)
-			if fv.kind == types.ref do s.has_refs = true
-			s.fields[cf.name] = fv
+			if types.has_heap_ref(fv) do s.has_refs = true
+			heap.struct_set(s, cf.name, fv)
 		}
-		return types.data(types.ref(id), nil)
+		return res
 
 	case .Variant:
-		v := new(heap.Variant)
-		v.tag = e.str_name
-		v.fields = make([dynamic]types.Data, len(e.elems))
+		if len(e.elems) == 0 && e.str_name == "Option#None" {
+			res := alloc_none_variant(vm)
+			materialized[const_idx] = res
+			return res
+		}
+		if len(e.elems) == 1 && (e.str_name == "Option#Some" || e.str_name == "Result#Ok" || e.str_name == "Result#Err") {
+			child := materialize_const_rec(vm, e.elems[0], materialized, allocator)
+			res: types.Data
+			switch e.str_name {
+			case "Option#Some": res = alloc_some_variant(vm, child)
+			case "Result#Ok":   res = alloc_ok_variant(vm, child)
+			case "Result#Err":  res = alloc_err_variant(vm, child)
+			}
+			materialized[const_idx] = res
+			return res
+		}
+		v := alloc_variant_raw(vm, e.str_name, len(e.elems))
 		id := alloc_heap_obj(vm, v)
-		materialized[const_idx] = id
+		res := types.data(types.ref(id), nil)
+		materialized[const_idx] = res
 		for child_idx, i in e.elems {
 			v.fields[i] = materialize_const_rec(vm, child_idx, materialized, allocator)
 		}
-		return types.data(types.ref(id), nil)
+		return res
 
 	case .Closure:
 		c := new(heap.Closure)
 		c.func_pc = e.func_pc
 		c.captures = make([dynamic]types.Data, len(e.elems))
 		id := alloc_heap_obj(vm, c)
-		materialized[const_idx] = id
+		res := types.data(types.ref(id), nil)
+		materialized[const_idx] = res
 		for child_idx, i in e.elems {
 			c.captures[i] = materialize_const_rec(vm, child_idx, materialized, allocator)
 		}
-		return types.data(types.ref(id), nil)
+		return res
 
 	case .Cell:
 		cell := new(heap.Cell)
 		id := alloc_heap_obj(vm, cell)
-		materialized[const_idx] = id
+		res := types.data(types.ref(id), nil)
+		materialized[const_idx] = res
 		if len(e.elems) > 0 {
 			cell.value = materialize_const_rec(vm, e.elems[0], materialized, allocator)
 		}
-		return types.data(types.ref(id), nil)
+		return res
 
 	case .Bytes:
 		res := make_bytes_from_slice(vm, transmute([]u8)e.str_name)
-		materialized[const_idx] = i64(res.value.(types.ref))
+		materialized[const_idx] = res
 		return res
 
 	case .Map:
 		m, r := alloc_map_obj(vm, false)
-		materialized[const_idx] = i64(r.value.(types.ref))
+		materialized[const_idx] = r
 		pair_count := len(e.elems) / 2
 		for p in 0 ..< pair_count {
 			kv := materialize_const_rec(vm, e.elems[p * 2], materialized, allocator)
@@ -163,7 +181,7 @@ materialize_const_rec :: proc(
 
 	case .Set:
 		s, r := alloc_set_obj(vm, false)
-		materialized[const_idx] = i64(r.value.(types.ref))
+		materialized[const_idx] = r
 		for child_idx in e.elems {
 			ev := materialize_const_rec(vm, child_idx, materialized, allocator)
 			_ = set_add_internal(vm, s, ev)
@@ -174,7 +192,7 @@ materialize_const_rec :: proc(
 		fl_str := utils.to_string(e.prim.value) if e.prim.kind == string else ""
 		re_ref, err_msg, ok_re := compile_regex_obj(vm, e.str_name, fl_str, allocator)
 		assert_msg(ok_re, err_msg, vm, allocator)
-		materialized[const_idx] = i64(re_ref.value.(types.ref))
+		materialized[const_idx] = re_ref
 		return re_ref
 	}
 	return types.Data{}
@@ -200,6 +218,25 @@ serialize_value_rec :: proc(
 	visited: ^map[i64]int,
 	arena: mem.Allocator,
 ) -> (int, bool) {
+	if full_tag, _, payload, has_p, is_u := unbox_adt_full(val); is_u {
+		my_idx := len(pool^)
+		append(pool, heap.ConstEntry{})
+		elems: []int
+		if has_p {
+			elems = make([]int, 1, arena)
+			cidx, ok := serialize_value_rec(vm, payload, pc_to_label, pool, visited, arena)
+			if !ok do return -1, false
+			elems[0] = cidx
+		} else {
+			elems = make([]int, 0, arena)
+		}
+		pool[my_idx] = heap.ConstEntry{
+			kind     = .Variant,
+			str_name = strings.clone(full_tag, arena),
+			elems    = elems,
+		}
+		return my_idx, true
+	}
 	if val.kind != types.ref {
 		cloned := val
 		if val.kind == string {
@@ -246,14 +283,18 @@ serialize_value_rec :: proc(
 		return my_idx, true
 
 	case ^heap.Struct:
-		keys := make([dynamic]string, 0, len(x.fields), arena)
-		for k in x.fields {
+		keys := make([dynamic]string, 0, heap.struct_total_fields(x), arena)
+		for i in 0 ..< x.count {
+			append(&keys, x.inline[i].name)
+		}
+		for k in x.overflow {
 			append(&keys, k)
 		}
 		slice.sort(keys[:])
 		fields := make([]heap.ConstField, len(keys), arena)
 		for k, i in keys {
-			cidx, ok := serialize_value_rec(vm, x.fields[k], pc_to_label, pool, visited, arena)
+			fv, _ := heap.struct_get(x, k)
+			cidx, ok := serialize_value_rec(vm, fv, pc_to_label, pool, visited, arena)
 			if !ok do return -1, false
 			fields[i] = heap.ConstField{name = strings.clone(k, arena), const_idx = cidx}
 		}

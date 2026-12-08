@@ -142,9 +142,45 @@ compile_regex_obj :: proc(
 	re_obj.cached_it.vm.class_data = compiled.class_data
 	re_obj.cached_it.threads = max(1, regex_vm.opcode_count(re_obj.cached_it.vm.code) - 1)
 	re_obj.has_cached_it = true
+	re_obj.fast = try_compile_fast_regex(pattern, parsed_flags)
 
 	id := alloc_heap_obj(vm, re_obj)
 	return types.data(types.ref(id), nil), "", true
+}
+
+alloc_regex_match_from_pos :: #force_inline proc(
+	vm: ^VM,
+	s: string,
+	pos: [][2]int,
+) -> types.Data {
+	st := alloc_struct_raw(vm, "RegexMatch")
+	matched := ""
+	start_i: i64 = 0
+	end_i: i64 = 0
+	if len(pos) > 0 {
+		start_i = i64(pos[0][0])
+		end_i = i64(pos[0][1])
+		matched = s[pos[0][0]:pos[0][1]]
+	}
+	sub_count := max(0, len(pos) - 1)
+	lst := new(heap.List)
+	lst^ = make(heap.List, sub_count)
+	for i in 0 ..< sub_count {
+		p := pos[i + 1]
+		lst[i] = types.Data{kind = string, value = s[p[0]:p[1]] if p[0] >= 0 && p[1] >= p[0] else ""}
+	}
+	grp_id := alloc_heap_obj(vm, lst)
+
+	st.has_refs = true
+	st.inline[0] = {"$fields", types.Data{kind = string, value = "matched,start,end,groups"}}
+	st.inline[1] = {"matched", types.Data{kind = string, value = matched}}
+	st.inline[2] = {"start", types.data(start_i, nil)}
+	st.inline[3] = {"end", types.data(end_i, nil)}
+	st.inline[4] = {"groups", types.Data{kind = types.ref, value = types.ref(grp_id)}}
+	st.count = 5
+
+	id := alloc_heap_obj(vm, st)
+	return types.Data{kind = types.ref, value = types.ref(id)}
 }
 
 alloc_regex_match_struct :: proc(
@@ -152,11 +188,7 @@ alloc_regex_match_struct :: proc(
 	cap_res: regex.Capture,
 	allocator: mem.Allocator,
 ) -> types.Data {
-	s := new(heap.Struct)
-	s.type_name = "RegexMatch"
-	s.fields = make(map[string]types.Data, 8)
-	s.fields["$fields"] = types.Data{kind = string, value = "matched,start,end,groups"}
-
+	st := alloc_struct_raw(vm, "RegexMatch")
 	matched := ""
 	start_i: i64 = 0
 	end_i: i64 = 0
@@ -167,19 +199,23 @@ alloc_regex_match_struct :: proc(
 	}
 
 	sub_count := max(0, len(cap_res.groups) - 1)
-	subs := make([]types.Data, sub_count, allocator)
+	lst := new(heap.List)
+	lst^ = make(heap.List, sub_count)
 	for i in 0 ..< sub_count {
-		subs[i] = types.Data{kind = string, value = cap_res.groups[i + 1]}
+		lst[i] = types.Data{kind = string, value = cap_res.groups[i + 1]}
 	}
+	grp_id := alloc_heap_obj(vm, lst)
 
-	s.has_refs = true
-	s.fields["matched"] = types.Data{kind = string, value = matched}
-	s.fields["start"] = types.data(start_i, nil)
-	s.fields["end"] = types.data(end_i, nil)
-	s.fields["groups"] = make_list_from_slice(vm, subs)
+	st.has_refs = true
+	st.inline[0] = {"$fields", types.Data{kind = string, value = "matched,start,end,groups"}}
+	st.inline[1] = {"matched", types.Data{kind = string, value = matched}}
+	st.inline[2] = {"start", types.data(start_i, nil)}
+	st.inline[3] = {"end", types.data(end_i, nil)}
+	st.inline[4] = {"groups", types.Data{kind = types.ref, value = types.ref(grp_id)}}
+	st.count = 5
 
-	id := alloc_heap_obj(vm, s)
-	return types.data(types.ref(id), nil)
+	id := alloc_heap_obj(vm, st)
+	return types.Data{kind = types.ref, value = types.ref(id)}
 }
 
 expand_regex_replacement :: proc(b: ^strings.Builder, repl: string, cap_res: regex.Capture) {
@@ -416,6 +452,138 @@ handle_regex_invoke_method :: proc(
 
 	if arity == 1 {
 		s := utils.to_string(args[0].value)
+		if re.fast.valid {
+			ascii, has_nl := is_pure_ascii_no_newline(s)
+			if ascii && !has_nl {
+				total_grps := int(re.fast.num_groups) + 1
+				switch method_name {
+				case "isMatch", "test":
+					pos_buf: [10][2]int
+					push(vm, types.data(fast_regex_find_first(&re.fast, s, &pos_buf), nil))
+					return false
+				case "isFullMatch", "matches":
+					pos_buf: [10][2]int
+					end_p, ok_f := fast_regex_match_at(&re.fast, s, 0, &pos_buf)
+					push(vm, types.data(ok_f && end_p == len(s), nil))
+					return false
+				case "findFirst":
+					pos_buf: [10][2]int
+					if !fast_regex_find_first(&re.fast, s, &pos_buf) {
+						push(vm, alloc_none_variant(vm))
+						return false
+					}
+					push(vm, alloc_some_variant(vm, alloc_regex_match_from_pos(vm, s, pos_buf[:total_grps])))
+					return false
+				case "findFirstStr":
+					pos_buf: [10][2]int
+					if !fast_regex_find_first(&re.fast, s, &pos_buf) {
+						push(vm, alloc_none_variant(vm))
+						return false
+					}
+					push(vm, alloc_some_variant(vm, types.Data{kind = string, value = s[pos_buf[0][0]:pos_buf[0][1]]}))
+					return false
+				case "findAll":
+					matches := make([dynamic]types.Data, 0, 8, allocator)
+					pos_buf: [10][2]int
+					if re.fast.anchored_start {
+						if _, ok_m := fast_regex_match_at(&re.fast, s, 0, &pos_buf); ok_m {
+							append(&matches, alloc_regex_match_from_pos(vm, s, pos_buf[:total_grps]))
+						}
+					} else {
+						slen := len(s)
+						has_fm := re.fast.has_first_mask
+						fm := re.fast.first_mask
+						cur := 0
+						for cur <= slen {
+							if has_fm {
+								if cur >= slen do break
+								if !mask_test_byte(fm, s[cur]) {
+									cur += 1
+									continue
+								}
+							}
+							if end_p, ok_m := fast_regex_match_at(&re.fast, s, cur, &pos_buf); ok_m {
+								append(&matches, alloc_regex_match_from_pos(vm, s, pos_buf[:total_grps]))
+								cur = end_p if end_p > cur else cur + 1
+							} else {
+								cur += 1
+							}
+						}
+					}
+					push(vm, make_list_from_slice(vm, matches[:]))
+					return false
+				case "findAllStr":
+					matches := make([dynamic]types.Data, 0, 8, allocator)
+					pos_buf: [10][2]int
+					if re.fast.anchored_start {
+						if end_p, ok_m := fast_regex_match_at(&re.fast, s, 0, &pos_buf); ok_m {
+							append(&matches, types.Data{kind = string, value = s[0:end_p]})
+						}
+					} else {
+						slen := len(s)
+						has_fm := re.fast.has_first_mask
+						fm := re.fast.first_mask
+						cur := 0
+						for cur <= slen {
+							if has_fm {
+								if cur >= slen do break
+								if !mask_test_byte(fm, s[cur]) {
+									cur += 1
+									continue
+								}
+							}
+							if end_p, ok_m := fast_regex_match_at(&re.fast, s, cur, &pos_buf); ok_m {
+								append(&matches, types.Data{kind = string, value = s[cur:end_p]})
+								cur = end_p if end_p > cur else cur + 1
+							} else {
+								cur += 1
+							}
+						}
+					}
+					push(vm, make_list_from_slice(vm, matches[:]))
+					return false
+				case "split":
+					parts := make([dynamic]types.Data, 0, 8, allocator)
+					last_end := 0
+					pos_buf: [10][2]int
+					if re.fast.anchored_start {
+						if end_p, ok_m := fast_regex_match_at(&re.fast, s, 0, &pos_buf); ok_m && end_p > 0 {
+							append(&parts, types.Data{kind = string, value = ""})
+							last_end = end_p
+						}
+					} else {
+						slen := len(s)
+						has_fm := re.fast.has_first_mask
+						fm := re.fast.first_mask
+						cur := 0
+						for cur <= slen {
+							if has_fm {
+								if cur >= slen do break
+								if !mask_test_byte(fm, s[cur]) {
+									cur += 1
+									continue
+								}
+							}
+							if end_p, ok_m := fast_regex_match_at(&re.fast, s, cur, &pos_buf); ok_m {
+								if cur == end_p && cur == last_end {
+									cur += 1
+									continue
+								}
+								append(&parts, types.Data{kind = string, value = s[last_end:cur]})
+								last_end = end_p
+								cur = end_p if end_p > cur else cur + 1
+							} else {
+								cur += 1
+							}
+						}
+					}
+					append(&parts, types.Data{kind = string, value = s[last_end:]})
+					push(vm, make_list_from_slice(vm, parts[:]))
+					return false
+				}
+			}
+		}
+
 		run_re := re.compiled
 		run_re.flags = regex_effective_flags_for_input(re, s)
 
@@ -430,6 +598,20 @@ handle_regex_invoke_method :: proc(
 			push(vm, types.data(full_ok, nil))
 			return false
 		case "findFirst":
+			if .Multiline not_in run_re.flags && re.has_cached_it && !re.it_busy {
+				re.it_busy = true
+				prepare_regex_iterator(&re.cached_it, run_re.flags, s)
+				cap_res, _, ok := regex.match_iterator(&re.cached_it)
+				if !ok {
+					re.it_busy = false
+					push(vm, alloc_none_variant(vm))
+					return false
+				}
+				res_m := alloc_regex_match_struct(vm, cap_res, allocator)
+				re.it_busy = false
+				push(vm, alloc_some_variant(vm, res_m))
+				return false
+			}
 			cap_res, ok := regex_find_first_capture(re, run_re, s, allocator)
 			if !ok {
 				push(vm, alloc_none_variant(vm))
@@ -438,14 +620,39 @@ handle_regex_invoke_method :: proc(
 			push(vm, alloc_some_variant(vm, alloc_regex_match_struct(vm, cap_res, allocator)))
 			return false
 		case "findFirstStr":
+			if .Multiline not_in run_re.flags && re.has_cached_it && !re.it_busy {
+				re.it_busy = true
+				prepare_regex_iterator(&re.cached_it, run_re.flags, s)
+				cap_res, _, ok := regex.match_iterator(&re.cached_it)
+				if !ok || len(cap_res.groups) == 0 {
+					re.it_busy = false
+					push(vm, alloc_none_variant(vm))
+					return false
+				}
+				g0 := cap_res.groups[0]
+				re.it_busy = false
+				push(vm, alloc_some_variant(vm, types.Data{kind = string, value = g0}))
+				return false
+			}
 			cap_res, ok := regex_find_first_capture(re, run_re, s, allocator)
 			if !ok || len(cap_res.groups) == 0 {
 				push(vm, alloc_none_variant(vm))
 				return false
 			}
-			push(vm, alloc_some_variant(vm, types.Data{kind = string, value = strings.clone(cap_res.groups[0], allocator)}))
+			push(vm, alloc_some_variant(vm, types.Data{kind = string, value = cap_res.groups[0]}))
 			return false
 		case "findAll":
+			if .Multiline not_in run_re.flags && re.has_cached_it && !re.it_busy {
+				re.it_busy = true
+				defer re.it_busy = false
+				prepare_regex_iterator(&re.cached_it, run_re.flags, s)
+				matches := make([dynamic]types.Data, 0, 8, allocator)
+				for cap_res in regex.match_iterator(&re.cached_it) {
+					append(&matches, alloc_regex_match_struct(vm, cap_res, allocator))
+				}
+				push(vm, make_list_from_slice(vm, matches[:]))
+				return false
+			}
 			caps := regex_find_all_captures(re, run_re, s, allocator)
 			matches := make([dynamic]types.Data, 0, len(caps), allocator)
 			for cap_res in caps {
@@ -454,16 +661,49 @@ handle_regex_invoke_method :: proc(
 			push(vm, make_list_from_slice(vm, matches[:]))
 			return false
 		case "findAllStr":
+			if .Multiline not_in run_re.flags && re.has_cached_it && !re.it_busy {
+				re.it_busy = true
+				defer re.it_busy = false
+				prepare_regex_iterator(&re.cached_it, run_re.flags, s)
+				matches := make([dynamic]types.Data, 0, 8, allocator)
+				for cap_res in regex.match_iterator(&re.cached_it) {
+					if len(cap_res.groups) > 0 {
+						append(&matches, types.Data{kind = string, value = cap_res.groups[0]})
+					}
+				}
+				push(vm, make_list_from_slice(vm, matches[:]))
+				return false
+			}
 			caps := regex_find_all_captures(re, run_re, s, allocator)
 			matches := make([dynamic]types.Data, 0, len(caps), allocator)
 			for cap_res in caps {
 				if len(cap_res.groups) > 0 {
-					append(&matches, types.Data{kind = string, value = strings.clone(cap_res.groups[0], allocator)})
+					append(&matches, types.Data{kind = string, value = cap_res.groups[0]})
 				}
 			}
 			push(vm, make_list_from_slice(vm, matches[:]))
 			return false
 		case "split":
+			if .Multiline not_in run_re.flags && re.has_cached_it && !re.it_busy {
+				re.it_busy = true
+				defer re.it_busy = false
+				prepare_regex_iterator(&re.cached_it, run_re.flags, s)
+				parts := make([dynamic]types.Data, 0, 8, allocator)
+				last_end := 0
+				for cap_res in regex.match_iterator(&re.cached_it) {
+					if len(cap_res.pos) == 0 do continue
+					m_start := cap_res.pos[0][0]
+					m_end := cap_res.pos[0][1]
+					if m_start == m_end && m_start == last_end {
+						continue
+					}
+					append(&parts, types.Data{kind = string, value = s[last_end:m_start]})
+					last_end = m_end
+				}
+				append(&parts, types.Data{kind = string, value = s[last_end:]})
+				push(vm, make_list_from_slice(vm, parts[:]))
+				return false
+			}
 			caps := regex_find_all_captures(re, run_re, s, allocator)
 			parts := make([dynamic]types.Data, 0, allocator)
 			last_end := 0
@@ -474,10 +714,10 @@ handle_regex_invoke_method :: proc(
 				if m_start == m_end && m_start == last_end {
 					continue
 				}
-				append(&parts, types.Data{kind = string, value = strings.clone(s[last_end:m_start], allocator)})
+				append(&parts, types.Data{kind = string, value = s[last_end:m_start]})
 				last_end = m_end
 			}
-			append(&parts, types.Data{kind = string, value = strings.clone(s[last_end:], allocator)})
+			append(&parts, types.Data{kind = string, value = s[last_end:]})
 			push(vm, make_list_from_slice(vm, parts[:]))
 			return false
 		}
@@ -493,7 +733,7 @@ handle_regex_invoke_method :: proc(
 			repl := utils.to_string(args[1].value)
 			cap_res, ok := regex_find_first_capture(re, run_re, s, allocator)
 			if !ok || len(cap_res.pos) == 0 {
-				push(vm, types.Data{kind = string, value = strings.clone(s, allocator)})
+				push(vm, types.Data{kind = string, value = s})
 				return false
 			}
 			m_start := cap_res.pos[0][0]
@@ -523,7 +763,7 @@ handle_regex_invoke_method :: proc(
 		case "split":
 			limit := int(utils.to_int(args[1].value))
 			if limit == 1 {
-				single := [1]types.Data{types.Data{kind = string, value = strings.clone(s, allocator)}}
+				single := [1]types.Data{types.Data{kind = string, value = s}}
 				push(vm, make_list_from_slice(vm, single[:]))
 				return false
 			}
@@ -540,10 +780,10 @@ handle_regex_invoke_method :: proc(
 				if m_start == m_end && m_start == last_end {
 					continue
 				}
-				append(&parts, types.Data{kind = string, value = strings.clone(s[last_end:m_start], allocator)})
+				append(&parts, types.Data{kind = string, value = s[last_end:m_start]})
 				last_end = m_end
 			}
-			append(&parts, types.Data{kind = string, value = strings.clone(s[last_end:], allocator)})
+			append(&parts, types.Data{kind = string, value = s[last_end:]})
 			push(vm, make_list_from_slice(vm, parts[:]))
 			return false
 		}

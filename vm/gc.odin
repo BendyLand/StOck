@@ -52,7 +52,6 @@ free_heap_object :: proc(obj: heap.Object) {
 		}
 		delete(x.path)
 		delete(x.mode)
-		delete(x.buf)
 		free(x)
 	case ^heap.ChildProcess:
 		if !x.exited {
@@ -71,10 +70,12 @@ free_heap_object :: proc(obj: heap.Object) {
 		delete(x.elems)
 		free(x)
 	case ^heap.Struct:
-		delete(x.fields)
+		delete(x.overflow)
 		free(x)
 	case ^heap.Variant:
-		delete(x.fields)
+		if x.owns_fields {
+			delete(x.fields)
+		}
 		free(x)
 	case ^heap.Closure:
 		delete(x.captures)
@@ -97,10 +98,10 @@ free_all_vm_heap_objects :: proc(vm: ^VM) {
 }
 
 mark_data :: #force_inline proc(vm: ^VM, d: types.Data, marked: []bool, worklist: ^[dynamic]i64) {
-	if d.kind != types.ref {
+	id, has_ref := types.heap_ref_id(d)
+	if !has_ref {
 		return
 	}
-	id := i64(d.value.(types.ref))
 	if id <= 0 || id >= i64(len(marked)) || marked[id] {
 		return
 	}
@@ -127,14 +128,14 @@ gc_mark_root_point :: proc(vm: ^VM) -> int {
 }
 
 gc_push_root :: proc(vm: ^VM, d: types.Data) {
-	if d.kind == types.ref {
+	if types.has_heap_ref(d) {
 		append(&vm.temp_roots, d)
 	}
 }
 
 gc_push_roots :: proc(vm: ^VM, ds: []types.Data) {
 	for d in ds {
-		if d.kind == types.ref {
+		if types.has_heap_ref(d) {
 			append(&vm.temp_roots, d)
 		}
 	}
@@ -167,22 +168,39 @@ collect_garbage :: proc(vm: ^VM) {
 	slice.zero(marked)
 	clear(&vm.gc_worklist)
 
-	if vm.has_none_singleton {
-		mark_data(vm, vm.none_singleton, marked, &vm.gc_worklist)
-	}
-
 	// 1. Roots: operand stack
 	for i in 0 ..< vm.sp {
 		mark_data(vm, vm.stack[i], marked, &vm.gc_worklist)
 	}
 
-	// 2. Roots: call frames (local slots + active closure environment)
+	// 2. Roots: call frames (active closure environments + contiguous local slab)
 	for &f in vm.frames {
 		if f.env_ref > 0 {
 			mark_heap_id(vm, f.env_ref, marked, &vm.gc_worklist)
 		}
-		for slot_val in f.slots {
-			mark_data(vm, slot_val, marked, &vm.gc_worklist)
+	}
+	for slot_val in vm.locals[:vm.locals_top] {
+		mark_data(vm, slot_val, marked, &vm.gc_worklist)
+	}
+	for id in vm.pinned_refs {
+		mark_heap_id(vm, id, marked, &vm.gc_worklist)
+	}
+	for &hs in vm.hoc_stack {
+		if hs.closure_ref > 0 {
+			mark_heap_id(vm, hs.closure_ref, marked, &vm.gc_worklist)
+		}
+		mark_data(vm, hs.acc, marked, &vm.gc_worklist)
+		for el in hs.elems {
+			mark_data(vm, el, marked, &vm.gc_worklist)
+		}
+		for i in 0 ..< min(hs.idx, len(hs.out_slice)) {
+			mark_data(vm, hs.out_slice[i], marked, &vm.gc_worklist)
+		}
+		for item in hs.out_dyn {
+			mark_data(vm, item, marked, &vm.gc_worklist)
+		}
+		for item in hs.out_dyn2 {
+			mark_data(vm, item, marked, &vm.gc_worklist)
 		}
 	}
 
@@ -261,8 +279,13 @@ collect_garbage :: proc(vm: ^VM) {
 			}
 		case ^heap.Struct:
 			if x.has_refs {
-				for _, fv in x.fields {
-					mark_data(vm, fv, marked, &vm.gc_worklist)
+				for i in 0 ..< x.count {
+					mark_data(vm, x.inline[i].val, marked, &vm.gc_worklist)
+				}
+				if len(x.overflow) > 0 {
+					for _, fv in x.overflow {
+						mark_data(vm, fv, marked, &vm.gc_worklist)
+					}
 				}
 			}
 		case ^heap.Variant:
@@ -282,7 +305,24 @@ collect_garbage :: proc(vm: ^VM) {
 	for id in 1 ..< slot_cap {
 		obj := vm.heap.slots[id]
 		if obj != nil && !marked[id] {
-			free_heap_object(obj)
+			if v, is_v := obj.(^heap.Variant); is_v {
+				if v.owns_fields {
+					delete(v.fields)
+				}
+				v^ = {}
+				append(&vm.variant_pool, v)
+			} else if st, is_st := obj.(^heap.Struct); is_st {
+				if st.overflow != nil {
+					delete(st.overflow)
+					st.overflow = nil
+				}
+				st.type_name = ""
+				st.has_refs = false
+				st.count = 0
+				append(&vm.struct_pool, st)
+			} else {
+				free_heap_object(obj)
+			}
 			vm.heap.slots[id] = nil
 			vm.heap.live_count -= 1
 			append(&vm.heap.free_ids, i64(id))

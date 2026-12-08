@@ -180,8 +180,8 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 	assert_msg(vm.sp >= arity + 1, "CallValue stack underflow", vm, allocator)
 	base := vm.sp - 1 - arity
 	callee := vm.stack[base]
-	ref, ok := utils.to_ref(callee.value)
-	assert_msg(ok, "CallValue target is not callable/indexable", vm, allocator)
+	assert_msg(callee.kind == types.ref, "CallValue target is not callable/indexable", vm, allocator)
+	ref := i64(callee.value.(types.ref))
 	obj, exists := heap_lookup(vm, ref)
 	assert_msg(exists, "CallValue invalid heap reference", vm, allocator)
 	#partial switch x in obj {
@@ -190,23 +190,13 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 			vm.stack[base + j] = vm.stack[base + j + 1]
 		}
 		vm.sp -= 1
-		append(&vm.frames, CallFrame{
-			return_pc = vm.pc + 1,
-			ret_sp    = -1,
-			slots     = acquire_frame_slots(vm),
-			env       = x,
-			env_ref   = ref,
-		})
+		push_call_frame(vm, vm.pc + 1, x, ref)
 		vm.pc = int(x.func_pc)
 		return true
 	case ^heap.Struct:
 		// Support `obj(args...)` -> `obj.apply(args...)`!
 		if pc_addr, has_apply := lookup_method_pc(vm, x.type_name, ".apply", ""); has_apply {
-			append(&vm.frames, CallFrame{
-				return_pc = vm.pc + 1,
-				ret_sp    = -1,
-				slots     = acquire_frame_slots(vm),
-			})
+			push_call_frame(vm, vm.pc + 1)
 			vm.pc = pc_addr
 			return true
 		}
@@ -292,6 +282,15 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, allocator: mem.Allocator) -> bool {
 	if expected == "Any" {
 		return true
+	}
+	if _, short_tag, _, _, is_u := unbox_adt_full(target); is_u {
+		if types.is_unboxed_option(target.kind) && expected == "Option" {
+			return true
+		}
+		if types.is_unboxed_result(target.kind) && expected == "Result" {
+			return true
+		}
+		return short_tag == expected
 	}
 	switch v in target.value {
 	case nil:
@@ -386,6 +385,9 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 }
 
 convert_primitive_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocator: mem.Allocator) -> (types.Data, bool) {
+	if types.is_unboxed_adt(receiver.kind) {
+		return types.Data{}, false
+	}
 	switch member {
 	case "toInt", "toLong":
 		switch v in receiver.value {
@@ -440,6 +442,28 @@ convert_primitive_member :: proc(vm: ^VM, receiver: types.Data, member: string, 
 }
 
 handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocator: mem.Allocator) -> bool {
+	if types.is_unboxed_option(receiver.kind) {
+		_, is_some, payload := inspect_option_data(vm, receiver)
+		if oval, ok_o := eval_option_property(vm, is_some, payload, member, allocator); ok_o {
+			push(vm, oval)
+			return false
+		}
+		if member == "toString" {
+			push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+			return false
+		}
+		fmt.eprintfln("Unknown Variant member '%s' on Option", member)
+		vm_fatal_exit(vm)
+	}
+	if types.is_unboxed_result(receiver.kind) {
+		_, is_ok, payload := inspect_result_data(vm, receiver)
+		if rval, ok_r := eval_result_property(vm, receiver, is_ok, payload, member, allocator); ok_r {
+			push(vm, rval)
+			return false
+		}
+		fmt.eprintfln("Unknown Result member '%s'", member)
+		vm_fatal_exit(vm)
+	}
 	if conv, ok := convert_primitive_member(vm, receiver, member, allocator); ok {
 		push(vm, conv)
 		return false
@@ -469,7 +493,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			push(vm, types.data(len(s) > 0, nil))
 			return false
 		case "trim":
-			push(vm, types.data(strings.trim_space(s), allocator))
+			push(vm, types.Data{kind = string, value = strings.trim_space(s)})
 			return false
 		case "toString":
 			push(vm, receiver)
@@ -592,20 +616,20 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			fmt.eprintfln("Unknown ChildProcess member: %s", member)
 			vm_fatal_exit(vm)
 		case ^heap.Struct:
-			if val, has_field := x.fields[member]; has_field {
+			if val, has_field := heap.struct_get(x, member); has_field {
 				push(vm, val)
 				return false
 			}
 			if pc_addr, has_prop := lookup_method_pc(vm, x.type_name, ".$get$", member); has_prop {
 				push(vm, receiver)
-				append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+				push_call_frame(vm, vm.pc + 1)
 				vm.pc = pc_addr
 				return true
 			}
 			if member == "toString" {
 				if pc_addr, has_m := lookup_method_pc(vm, x.type_name, ".toString", ""); has_m {
 					push(vm, receiver)
-					append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+					push_call_frame(vm, vm.pc + 1)
 					vm.pc = pc_addr
 					return true
 				}
@@ -630,7 +654,8 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				}
 			}
 			if is_res, is_ok := is_result_variant(x.tag); is_res {
-				if rval, ok_r := eval_result_property(vm, receiver, x, is_ok, member, allocator); ok_r {
+				payload := x.fields[0] if len(x.fields) == 1 else types.Data{}
+				if rval, ok_r := eval_result_property(vm, receiver, is_ok, payload, member, allocator); ok_r {
 					push(vm, rval)
 					return false
 				}
@@ -660,23 +685,26 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			if enum_owner, has_enum := variant_enum_owner(x.tag); has_enum && enum_owner != "Option" {
 				if pc_addr, has_prop := lookup_method_pc4(vm, "enum$", enum_owner, ".$get$", member); has_prop {
 					push(vm, receiver)
-					append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+					push_call_frame(vm, vm.pc + 1)
 					vm.pc = pc_addr
 					return true
 				}
 				if member == "toString" {
 					if pc_addr, has_m := lookup_method_pc(vm, "enum$", enum_owner, ".toString"); has_m {
 						push(vm, receiver)
-						append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+						push_call_frame(vm, vm.pc + 1)
 						vm.pc = pc_addr
 						return true
 					}
 				}
 			}
 			// 3. Built-in `Option` properties (`Some` / `None`)
-			if oval, ok_o := eval_option_property(vm, x, member, allocator); ok_o {
-				push(vm, oval)
-				return false
+			if is_opt, is_some := is_option_variant(x.tag); is_opt {
+				payload := x.fields[0] if is_some && len(x.fields) == 1 else types.Data{}
+				if oval, ok_o := eval_option_property(vm, is_some, payload, member, allocator); ok_o {
+					push(vm, oval)
+					return false
+				}
 			}
 			if member == "toString" {
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
@@ -705,6 +733,15 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 	rec_idx := vm.sp - 1 - arity
 	receiver := vm.stack[rec_idx]
 
+	if types.is_unboxed_option(receiver.kind) {
+		_, is_some, payload := inspect_option_data(vm, receiver)
+		return handle_option_invoke_method(vm, receiver, is_some, payload, method_name, arity, allocator)
+	}
+	if types.is_unboxed_result(receiver.kind) {
+		_, is_ok, payload := inspect_result_data(vm, receiver)
+		return handle_result_invoke_method(vm, receiver, is_ok, payload, method_name, arity, allocator)
+	}
+
 	// 1. Struct / Object / Enum user methods take priority (including custom `override def toString`)
 	if receiver.kind == types.ref {
 		ref := i64(receiver.value.(types.ref))
@@ -713,13 +750,13 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 		#partial switch x in obj {
 		case ^heap.Struct:
 			if pc_addr, has_m := lookup_method_pc(vm, x.type_name, ".", method_name); has_m {
-				append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+				push_call_frame(vm, vm.pc + 1)
 				vm.pc = pc_addr
 				return true
 			}
 			if arity == 0 {
 				if pc_addr, has_p := lookup_method_pc(vm, x.type_name, ".$get$", method_name); has_p {
-					append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+					push_call_frame(vm, vm.pc + 1)
 					vm.pc = pc_addr
 					return true
 				}
@@ -729,14 +766,14 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 					return false
 				}
 				if x.type_name == "DateTime" || x.type_name == "ProcessResult" || x.type_name == "FileStat" || x.type_name == "DirEntry" || x.type_name == "RegexMatch" {
-					if fval, has_f := x.fields[method_name]; has_f {
+					if fval, has_f := heap.struct_get(x, method_name); has_f {
 						_ = pop(vm, allocator)
 						push(vm, fval)
 						return false
 					}
 				}
 			}
-			if fn_val, has_field := x.fields[method_name]; has_field {
+			if fn_val, has_field := heap.struct_get(x, method_name); has_field {
 				vm.stack[rec_idx] = fn_val
 				return dispatch_call_value(vm, arity, allocator)
 			}
@@ -754,10 +791,12 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				return handle_io_invoke_method(vm, x, method_name, arity, allocator)
 			}
 			if is_res, is_ok := is_result_variant(x.tag); is_res {
-				return handle_result_invoke_method(vm, receiver, x, is_ok, method_name, arity, allocator)
+				payload := x.fields[0] if len(x.fields) == 1 else types.Data{}
+				return handle_result_invoke_method(vm, receiver, is_ok, payload, method_name, arity, allocator)
 			}
 			if is_opt, is_some := is_option_variant(x.tag); is_opt {
-				return handle_option_invoke_method(vm, receiver, x, is_some, method_name, arity, allocator)
+				payload := x.fields[0] if is_some && len(x.fields) == 1 else types.Data{}
+				return handle_option_invoke_method(vm, receiver, is_some, payload, method_name, arity, allocator)
 			}
 			if is_std_error_variant(x.tag) && arity == 0 {
 				if ev, ok_ev := handle_error_variant_member(vm, receiver, x, method_name, allocator); ok_ev {
@@ -768,13 +807,13 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			}
 			if enum_owner, has_enum := variant_enum_owner(x.tag); has_enum {
 				if pc_addr, has_m := lookup_method_pc4(vm, "enum$", enum_owner, ".", method_name); has_m {
-					append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+					push_call_frame(vm, vm.pc + 1)
 					vm.pc = pc_addr
 					return true
 				}
 				if arity == 0 {
 					if pc_addr, has_p := lookup_method_pc4(vm, "enum$", enum_owner, ".$get$", method_name); has_p {
-						append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+						push_call_frame(vm, vm.pc + 1)
 						vm.pc = pc_addr
 						return true
 					}
@@ -795,6 +834,9 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 				return false
 			}
+			if jumped_h, ok_h := try_start_seq_hoc(vm, x[:], .List, method_name, arity, args, allocator); ok_h {
+				return jumped_h
+			}
 			if res, ok_s := invoke_seq_method(vm, x[:], .List, method_name, arity, args, allocator); ok_s {
 				push(vm, res)
 				return false
@@ -809,6 +851,9 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			if arity == 0 && method_name == "toString" {
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 				return false
+			}
+			if jumped_h, ok_h := try_start_seq_hoc(vm, x[:], .Array, method_name, arity, args, allocator); ok_h {
+				return jumped_h
 			}
 			if res, ok_s := invoke_seq_method(vm, x[:], .Array, method_name, arity, args, allocator); ok_s {
 				push(vm, res)
@@ -892,7 +937,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				fmt.eprintfln("String.substring out of bounds: [%d:%d]", start_idx, end_idx)
 				vm_fatal_exit(vm)
 			}
-			push(vm, types.data(s[start_idx:end_idx], allocator))
+			push(vm, types.Data{kind = string, value = s[start_idx:end_idx]})
 			return false
 		} else if (method_name == "length" || method_name == "size" || method_name == "byteLength") && arity == 0 {
 			push(vm, types.data(i64(len(s)), nil))
@@ -904,7 +949,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			push(vm, types.data(len(s) > 0, nil))
 			return false
 		} else if method_name == "trim" && arity == 0 {
-			push(vm, types.data(strings.trim_space(s), allocator))
+			push(vm, types.Data{kind = string, value = strings.trim_space(s)})
 			return false
 		} else if method_name == "contains" && arity == 1 {
 			sub := utils.to_string(args[0].value)

@@ -30,6 +30,39 @@ StringBuilder :: struct {
 	buf: [dynamic]u8,
 }
 
+FastRegexAtom :: struct {
+	mask:      [4]u64,
+	min_rep:   u8,
+	max_unb:   bool, // true = unbounded (`*` or `+`), false = at most `max_rep`
+	max_rep:   u8,
+	open_grp:  u8,   // 1-based group opened BEFORE this atom (0 = none)
+	close_grp: u8,   // 1-based group closed AFTER this atom (0 = none)
+	is_alt2:   bool, // true = 2-branch group `(alt_a | alt_b)` stored in `alt_a` / `alt_b`
+	alt_grp:   u8,   // 1-based capture group index of `(A|B)` (0 = non-capturing)
+	alt_a_len: u8,
+	alt_b_len: u8,
+	alt_a:     [4]FastRegexSubAtom,
+	alt_b:     [4]FastRegexSubAtom,
+}
+
+FastRegexSubAtom :: struct {
+	mask:    [4]u64,
+	min_rep: u8,
+	max_unb: bool,
+	max_rep: u8,
+}
+
+FastRegex :: struct {
+	valid:          bool,
+	anchored_start: bool,
+	anchored_end:   bool,
+	num_groups:     u8, // Number of sub-capture groups (excluding group 0)
+	num_atoms:      u8,
+	has_first_mask: bool,
+	first_mask:     [4]u64,
+	atoms:          [16]FastRegexAtom,
+}
+
 Regex :: struct {
 	pattern:       string,
 	flags:         string,
@@ -38,15 +71,16 @@ Regex :: struct {
 	cached_it:     regex.Match_Iterator,
 	has_cached_it: bool,
 	it_busy:       bool,
+	fast:          FastRegex,
 }
 
 FileHandle :: struct {
-	file:    ^os.File,
-	path:    string,
-	mode:    string,
-	closed:  bool,
-	buf:     [dynamic]u8,
-	buf_pos: int,
+	file:      ^os.File,
+	path:      string,
+	mode:      string,
+	closed:    bool,
+	chunk:     []u8,
+	chunk_pos: int,
 }
 
 ChildProcess :: struct {
@@ -67,11 +101,12 @@ MapEntry :: struct {
 }
 
 Map :: struct {
-	is_mutable: bool,
-	has_refs:   bool,
-	live_count: int,
-	buckets:    map[u64]int, // hash -> head index in `entries`
-	entries:    [dynamic]MapEntry,
+	is_mutable:  bool,
+	has_refs:    bool,
+	has_buckets: bool,
+	live_count:  int,
+	buckets:     map[u64]int, // hash -> head index in `entries` (lazily allocated when > 8 entries)
+	entries:     [dynamic]MapEntry,
 }
 
 SetEntry :: struct {
@@ -88,20 +123,81 @@ Set :: struct {
 	elems:      [dynamic]SetEntry,
 }
 
+MAX_INLINE_STRUCT_FIELDS :: 14
+
+StructField :: struct {
+	name: string,
+	val:  types.Data,
+}
+
 Struct :: struct {
 	type_name: string,
 	has_refs:  bool,
-	fields:    map[string]types.Data,
+	count:     int,
+	inline:    [MAX_INLINE_STRUCT_FIELDS]StructField,
+	overflow:  map[string]types.Data,
+}
+
+struct_get_with_slot :: #force_inline proc(s: ^Struct, key: string) -> (types.Data, int, bool) {
+	n := s.count
+	for i in 0 ..< n {
+		if raw_data(s.inline[i].name) == raw_data(key) && len(s.inline[i].name) == len(key) {
+			return s.inline[i].val, i, true
+		}
+	}
+	for i in 0 ..< n {
+		if len(s.inline[i].name) == len(key) && s.inline[i].name == key {
+			return s.inline[i].val, i, true
+		}
+	}
+	if len(s.overflow) > 0 {
+		if v, ok := s.overflow[key]; ok {
+			return v, -1, true
+		}
+	}
+	return types.Data{}, -1, false
+}
+
+struct_get :: #force_inline proc(s: ^Struct, key: string) -> (types.Data, bool) {
+	v, _, ok := struct_get_with_slot(s, key)
+	return v, ok
+}
+
+struct_set :: #force_inline proc(s: ^Struct, key: string, val: types.Data) {
+	n := s.count
+	for i in 0 ..< n {
+		if (raw_data(s.inline[i].name) == raw_data(key) && len(s.inline[i].name) == len(key)) ||
+		   (len(s.inline[i].name) == len(key) && s.inline[i].name == key) {
+			s.inline[i].val = val
+			return
+		}
+	}
+	if n < MAX_INLINE_STRUCT_FIELDS {
+		s.inline[n] = StructField{name = key, val = val}
+		s.count = n + 1
+		return
+	}
+	if s.overflow == nil {
+		s.overflow = make(map[string]types.Data, 8)
+	}
+	s.overflow[key] = val
+}
+
+struct_total_fields :: #force_inline proc(s: ^Struct) -> int {
+	return s.count + len(s.overflow)
 }
 
 Variant :: struct {
-	tag:    string,
-	fields: [dynamic]types.Data,
+	tag:         string,
+	inline:      [2]types.Data,
+	fields:      []types.Data,
+	owns_fields: bool,
 }
 
 Closure :: struct {
-	func_pc:  i64,
-	captures: [dynamic]types.Data,
+	func_pc:      i64,
+	cached_arity: i32,
+	captures:     [dynamic]types.Data,
 }
 
 Cell :: struct {

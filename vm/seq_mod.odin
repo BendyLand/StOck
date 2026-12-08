@@ -225,8 +225,13 @@ invoke_seq_method :: proc(
 				call_arg[0] = el
 				sub_val, ok := eval_callable_sync(vm, args[0], call_arg[:], allocator)
 				if !ok do return types.Data{}, false
-				if sref, ok_r := utils.to_ref(sub_val.value); ok_r {
-					if sobj, ex := heap_lookup(vm, sref); ex {
+				if is_opt, is_some, payload := inspect_option_data(vm, sub_val); is_opt {
+					if is_some {
+						append(&out, payload)
+						gc_push_root(vm, payload)
+					}
+				} else if sub_val.kind == types.ref {
+					if sobj, ex := heap_lookup(vm, i64(sub_val.value.(types.ref))); ex {
 						#partial switch sx in sobj {
 						case ^heap.List:
 							for item in sx {
@@ -237,11 +242,6 @@ invoke_seq_method :: proc(
 							for item in sx {
 								append(&out, item)
 								gc_push_root(vm, item)
-							}
-						case ^heap.Variant:
-							if variant_short_tag(sx.tag) == "Some" && len(sx.fields) == 1 {
-								append(&out, sx.fields[0])
-								gc_push_root(vm, sx.fields[0])
 							}
 						}
 					}
@@ -417,7 +417,11 @@ invoke_extra_seq_method :: proc(
 		case "flatten":
 			out := make([dynamic]types.Data, 0, len(elems), allocator)
 			for el in elems {
-				if el.kind == types.ref {
+				if is_opt, is_some, payload := inspect_option_data(vm, el); is_opt {
+					if is_some {
+						append(&out, payload)
+					}
+				} else if el.kind == types.ref {
 					if sobj, ex := heap_lookup(vm, i64(el.value.(types.ref))); ex {
 						#partial switch sx in sobj {
 						case ^heap.List:
@@ -428,10 +432,6 @@ invoke_extra_seq_method :: proc(
 							for item in sx.elems do append(&out, item)
 						case ^heap.Deque:
 							for di in 0 ..< sx.count do append(&out, deque_get(sx, di))
-						case ^heap.Variant:
-							if variant_short_tag(sx.tag) == "Some" && len(sx.fields) == 1 {
-								append(&out, sx.fields[0])
-							}
 						}
 					}
 				}
@@ -718,6 +718,9 @@ handle_array_buffer_invoke :: proc(
 		return false
 	}
 
+	if jumped_h, ok_h := try_start_seq_hoc(vm, ab.elems[:], .ArrayBuffer, method_name, arity, args, allocator); ok_h {
+		return jumped_h
+	}
 	if res, ok_s := invoke_seq_method(vm, ab.elems[:], .ArrayBuffer, method_name, arity, args, allocator); ok_s {
 		push(vm, res)
 		return false

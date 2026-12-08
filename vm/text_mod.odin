@@ -21,22 +21,22 @@ split_text_lines :: proc(content: string, allocator: mem.Allocator) -> []types.D
 	}
 	lines := make([dynamic]types.Data, 0, allocator)
 	start := 0
-	for i in 0 ..< len(content) {
-		if content[i] == '\n' {
-			end := i
+	for start < len(content) {
+		nl := strings.index_byte(content[start:], '\n')
+		if nl < 0 {
+			end := len(content)
 			if end > start && content[end - 1] == '\r' {
 				end -= 1
 			}
-			append(&lines, types.Data{kind = string, value = strings.clone(content[start:end], allocator)})
-			start = i + 1
+			append(&lines, types.Data{kind = string, value = content[start:end]})
+			break
 		}
-	}
-	if start < len(content) {
-		end := len(content)
+		end := start + nl
 		if end > start && content[end - 1] == '\r' {
 			end -= 1
 		}
-		append(&lines, types.Data{kind = string, value = strings.clone(content[start:end], allocator)})
+		append(&lines, types.Data{kind = string, value = content[start:end]})
+		start += nl + 1
 	}
 	return lines[:]
 }
@@ -73,13 +73,43 @@ eval_string_extra_property :: proc(
 		}
 		return alloc_none_variant(vm), true
 	case "toLowerCase", "toLower":
+		needs_change := false
+		non_ascii := false
+		for i in 0 ..< len(s) {
+			c := s[i]
+			if c >= 0x80 {
+				non_ascii = true
+				break
+			}
+			if c >= 'A' && c <= 'Z' {
+				needs_change = true
+			}
+		}
+		if !non_ascii && !needs_change {
+			return types.Data{kind = string, value = s}, true
+		}
 		return types.Data{kind = string, value = strings.to_lower(s, allocator)}, true
 	case "toUpperCase", "toUpper":
+		needs_change := false
+		non_ascii := false
+		for i in 0 ..< len(s) {
+			c := s[i]
+			if c >= 0x80 {
+				non_ascii = true
+				break
+			}
+			if c >= 'a' && c <= 'z' {
+				needs_change = true
+			}
+		}
+		if !non_ascii && !needs_change {
+			return types.Data{kind = string, value = s}, true
+		}
 		return types.Data{kind = string, value = strings.to_upper(s, allocator)}, true
 	case "trimStart":
-		return types.Data{kind = string, value = strings.clone(strings.trim_left_space(s), allocator)}, true
+		return types.Data{kind = string, value = strings.trim_left_space(s)}, true
 	case "trimEnd":
-		return types.Data{kind = string, value = strings.clone(strings.trim_right_space(s), allocator)}, true
+		return types.Data{kind = string, value = strings.trim_right_space(s)}, true
 	case "bytes":
 		return make_bytes_from_slice(vm, transmute([]u8)s), true
 	case "runes", "chars":
@@ -139,7 +169,7 @@ invoke_string_extra_method :: proc(
 			parts := strings.split(s, delim, allocator)
 			out := make([]types.Data, len(parts), allocator)
 			for p, idx in parts {
-				out[idx] = types.Data{kind = string, value = strings.clone(p, allocator)}
+				out[idx] = types.Data{kind = string, value = p}
 			}
 			return make_list_from_slice(vm, out), true
 		case "indexOf":
@@ -151,15 +181,15 @@ invoke_string_extra_method :: proc(
 		case "stripPrefix":
 			pre := utils.to_string(args[0].value)
 			if strings.has_prefix(s, pre) {
-				return types.Data{kind = string, value = strings.clone(s[len(pre):], allocator)}, true
+				return types.Data{kind = string, value = s[len(pre):]}, true
 			}
-			return types.Data{kind = string, value = strings.clone(s, allocator)}, true
+			return types.Data{kind = string, value = s}, true
 		case "stripSuffix":
 			suf := utils.to_string(args[0].value)
 			if strings.has_suffix(s, suf) {
-				return types.Data{kind = string, value = strings.clone(s[:len(s) - len(suf)], allocator)}, true
+				return types.Data{kind = string, value = s[:len(s) - len(suf)]}, true
 			}
-			return types.Data{kind = string, value = strings.clone(s, allocator)}, true
+			return types.Data{kind = string, value = s}, true
 		case "repeat":
 			cnt := int(utils.to_int(args[0].value))
 			if cnt <= 0 || len(s) == 0 {
@@ -230,7 +260,7 @@ invoke_string_extra_method :: proc(
 			pad_r := args[1].value.(rune) if args[1].kind == rune else ' '
 			cur_len := utf8.rune_count_in_string(s)
 			if cur_len >= target_len {
-				return types.Data{kind = string, value = strings.clone(s, allocator)}, true
+				return types.Data{kind = string, value = s}, true
 			}
 			b := strings.builder_make(allocator)
 			for _ in 0 ..< (target_len - cur_len) {
@@ -243,7 +273,7 @@ invoke_string_extra_method :: proc(
 			pad_r := args[1].value.(rune) if args[1].kind == rune else ' '
 			cur_len := utf8.rune_count_in_string(s)
 			if cur_len >= target_len {
-				return types.Data{kind = string, value = strings.clone(s, allocator)}, true
+				return types.Data{kind = string, value = s}, true
 			}
 			b := strings.builder_make(allocator)
 			strings.write_string(&b, s)

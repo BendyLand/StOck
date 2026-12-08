@@ -180,13 +180,9 @@ handle_assert_module_invoke :: proc(
 
 	case "assertSome", "isSome":
 		assert_msg(arity == 1 || arity == 2, "assertSome expects (opt[, msg])", vm, allocator)
-		if args[0].kind == types.ref {
-			if v, is_v := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Variant); is_v {
-				if variant_short_tag(v.tag) == "Some" && len(v.fields) == 1 {
-					push(vm, v.fields[0])
-					return false
-				}
-			}
+		if is_opt, is_some, payload := inspect_option_data(vm, args[0]); is_opt && is_some {
+			push(vm, payload)
+			return false
 		}
 		suf := format_opt_suffix(vm, args, 1, allocator)
 		msg := fmt.aprintf("assertSome failed: expected Some(_), got %s%s", format_data(vm, args[0], allocator), suf, allocator = allocator)
@@ -195,13 +191,9 @@ handle_assert_module_invoke :: proc(
 
 	case "assertNone", "isNone":
 		assert_msg(arity == 1 || arity == 2, "assertNone expects (opt[, msg])", vm, allocator)
-		if args[0].kind == types.ref {
-			if v, is_v := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Variant); is_v {
-				if variant_short_tag(v.tag) == "None" {
-					push(vm, types.data(nil, nil))
-					return false
-				}
-			}
+		if is_opt, is_some, _ := inspect_option_data(vm, args[0]); is_opt && !is_some {
+			push(vm, types.data(nil, nil))
+			return false
 		}
 		suf := format_opt_suffix(vm, args, 1, allocator)
 		msg := fmt.aprintf("assertNone failed: expected None, got %s%s", format_data(vm, args[0], allocator), suf, allocator = allocator)
@@ -210,13 +202,9 @@ handle_assert_module_invoke :: proc(
 
 	case "assertOk", "isOk":
 		assert_msg(arity == 1 || arity == 2, "assertOk expects (res[, msg])", vm, allocator)
-		if args[0].kind == types.ref {
-			if v, is_v := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Variant); is_v {
-				if is_res, is_ok := is_result_variant(v.tag); is_res && is_ok && len(v.fields) == 1 {
-					push(vm, v.fields[0])
-					return false
-				}
-			}
+		if is_res, is_ok, payload := inspect_result_data(vm, args[0]); is_res && is_ok {
+			push(vm, payload)
+			return false
 		}
 		suf := format_opt_suffix(vm, args, 1, allocator)
 		msg := fmt.aprintf("assertOk failed: expected Ok(_), got %s%s", format_data(vm, args[0], allocator), suf, allocator = allocator)
@@ -225,13 +213,9 @@ handle_assert_module_invoke :: proc(
 
 	case "assertErr", "isErr":
 		assert_msg(arity == 1 || arity == 2, "assertErr expects (res[, msg])", vm, allocator)
-		if args[0].kind == types.ref {
-			if v, is_v := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Variant); is_v {
-				if is_res, is_ok := is_result_variant(v.tag); is_res && !is_ok && len(v.fields) == 1 {
-					push(vm, v.fields[0])
-					return false
-				}
-			}
+		if is_res, is_ok, payload := inspect_result_data(vm, args[0]); is_res && !is_ok {
+			push(vm, payload)
+			return false
 		}
 		suf := format_opt_suffix(vm, args, 1, allocator)
 		msg := fmt.aprintf("assertErr failed: expected Err(_), got %s%s", format_data(vm, args[0], allocator), suf, allocator = allocator)
@@ -355,19 +339,16 @@ run_single_discovered_test :: proc(
 	// 2. Invoke `@test` target PC in a dedicated call frame
 	target_depth := len(state.frames)
 	sentinel_pc := len(state.program)
-	append(&state.frames, CallFrame{
-		return_pc = sentinel_pc,
-		ret_sp    = -1,
-		slots     = acquire_frame_slots(&state),
-	})
+	push_call_frame(&state, sentinel_pc)
 	state.pc = tc.pc
 	exec_vm_until(&state, target_depth, sentinel_pc, alloc)
 
 	// Unwind any leftover call frames cleanly if aborted mid-call
-	for len(state.frames) > target_depth {
-		f := builtin.pop(&state.frames)
-		delete(f.slots)
+	if len(state.frames) > target_depth {
+		state.locals_top = state.frames[target_depth].locals_base
+		resize(&state.frames, target_depth)
 	}
+	clear(&state.hoc_stack)
 	state.sp = 0
 	state.gc_inhibit = 0
 	flush_all_vm_outputs(&state)

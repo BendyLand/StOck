@@ -34,6 +34,13 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 		_ = raise_stack_overflow(vm, "value nesting", effective_call_depth_limit(vm), context.temp_allocator)
 		return 0
 	}
+	if _, short_tag, payload, has_p, is_u := unbox_adt_full(d); is_u {
+		h := fnv1a_bytes(transmute([]u8)short_tag)
+		if has_p {
+			h = mix_u64(h ~ hash_data(vm, payload))
+		}
+		return h
+	}
 	switch v in d.value {
 	case nil:
 		return 0x517cc1b727220a95
@@ -77,7 +84,7 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 			}
 			return h
 		case ^heap.Struct:
-			if fcsv_d, is_case := x.fields["$fields"]; is_case {
+			if fcsv_d, is_case := heap.struct_get(x, "$fields"); is_case {
 				h := fnv1a_bytes(transmute([]u8)x.type_name)
 				fcsv := utils.to_string(fcsv_d.value)
 				if fcsv != "" {
@@ -85,7 +92,7 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 					for idx := 0; idx <= len(fcsv); idx += 1 {
 						if idx == len(fcsv) || fcsv[idx] == ',' {
 							fname := fcsv[start:idx]
-							if fv, has_f := x.fields[fname]; has_f {
+							if fv, has_f := heap.struct_get(x, fname); has_f {
 								h = mix_u64(h ~ hash_data(vm, fv))
 							}
 							start = idx + 1
@@ -178,6 +185,18 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 		_ = raise_stack_overflow(vm, "value nesting", effective_call_depth_limit(vm), context.temp_allocator)
 		return false
 	}
+	if types.is_unboxed_adt(lhs.kind) || types.is_unboxed_adt(rhs.kind) {
+		if types.is_unboxed_option(lhs.kind) || types.is_unboxed_option(rhs.kind) {
+			oa, sa, pa := inspect_option_data(vm, lhs)
+			ob, sb, pb := inspect_option_data(vm, rhs)
+			if !oa || !ob || sa != sb do return false
+			return !sa || data_equals(vm, pa, pb)
+		}
+		ra, oka, pa := inspect_result_data(vm, lhs)
+		rb, okb, pb := inspect_result_data(vm, rhs)
+		if !ra || !rb || oka != okb do return false
+		return data_equals(vm, pa, pb)
+	}
 	if lhs.kind != rhs.kind {
 		return false
 	}
@@ -229,13 +248,21 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 		sb, is_sb := obj_b.(^heap.Struct)
 		if is_sa && is_sb {
 			// `case class` instances store `"$fields"` metadata and use structural equality!
-			_, case_a := sa.fields["$fields"]
-			_, case_b := sb.fields["$fields"]
-			if case_a && case_b && sa.type_name == sb.type_name && len(sa.fields) == len(sb.fields) {
-				for k, fva in sa.fields {
-					fvb, has_k := sb.fields[k]
-					if !has_k || !data_equals(vm, fva, fvb) {
+			_, case_a := heap.struct_get(sa, "$fields")
+			_, case_b := heap.struct_get(sb, "$fields")
+			if case_a && case_b && sa.type_name == sb.type_name && heap.struct_total_fields(sa) == heap.struct_total_fields(sb) {
+				for i in 0 ..< sa.count {
+					fvb, has_k := heap.struct_get(sb, sa.inline[i].name)
+					if !has_k || !data_equals(vm, sa.inline[i].val, fvb) {
 						return false
+					}
+				}
+				if len(sa.overflow) > 0 {
+					for k, fva in sa.overflow {
+						fvb, has_k := heap.struct_get(sb, k)
+						if !has_k || !data_equals(vm, fva, fvb) {
+							return false
+						}
 					}
 				}
 				return true
@@ -293,7 +320,60 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 	return false
 }
 
+format_i64_into_buf :: #force_inline proc(buf: ^[24]u8, v: i64) -> string {
+	if v == 0 {
+		buf[23] = '0'
+		return string(buf[23:24])
+	}
+	neg := v < 0
+	u: u64 = (~transmute(u64)v + 1) if neg else transmute(u64)v
+	pos := 24
+	for u > 0 {
+		pos -= 1
+		buf[pos] = u8('0' + (u % 10))
+		u /= 10
+	}
+	if neg {
+		pos -= 1
+		buf[pos] = '-'
+	}
+	return string(buf[pos:24])
+}
+
+SMALL_INT_DIGITS_1 :: "0123456789"
+SMALL_INT_DIGITS_2 :: "101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+
+format_i64_fast :: #force_inline proc(v: i64, allocator: mem.Allocator) -> string {
+	if v >= 0 && v < 10 {
+		d1 := SMALL_INT_DIGITS_1
+		return d1[v : v + 1]
+	}
+	if v >= 10 && v < 100 {
+		d2 := SMALL_INT_DIGITS_2
+		off := (v - 10) * 2
+		return d2[off : off + 2]
+	}
+	buf: [24]u8
+	s := format_i64_into_buf(&buf, v)
+	out := make([]u8, len(s), allocator)
+	copy(out, s)
+	return string(out)
+}
+
 format_data :: proc(vm: ^VM, val: types.Data, allocator: mem.Allocator) -> string {
+	if !types.is_unboxed_adt(val.kind) {
+		switch v in val.value {
+		case string:
+			return v
+		case i64:
+			return format_i64_fast(v, allocator)
+		case bool:
+			return "true" if v else "false"
+		case nil:
+			return "()"
+		case f64, rune, types.ref:
+		}
+	}
 	b := strings.builder_make(allocator)
 	format_data_into(vm, &b, val, allocator)
 	return strings.to_string(b)
@@ -308,38 +388,51 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 		strings.write_string(b, "...")
 		return
 	}
+	if _, short_tag, payload, has_p, is_u := unbox_adt_full(val); is_u {
+		if !has_p {
+			strings.write_string(b, short_tag)
+			return
+		}
+		strings.write_string(b, short_tag)
+		strings.write_byte(b, '(')
+		format_data_into(vm, b, payload, allocator)
+		strings.write_byte(b, ')')
+		return
+	}
 	switch v in val.value {
 	case nil:
-		strings.write_string(b, strings.clone("()", allocator))
+		strings.write_string(b, "()")
 		return
 	case string:
-		strings.write_string(b, strings.clone(v, allocator))
+		strings.write_string(b, v)
 		return
 	case i64:
-		strings.write_string(b, fmt.aprintf("%d", v, allocator = allocator))
+		ibuf: [24]u8
+		strings.write_string(b, format_i64_into_buf(&ibuf, v))
 		return
 	case f64:
 		if math.is_nan(v) {
-			strings.write_string(b, strings.clone("NaN", allocator))
+			strings.write_string(b, "NaN")
 			return
 		}
 		if math.is_inf(v, 1) {
-			strings.write_string(b, strings.clone("Infinity", allocator))
+			strings.write_string(b, "Infinity")
 			return
 		}
 		if math.is_inf(v, -1) {
-			strings.write_string(b, strings.clone("-Infinity", allocator))
+			strings.write_string(b, "-Infinity")
 			return
 		}
 		raw := fmt.aprintf("%v", v, allocator = allocator)
 		if !strings.contains_any(raw, ".eE") {
-			strings.write_string(b, fmt.aprintf("%s.0", raw, allocator = allocator))
+			strings.write_string(b, raw)
+			strings.write_string(b, ".0")
 			return
 		}
 		strings.write_string(b, raw)
 		return
 	case bool:
-		strings.write_string(b, strings.clone("true" if v else "false", allocator))
+		strings.write_string(b, "true" if v else "false")
 		return
 	case rune:
 		buf := [1]rune{v}
@@ -403,38 +496,44 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 			fmt.sbprint(b, ")")
 			return
 		case ^heap.Struct:
-			p_key := fmt.aprintf("%s.$get$toString", x.type_name, allocator = allocator)
-			if pc_addr, has_p := vm.methods[p_key]; has_p {
+			if pc_addr, has_p := lookup_method_pc(vm, x.type_name, ".$get$toString", ""); has_p {
 				if custom, ok_c := eval_method_sync(vm, pc_addr, val, allocator); ok_c && custom.kind == string {
 					strings.write_string(b, utils.to_string(custom.value))
 					return
 				}
 			}
-			m_key := fmt.aprintf("%s.toString", x.type_name, allocator = allocator)
-			if pc_addr, has_m := vm.methods[m_key]; has_m {
+			if pc_addr, has_m := lookup_method_pc(vm, x.type_name, ".toString", ""); has_m {
 				if custom, ok_c := eval_method_sync(vm, pc_addr, val, allocator); ok_c && custom.kind == string {
 					strings.write_string(b, utils.to_string(custom.value))
 					return
 				}
 			}
-			if fcsv_data, is_case := x.fields["$fields"]; is_case {
+			if fcsv_data, is_case := heap.struct_get(x, "$fields"); is_case {
 				fcsv := utils.to_string(fcsv_data.value)
-				fmt.sbprintf(b, "%s(", short_type_name(x.type_name))
+				strings.write_string(b, short_type_name(x.type_name))
+				strings.write_byte(b, '(')
 				if fcsv != "" {
-					fnames := strings.split(fcsv, ",", allocator)
-					for fname, idx in fnames {
-						if idx > 0 {
-							fmt.sbprint(b, ", ")
-						}
-						if fv, has_f := x.fields[fname]; has_f {
-							format_data_into(vm, b, fv, allocator)
+					start := 0
+					idx := 0
+					for pos := 0; pos <= len(fcsv); pos += 1 {
+						if pos == len(fcsv) || fcsv[pos] == ',' {
+							fname := fcsv[start:pos]
+							if idx > 0 {
+								strings.write_string(b, ", ")
+							}
+							if fv, has_f := heap.struct_get(x, fname); has_f {
+								format_data_into(vm, b, fv, allocator)
+							}
+							idx += 1
+							start = pos + 1
 						}
 					}
 				}
-				fmt.sbprint(b, ")")
+				strings.write_byte(b, ')')
 				return
 			}
-			strings.write_string(b, fmt.aprintf("%s(...)", short_type_name(x.type_name), allocator = allocator))
+			strings.write_string(b, short_type_name(x.type_name))
+			strings.write_string(b, "(...)")
 			return
 		case ^heap.List:
 			fmt.sbprint(b, "List(")

@@ -110,9 +110,7 @@ handle_path_or_fs_module_get_member :: proc(vm: ^VM, tag: string, member: string
 	case "SeekFrom#Module":
 		switch member {
 		case "Start", "Current", "End":
-			v := new(heap.Variant)
-			v.tag = fmt.aprintf("SeekFrom#%s", member, allocator = allocator)
-			v.fields = make([dynamic]types.Data, 0)
+			v := alloc_variant_raw(vm, fmt.aprintf("SeekFrom#%s", member, allocator = allocator), 0)
 			id := alloc_heap_obj(vm, v)
 			push(vm, types.data(types.ref(id), nil))
 			return false
@@ -273,8 +271,8 @@ alloc_file_handle_obj :: proc(vm: ^VM, f: ^os.File, path: string, mode: string) 
 	fh.path = strings.clone(path, heap_alloc)
 	fh.mode = strings.clone(mode, heap_alloc)
 	fh.closed = false
-	fh.buf = make([dynamic]u8, 0, 0, heap_alloc)
-	fh.buf_pos = 0
+	fh.chunk = nil
+	fh.chunk_pos = 0
 	id := alloc_heap_obj(vm, fh)
 	return fh, types.data(types.ref(id), nil)
 }
@@ -287,8 +285,8 @@ file_handle_close_internal :: proc(fh: ^heap.FileHandle) -> os.Error {
 	err := os.close(fh.file)
 	fh.file = nil
 	fh.closed = true
-	clear(&fh.buf)
-	fh.buf_pos = 0
+	fh.chunk = nil
+	fh.chunk_pos = 0
 	return err
 }
 
@@ -341,85 +339,83 @@ parse_seek_whence :: proc(vm: ^VM, d: types.Data) -> (io.Seek_From, bool) {
 	return .Start, false
 }
 
-file_ensure_buf :: proc(fh: ^heap.FileHandle, min_bytes: int) -> (bool, os.Error) {
-	for (len(fh.buf) - fh.buf_pos) < min_bytes {
-		if fh.buf_pos >= 4096 {
-			rem := len(fh.buf) - fh.buf_pos
-			if rem > 0 {
-				copy(fh.buf[:rem], fh.buf[fh.buf_pos:])
-			}
-			resize(&fh.buf, rem)
-			fh.buf_pos = 0
-		}
-		tmp: [65536]u8
-		n, rerr := os.read(fh.file, tmp[:])
-		if n > 0 {
-			append(&fh.buf, ..tmp[:n])
-		}
-		if rerr != nil {
-			if rerr == .EOF || rerr == .Broken_Pipe {
-				break
-			}
-			return false, rerr
-		}
-		if n == 0 {
-			break
-		}
+// Allocates a fresh 64 KiB read chunk directly in the VM's persistent arena so
+// lines inside the chunk can be returned as zero-copy `{ptr, len}` string views.
+file_refill_chunk :: proc(fh: ^heap.FileHandle, allocator: mem.Allocator) -> (bool, os.Error) {
+	buf := make([]u8, 65536, allocator)
+	n, rerr := os.read(fh.file, buf)
+	if n > 0 {
+		fh.chunk = buf[:n]
+		fh.chunk_pos = 0
+		return true, nil
 	}
-	return (len(fh.buf) - fh.buf_pos) >= min_bytes, nil
+	fh.chunk = nil
+	fh.chunk_pos = 0
+	if rerr != nil && rerr != .EOF && rerr != .Broken_Pipe {
+		return false, rerr
+	}
+	return false, nil
 }
 
 file_read_line_opt :: proc(fh: ^heap.FileHandle, allocator: mem.Allocator) -> (string, bool, os.Error) {
-	has_b, err := file_ensure_buf(fh, 1)
-	if err != nil {
-		return "", false, err
-	}
-	if !has_b {
-		return "", false, nil
-	}
-	scan := fh.buf_pos
-	for {
-		for scan < len(fh.buf) {
-			if fh.buf[scan] == '\n' {
-				end := scan
-				if end > fh.buf_pos && fh.buf[end - 1] == '\r' {
-					end -= 1
-				}
-				line := strings.clone_from_bytes(fh.buf[fh.buf_pos:end], allocator)
-				fh.buf_pos = scan + 1
-				return line, true, nil
-			}
-			scan += 1
+	if fh.chunk_pos >= len(fh.chunk) {
+		has_b, err := file_refill_chunk(fh, allocator)
+		if err != nil {
+			return "", false, err
 		}
-		want := (len(fh.buf) - fh.buf_pos) + 1
-		// `file_ensure_buf` may compact the buffer (shifting data left and resetting
-		// `buf_pos`), so keep the scan position relative to `buf_pos` across the refill.
-		scanned := scan - fh.buf_pos
-		more, merr := file_ensure_buf(fh, want)
-		scan = fh.buf_pos + scanned
+		if !has_b {
+			return "", false, nil
+		}
+	}
+
+	// Zero-copy fast path: newline lies within the current 64 KiB arena chunk.
+	rem := fh.chunk[fh.chunk_pos:]
+	if nl := strings.index_byte(string(rem), '\n'); nl >= 0 {
+		end := fh.chunk_pos + nl
+		if end > fh.chunk_pos && fh.chunk[end - 1] == '\r' {
+			end -= 1
+		}
+		line := string(fh.chunk[fh.chunk_pos:end])
+		fh.chunk_pos += nl + 1
+		return line, true, nil
+	}
+
+	// Slow path: line straddles a 64 KiB chunk boundary (or reaches EOF without `\n`).
+	acc := make([dynamic]u8, 0, len(rem) + 128, allocator)
+	append(&acc, ..rem)
+	fh.chunk_pos = len(fh.chunk)
+	for {
+		more, merr := file_refill_chunk(fh, allocator)
 		if merr != nil {
 			return "", false, merr
 		}
 		if !more {
-			end := len(fh.buf)
-			if end > fh.buf_pos && fh.buf[end - 1] == '\r' {
-				end -= 1
+			if len(acc) > 0 && acc[len(acc) - 1] == '\r' {
+				resize(&acc, len(acc) - 1)
 			}
-			line := strings.clone_from_bytes(fh.buf[fh.buf_pos:end], allocator)
-			fh.buf_pos = len(fh.buf)
-			return line, true, nil
+			return string(acc[:]), true, nil
 		}
+		if nl := strings.index_byte(string(fh.chunk), '\n'); nl >= 0 {
+			append(&acc, ..fh.chunk[:nl])
+			fh.chunk_pos = nl + 1
+			if len(acc) > 0 && acc[len(acc) - 1] == '\r' {
+				resize(&acc, len(acc) - 1)
+			}
+			return string(acc[:]), true, nil
+		}
+		append(&acc, ..fh.chunk)
+		fh.chunk_pos = len(fh.chunk)
 	}
 }
 
 file_read_all_bytes :: proc(fh: ^heap.FileHandle, allocator: mem.Allocator) -> ([]u8, os.Error) {
 	out := make([dynamic]u8, 0, 256, allocator)
-	if fh.buf_pos < len(fh.buf) {
-		append(&out, ..fh.buf[fh.buf_pos:])
-		clear(&fh.buf)
-		fh.buf_pos = 0
+	if fh.chunk_pos < len(fh.chunk) {
+		append(&out, ..fh.chunk[fh.chunk_pos:])
+		fh.chunk = nil
+		fh.chunk_pos = 0
 	}
-	tmp: [4096]u8
+	tmp: [16384]u8
 	for {
 		n, rerr := os.read(fh.file, tmp[:])
 		if n > 0 {
@@ -561,7 +557,7 @@ handle_file_invoke_method :: proc(
 				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, serr, fh.path, allocator)))
 				return false
 			}
-			buffered := i64(len(fh.buf) - fh.buf_pos)
+			buffered := i64(len(fh.chunk) - fh.chunk_pos)
 			push(vm, alloc_ok_variant(vm, types.data(pos - buffered, nil)))
 			return false
 		case "size":
@@ -601,11 +597,11 @@ handle_file_invoke_method :: proc(
 			}
 			out := make([]u8, max_n, allocator)
 			copied := 0
-			avail := len(fh.buf) - fh.buf_pos
+			avail := len(fh.chunk) - fh.chunk_pos
 			if avail > 0 {
 				take := min(max_n, avail)
-				copy(out[:take], fh.buf[fh.buf_pos : fh.buf_pos + take])
-				fh.buf_pos += take
+				copy(out[:take], fh.chunk[fh.chunk_pos : fh.chunk_pos + take])
+				fh.chunk_pos += take
 				copied += take
 			}
 			if copied < max_n {
@@ -649,8 +645,8 @@ handle_file_invoke_method :: proc(
 			return false
 		case "seek":
 			off := utils.to_int(args[0].value)
-			clear(&fh.buf)
-			fh.buf_pos = 0
+			fh.chunk = nil
+			fh.chunk_pos = 0
 			new_pos, serr := os.seek(fh.file, off, .Start)
 			if serr != nil {
 				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, serr, fh.path, allocator)))
@@ -678,10 +674,10 @@ handle_file_invoke_method :: proc(
 			return false
 		}
 		if whence == .Current {
-			off -= i64(len(fh.buf) - fh.buf_pos)
+			off -= i64(len(fh.chunk) - fh.chunk_pos)
 		}
-		clear(&fh.buf)
-		fh.buf_pos = 0
+		fh.chunk = nil
+		fh.chunk_pos = 0
 		new_pos, serr := os.seek(fh.file, off, whence)
 		if serr != nil {
 			push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, serr, fh.path, allocator)))
@@ -700,36 +696,32 @@ handle_file_invoke_method :: proc(
 // ============================================================================
 
 alloc_file_stat_struct :: proc(vm: ^VM, fi: os.File_Info, allocator: mem.Allocator) -> types.Data {
-	s := new(heap.Struct)
-	s.type_name = "FileStat"
-	s.fields = make(map[string]types.Data)
-	s.fields["$fields"] = types.Data{kind = string, value = "name,path,size,modifiedUnixMs,isDir,isFile,isSymlink,mode"}
-
+	s := alloc_struct_raw(vm, "FileStat")
 	mod_ms := time.to_unix_nanoseconds(fi.modification_time) / 1_000_000
-	s.fields["name"] = types.Data{kind = string, value = strings.clone(fi.name, allocator)}
-	s.fields["path"] = types.Data{kind = string, value = strings.clone(fi.fullpath, allocator)}
-	s.fields["size"] = types.data(i64(fi.size), nil)
-	s.fields["modifiedUnixMs"] = types.data(mod_ms, nil)
-	s.fields["isDir"] = types.data(fi.type == .Directory, nil)
-	s.fields["isFile"] = types.data(fi.type == .Regular, nil)
-	s.fields["isSymlink"] = types.data(fi.type == .Symlink, nil)
-	s.fields["mode"] = types.data(i64(transmute(u32)fi.mode), nil)
+	s.inline[0] = {"$fields", types.Data{kind = string, value = "name,path,size,modifiedUnixMs,isDir,isFile,isSymlink,mode"}}
+	s.inline[1] = {"name", types.Data{kind = string, value = strings.clone(fi.name, allocator)}}
+	s.inline[2] = {"path", types.Data{kind = string, value = strings.clone(fi.fullpath, allocator)}}
+	s.inline[3] = {"size", types.data(i64(fi.size), nil)}
+	s.inline[4] = {"modifiedUnixMs", types.data(mod_ms, nil)}
+	s.inline[5] = {"isDir", types.data(fi.type == .Directory, nil)}
+	s.inline[6] = {"isFile", types.data(fi.type == .Regular, nil)}
+	s.inline[7] = {"isSymlink", types.data(fi.type == .Symlink, nil)}
+	s.inline[8] = {"mode", types.data(i64(transmute(u32)fi.mode), nil)}
+	s.count = 9
 
 	id := alloc_heap_obj(vm, s)
 	return types.data(types.ref(id), nil)
 }
 
 alloc_dir_entry_struct :: proc(vm: ^VM, fi: os.File_Info, entry_path: string, allocator: mem.Allocator) -> types.Data {
-	s := new(heap.Struct)
-	s.type_name = "DirEntry"
-	s.fields = make(map[string]types.Data)
-	s.fields["$fields"] = types.Data{kind = string, value = "name,path,isDir,isFile,isSymlink"}
-
-	s.fields["name"] = types.Data{kind = string, value = strings.clone(fi.name, allocator)}
-	s.fields["path"] = types.Data{kind = string, value = strings.clone(entry_path, allocator)}
-	s.fields["isDir"] = types.data(fi.type == .Directory, nil)
-	s.fields["isFile"] = types.data(fi.type == .Regular, nil)
-	s.fields["isSymlink"] = types.data(fi.type == .Symlink, nil)
+	s := alloc_struct_raw(vm, "DirEntry")
+	s.inline[0] = {"$fields", types.Data{kind = string, value = "name,path,isDir,isFile,isSymlink"}}
+	s.inline[1] = {"name", types.Data{kind = string, value = strings.clone(fi.name, allocator)}}
+	s.inline[2] = {"path", types.Data{kind = string, value = strings.clone(entry_path, allocator)}}
+	s.inline[3] = {"isDir", types.data(fi.type == .Directory, nil)}
+	s.inline[4] = {"isFile", types.data(fi.type == .Regular, nil)}
+	s.inline[5] = {"isSymlink", types.data(fi.type == .Symlink, nil)}
+	s.count = 6
 
 	id := alloc_heap_obj(vm, s)
 	return types.data(types.ref(id), nil)

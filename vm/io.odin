@@ -94,13 +94,9 @@ destroy_vm_io :: proc(vm: ^VM) {
 }
 
 alloc_io_variant :: proc(vm: ^VM, tag: string, stream_idx: int = -1) -> types.Data {
-	v := new(heap.Variant)
-	v.tag = tag
+	v := alloc_variant_raw(vm, tag, 1 if stream_idx >= 0 else 0)
 	if stream_idx >= 0 {
-		v.fields = make([dynamic]types.Data, 1)
 		v.fields[0] = types.data(i64(stream_idx), nil)
-	} else {
-		v.fields = make([dynamic]types.Data, 0)
 	}
 	id := alloc_heap_obj(vm, v)
 	return types.data(types.ref(id), nil)
@@ -458,6 +454,7 @@ format_ansi_styled :: proc(text: string, style_spec: string, allocator: mem.Allo
 }
 
 coerce_printf_int :: proc(d: types.Data) -> i64 {
+	if types.is_unboxed_adt(d.kind) do return 0
 	#partial switch v in d.value {
 	case i64:
 		return v
@@ -472,6 +469,7 @@ coerce_printf_int :: proc(d: types.Data) -> i64 {
 }
 
 coerce_printf_float :: proc(d: types.Data) -> f64 {
+	if types.is_unboxed_adt(d.kind) do return 0.0
 	#partial switch v in d.value {
 	case f64:
 		return v

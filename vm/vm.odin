@@ -1,5 +1,6 @@
 package vm
 
+import "base:builtin"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -14,13 +15,17 @@ import "../types"
 import "../utils"
 
 STACK_LIMIT :: 4096
+VariantObj :: heap.Variant
+StructObj :: heap.Struct
 
 CallFrame :: struct {
-	return_pc: int,
-	ret_sp:    int,
-	slots:     [dynamic]types.Data,
-	env:       ^heap.Closure,
-	env_ref:   i64,
+	return_pc:   int,
+	ret_sp:      int,
+	locals_base: int,
+	locals_len:  int,
+	hoc_idx:     int,
+	env:         ^heap.Closure,
+	env_ref:     i64,
 	// pc + 1 of the instruction in the caller frame that re-entered the
 	// interpreter from native code (0 = not a native re-entry). Used for backtraces.
 	native_caller_pc: int,
@@ -63,11 +68,14 @@ VM :: struct {
 	const_cache:           []types.Data,
 	const_cached:          []bool,
 	const_cacheable:       []u8, // 0 = unknown, 1 = cacheable, 2 = non-cacheable
-	slot_pool:             [dynamic][dynamic]types.Data,
+	locals:                [dynamic]types.Data,
+	locals_top:            int,
+	hoc_stack:             [dynamic]HocState,
+	pinned_refs:           [dynamic]i64,
+	variant_pool:          [dynamic]^VariantObj,
+	struct_pool:           [dynamic]^StructObj,
 	gc_marked:             [dynamic]bool,
 	gc_worklist:           [dynamic]i64,
-	none_singleton:        types.Data,
-	has_none_singleton:    bool,
 	decoded:               []DecodedInst,
 	profile_vm:            bool,
 	gc_runs:               i64,
@@ -75,19 +83,50 @@ VM :: struct {
 	op_counts:             [82]i64,
 }
 
-acquire_frame_slots :: #force_inline proc(vm: ^VM) -> [dynamic]types.Data {
-	n := len(vm.slot_pool)
-	if n > 0 {
-		s := vm.slot_pool[n - 1]
-		resize(&vm.slot_pool, n - 1)
-		clear(&s)
-		return s
-	}
-	return make([dynamic]types.Data, 0, 8)
+push_call_frame :: #force_inline proc(
+	vm: ^VM,
+	return_pc: int,
+	env: ^heap.Closure = nil,
+	env_ref: i64 = 0,
+	native_caller_pc: int = 0,
+	hoc_idx: int = 0,
+) {
+	append(&vm.frames, CallFrame{
+		return_pc        = return_pc,
+		ret_sp           = -1,
+		locals_base      = vm.locals_top,
+		locals_len       = 0,
+		hoc_idx          = hoc_idx,
+		env              = env,
+		env_ref          = env_ref,
+		native_caller_pc = native_caller_pc,
+	})
 }
 
-release_frame_slots :: #force_inline proc(vm: ^VM, s: [dynamic]types.Data) {
-	append(&vm.slot_pool, s)
+pop_call_frame :: #force_inline proc(vm: ^VM) -> CallFrame {
+	f := builtin.pop(&vm.frames)
+	vm.locals_top = f.locals_base
+	return f
+}
+
+frame_store_local :: #force_inline proc(vm: ^VM, slot: int, val: types.Data) {
+	frame := &vm.frames[len(vm.frames) - 1]
+	idx := frame.locals_base + slot
+	if slot < frame.locals_len {
+		vm.locals[idx] = val
+		return
+	}
+	needed_top := idx + 1
+	old_top := vm.locals_top
+	if needed_top > len(vm.locals) {
+		resize(&vm.locals, max(needed_top, max(256, len(vm.locals) * 2)))
+	}
+	for k in old_top ..< idx {
+		vm.locals[k] = types.Data{}
+	}
+	vm.locals[idx] = val
+	frame.locals_len = slot + 1
+	vm.locals_top = needed_top
 }
 
 lookup_method_pc :: #force_inline proc(vm: ^VM, p1, p2, p3: string) -> (int, bool) {
@@ -152,6 +191,37 @@ pop_call_args :: #force_inline proc(
 	return receiver, args
 }
 
+alloc_struct_raw :: #force_inline proc(vm: ^VM, type_name: string) -> ^heap.Struct {
+	s: ^heap.Struct
+	if len(vm.struct_pool) > 0 {
+		s = builtin.pop(&vm.struct_pool)
+	} else {
+		s = new(heap.Struct)
+	}
+	s.type_name = type_name
+	s.has_refs = false
+	s.count = 0
+	return s
+}
+
+alloc_variant_raw :: #force_inline proc(vm: ^VM, tag: string, arity: int) -> ^heap.Variant {
+	v: ^heap.Variant
+	if n := len(vm.variant_pool); n > 0 {
+		v = builtin.pop(&vm.variant_pool)
+	} else {
+		v = new(heap.Variant)
+	}
+	v.tag = tag
+	if arity <= 2 {
+		v.fields = v.inline[:arity]
+		v.owns_fields = false
+	} else {
+		v.fields = make([]types.Data, arity)
+		v.owns_fields = true
+	}
+	return v
+}
+
 alloc_heap_obj :: #force_inline proc(vm: ^VM, obj: heap.Object) -> i64 {
 	if n_free := len(vm.heap.free_ids); n_free > 0 {
 		id := vm.heap.free_ids[n_free - 1]
@@ -190,14 +260,10 @@ destroy_vm_state :: proc(vm: ^VM) {
 		delete(vm.captured_stdout)
 		vm.captured_stdout = {}
 	}
-	for &f in vm.frames {
-		delete(f.slots)
-	}
 	delete(vm.frames)
-	for s in vm.slot_pool {
-		delete(s)
-	}
-	delete(vm.slot_pool)
+	delete(vm.locals)
+	delete(vm.hoc_stack)
+	delete(vm.pinned_refs)
 	delete(vm.const_cache)
 	delete(vm.const_cached)
 	delete(vm.const_cacheable)
@@ -206,21 +272,32 @@ destroy_vm_state :: proc(vm: ^VM) {
 	delete(vm.gc_worklist)
 	delete(vm.symbols)
 	free_all_vm_heap_objects(vm)
+	for v in vm.variant_pool {
+		free(v)
+	}
+	delete(vm.variant_pool)
+	for s in vm.struct_pool {
+		free(s)
+	}
+	delete(vm.struct_pool)
 	delete(vm.heap.slots)
 	delete(vm.heap.free_ids)
 	delete(vm.temp_roots)
 	delete(vm.memory)
 	delete(vm.stack)
 	vm.frames = {}
-	vm.slot_pool = {}
+	vm.locals = {}
+	vm.locals_top = 0
+	vm.hoc_stack = {}
+	vm.pinned_refs = {}
 	vm.const_cache = nil
 	vm.const_cached = nil
 	vm.const_cacheable = nil
 	vm.decoded = nil
 	vm.gc_marked = {}
 	vm.gc_worklist = {}
-	vm.has_none_singleton = false
-	vm.none_singleton = {}
+	vm.variant_pool = {}
+	vm.struct_pool = {}
 	vm.symbols = {}
 	vm.heap.slots = {}
 	vm.heap.free_ids = {}
@@ -280,14 +357,7 @@ invoke_pc_sync :: proc(
 	for a in args {
 		push(vm, a)
 	}
-	append(&vm.frames, CallFrame{
-		return_pc        = sentinel_pc,
-		ret_sp           = -1,
-		slots            = acquire_frame_slots(vm),
-		env              = env,
-		env_ref          = env_ref,
-		native_caller_pc = saved_pc + 1,
-	})
+	push_call_frame(vm, sentinel_pc, env, env_ref, saved_pc + 1)
 	vm.pc = target_pc
 	exec_vm_until(vm, target_depth, sentinel_pc, allocator)
 	vm.pc = saved_pc
@@ -312,7 +382,7 @@ eval_callable_sync :: proc(
 
 	effective_args := args
 	if len(args) == 1 && args[0].kind == types.ref {
-		expected_arity := closure_param_arity(vm, int(closure.func_pc))
+		expected_arity := get_closure_arity_cached(vm, closure)
 		if expected_arity > 1 {
 			if tv, is_tv := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Variant); is_tv && tv.tag == "$Tuple" && len(tv.fields) == expected_arity {
 				effective_args = tv.fields[:]
@@ -341,15 +411,20 @@ init_vm_core :: proc(vm: ^VM) {
 	vm.heap.live_count = 0
 	vm.temp_roots = make([dynamic]types.Data, 0, 32)
 	vm.gc_threshold = INITIAL_GC_THRESHOLD
-	vm.frames = make([dynamic]CallFrame, 0, 32)
-	vm.slot_pool = make([dynamic][dynamic]types.Data, 0, 32)
+	vm.frames = make([dynamic]CallFrame, 0, 64)
+	vm.locals = make([dynamic]types.Data, 256)
+	vm.locals_top = 0
+	vm.hoc_stack = make([dynamic]HocState, 0, 16)
+	vm.pinned_refs = make([dynamic]i64, 0, 16)
+	vm.variant_pool = make([dynamic]^heap.Variant, 0, 64)
+	vm.struct_pool = make([dynamic]^heap.Struct, 0, 64)
 	if len(vm.const_pool) > 0 {
 		vm.const_cache = make([]types.Data, len(vm.const_pool))
 		vm.const_cached = make([]bool, len(vm.const_pool))
 		vm.const_cacheable = make([]u8, len(vm.const_pool))
 	}
 	decode_program(vm)
-	append(&vm.frames, CallFrame{return_pc = -1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+	push_call_frame(vm, -1)
 	if prof, found := os.lookup_env_alloc("STOCK_PROFILE_VM", context.temp_allocator); found && prof != "" && prof != "0" {
 		vm.profile_vm = true
 	}

@@ -17,14 +17,88 @@ import "../utils"
 // Pre-Decoded Contiguous Bytecode & Inline Fast-Path Interpreter Loop
 // ============================================================================
 
+// Synthesized superinstruction opcodes (values >= 128; 0..81 mirror `ops.OpCode`).
+SUPER_STORE_LOCAL_MARK            :: u8(128)
+SUPER_PUSH_STORE_LOCAL            :: u8(129)
+SUPER_LOAD_LOCAL_2                :: u8(130)
+SUPER_LOAD_LOCAL_PUSH             :: u8(131)
+SUPER_LOAD_LOCAL_GET_MEMBER       :: u8(132)
+SUPER_INC_LOCAL_IMM               :: u8(133)
+SUPER_LOAD_LOCAL_ADD_IMM          :: u8(134)
+SUPER_LOCAL_CMP_IMM_JUMPIFNOT     :: u8(135)
+SUPER_CMP_JUMPIFNOT               :: u8(136)
+SUPER_MATCH_TAG_JUMPIFNOT         :: u8(137)
+SUPER_DUP_MATCH_TAG_JUMPIFNOT     :: u8(138)
+SUPER_DUP_GET_VARIANT_STORE_LOCAL :: u8(139)
+SUPER_PUSH_ZERO_MAKE_VARIANT      :: u8(140)
+SUPER_MAKE_VARIANT_1              :: u8(141)
+SUPER_PUSH_ZERO_MAKE_CLOSURE      :: u8(142)
+
 DecodedInst :: struct {
+	dop:           u8,
 	op:            ops.OpCode,
+	cmp_op:        ops.OpCode,
+	fused_steps:   u8,
 	has_sharp_tag: bool,
 	arity:         i32,
 	sym_slot:      i32,
+	aux_slot:      i32,
+	jump_pc:       i32,
+	cached_slot:   i32,
 	int_op:        i64,
+	aux_imm:       i64,
+	cached_ref:    i64,
 	str_op:        string,
+	cached_type:   string,
 	val_op:        types.Data,
+}
+
+is_cmp_opcode :: #force_inline proc(op: ops.OpCode) -> bool {
+	#partial switch op {
+	case .Lt, .Le, .Gt, .Ge, .Eq, .Neq:
+		return true
+	}
+	return false
+}
+
+eval_i64_cmp :: #force_inline proc(a, b: i64, op: ops.OpCode) -> bool {
+	#partial switch op {
+	case .Lt:  return a < b
+	case .Le:  return a <= b
+	case .Gt:  return a > b
+	case .Ge:  return a >= b
+	case .Eq:  return a == b
+	case .Neq: return a != b
+	}
+	return false
+}
+
+eval_match_tag_fast :: #force_inline proc(vm: ^VM, target: types.Data, expected: string, has_sharp: bool) -> (matched: bool, ok: bool) {
+	if full_tag, _, _, _, is_u := unbox_adt_full(target); is_u {
+		return match_variant_tag(full_tag, expected, has_sharp), true
+	}
+	if target.kind == types.ref {
+		obj := heap_at(vm, i64(target.value.(types.ref)))
+		if v, is_v := obj.(^heap.Variant); is_v {
+			return match_variant_tag(v.tag, expected, has_sharp), true
+		}
+		if st, is_st := obj.(^heap.Struct); is_st {
+			return st.type_name == expected || short_type_name(st.type_name) == expected, true
+		}
+	}
+	return false, false
+}
+
+can_fuse_span :: #force_inline proc(is_target: []bool, start, count: int) -> bool {
+	if start + count > len(is_target) {
+		return false
+	}
+	for k in 1 ..< count {
+		if is_target[start + k] {
+			return false
+		}
+	}
+	return true
 }
 
 lookup_method_pc4 :: #force_inline proc(vm: ^VM, p1, p2, p3, p4: string) -> (int, bool) {
@@ -54,8 +128,11 @@ decode_program :: proc(vm: ^VM) {
 	for i in 0 ..< n {
 		instr := vm.program[i]
 		di := DecodedInst {
-			op       = instr.opcode,
-			sym_slot = -1,
+			dop         = u8(instr.opcode),
+			op          = instr.opcode,
+			fused_steps = 1,
+			sym_slot    = -1,
+			cached_slot = -1,
 		}
 		if op_data, has_op := instr.operand.?; has_op {
 			di.val_op = op_data
@@ -81,6 +158,180 @@ decode_program :: proc(vm: ^VM) {
 		}
 		dec[i] = di
 	}
+
+	// Collect all control-flow & callable entry targets so superinstruction fusion
+	// never spans across an interior jump/call/closure target PC.
+	is_target := make([]bool, n, context.temp_allocator)
+	is_target[0] = true
+	for _, pc in vm.methods {
+		if pc >= 0 && pc < n {
+			is_target[pc] = true
+		}
+	}
+	for ce in vm.const_pool {
+		if ce.kind == .Closure && ce.func_pc >= 0 && int(ce.func_pc) < n {
+			is_target[int(ce.func_pc)] = true
+		}
+	}
+	for i in 0 ..< n {
+		#partial switch dec[i].op {
+		case .Jump, .JumpIf, .JumpIfNot, .Call, .MakeClosure:
+			t := int(dec[i].int_op)
+			if t >= 0 && t < n {
+				is_target[t] = true
+			}
+		}
+	}
+
+	// Synthesize superinstructions at basic-block boundaries. Interior `dec[i+1..]`
+	// entries remain untouched so any non-fast-path fallback executes 100% faithfully.
+	i := 0
+	for i < n {
+		// 4-instruction fusions
+		if can_fuse_span(is_target, i, 4) {
+			if dec[i].op == .LoadLocal && dec[i].int_op >= 0 &&
+			   dec[i + 1].op == .Push && dec[i + 1].val_op.kind == i64 {
+				imm := dec[i + 1].val_op.value.(i64)
+				if (dec[i + 2].op == .Add || (dec[i + 2].op == .Sub && imm != min(i64))) &&
+				   dec[i + 3].op == .StoreLocal && dec[i + 3].int_op == dec[i].int_op {
+					dec[i].dop = SUPER_INC_LOCAL_IMM
+					dec[i].aux_imm = imm if dec[i + 2].op == .Add else -imm
+					dec[i].fused_steps = 4
+					i += 4
+					continue
+				}
+				if is_cmp_opcode(dec[i + 2].op) && dec[i + 3].op == .JumpIfNot {
+					dec[i].dop = SUPER_LOCAL_CMP_IMM_JUMPIFNOT
+					dec[i].aux_imm = imm
+					dec[i].cmp_op = dec[i + 2].op
+					dec[i].jump_pc = i32(dec[i + 3].int_op)
+					dec[i].fused_steps = 4
+					i += 4
+					continue
+				}
+			}
+		}
+
+		// 3-instruction fusions
+		if can_fuse_span(is_target, i, 3) {
+			if dec[i].op == .LoadLocal && dec[i].int_op >= 0 &&
+			   dec[i + 1].op == .Push && dec[i + 1].val_op.kind == i64 {
+				imm := dec[i + 1].val_op.value.(i64)
+				if dec[i + 2].op == .Add || (dec[i + 2].op == .Sub && imm != min(i64)) {
+					dec[i].dop = SUPER_LOAD_LOCAL_ADD_IMM
+					dec[i].aux_imm = imm if dec[i + 2].op == .Add else -imm
+					dec[i].fused_steps = 3
+					i += 3
+					continue
+				}
+			}
+			if dec[i].op == .Dup && dec[i + 1].op == .MatchTag && dec[i + 2].op == .JumpIfNot {
+				dec[i].dop = SUPER_DUP_MATCH_TAG_JUMPIFNOT
+				dec[i].str_op = dec[i + 1].str_op
+				dec[i].has_sharp_tag = dec[i + 1].has_sharp_tag
+				dec[i].jump_pc = i32(dec[i + 2].int_op)
+				dec[i].fused_steps = 3
+				i += 3
+				continue
+			}
+			if dec[i].op == .Dup &&
+			   dec[i + 1].op == .GetVariantField && dec[i + 1].int_op >= 0 &&
+			   dec[i + 2].op == .StoreLocal && dec[i + 2].int_op >= 0 {
+				dec[i].dop = SUPER_DUP_GET_VARIANT_STORE_LOCAL
+				dec[i].int_op = dec[i + 1].int_op
+				dec[i].aux_slot = i32(dec[i + 2].int_op)
+				dec[i].fused_steps = 3
+				i += 3
+				continue
+			}
+		}
+
+		// 2-instruction fusions
+		if can_fuse_span(is_target, i, 2) {
+			if dec[i].op == .StoreLocal && dec[i].int_op >= 0 && dec[i + 1].op == .MarkFrameBase {
+				dec[i].dop = SUPER_STORE_LOCAL_MARK
+				dec[i].fused_steps = 2
+				i += 2
+				continue
+			}
+			if dec[i].op == .Push && dec[i].val_op.kind == i64 {
+				pval := dec[i].val_op.value.(i64)
+				if pval == 0 && dec[i + 1].op == .MakeVariant {
+					dec[i].dop = SUPER_PUSH_ZERO_MAKE_VARIANT
+					dec[i].str_op = dec[i + 1].str_op
+					dec[i].fused_steps = 2
+					i += 2
+					continue
+				}
+				if pval == 1 && dec[i + 1].op == .MakeVariant {
+					dec[i].dop = SUPER_MAKE_VARIANT_1
+					dec[i].str_op = dec[i + 1].str_op
+					dec[i].fused_steps = 2
+					i += 2
+					continue
+				}
+				if pval == 0 && dec[i + 1].op == .MakeClosure {
+					dec[i].dop = SUPER_PUSH_ZERO_MAKE_CLOSURE
+					dec[i].int_op = dec[i + 1].int_op
+					dec[i].fused_steps = 2
+					i += 2
+					continue
+				}
+			}
+			if dec[i].op == .Push && dec[i + 1].op == .StoreLocal && dec[i + 1].int_op >= 0 {
+				dec[i].dop = SUPER_PUSH_STORE_LOCAL
+				dec[i].aux_slot = i32(dec[i + 1].int_op)
+				dec[i].fused_steps = 2
+				i += 2
+				continue
+			}
+			if is_cmp_opcode(dec[i].op) && dec[i + 1].op == .JumpIfNot {
+				dec[i].dop = SUPER_CMP_JUMPIFNOT
+				dec[i].cmp_op = dec[i].op
+				dec[i].jump_pc = i32(dec[i + 1].int_op)
+				dec[i].fused_steps = 2
+				i += 2
+				continue
+			}
+			if dec[i].op == .MatchTag && dec[i + 1].op == .JumpIfNot {
+				dec[i].dop = SUPER_MATCH_TAG_JUMPIFNOT
+				dec[i].jump_pc = i32(dec[i + 1].int_op)
+				dec[i].fused_steps = 2
+				i += 2
+				continue
+			}
+			if dec[i].op == .LoadLocal && dec[i].int_op >= 0 {
+				if dec[i + 1].op == .LoadLocal && dec[i + 1].int_op >= 0 {
+					dec[i].dop = SUPER_LOAD_LOCAL_2
+					dec[i].aux_slot = i32(dec[i + 1].int_op)
+					dec[i].fused_steps = 2
+					i += 2
+					continue
+				}
+				if dec[i + 1].op == .Push {
+					next_needs_push := can_fuse_span(is_target, i + 1, 2) &&
+					                   (dec[i + 2].op == .MakeVariant || dec[i + 2].op == .MakeClosure || dec[i + 2].op == .StoreLocal)
+					if !next_needs_push {
+						dec[i].dop = SUPER_LOAD_LOCAL_PUSH
+						dec[i].val_op = dec[i + 1].val_op
+						dec[i].fused_steps = 2
+						i += 2
+						continue
+					}
+				}
+				if dec[i + 1].op == .GetMember {
+					dec[i].dop = SUPER_LOAD_LOCAL_GET_MEMBER
+					dec[i].str_op = dec[i + 1].str_op
+					dec[i].fused_steps = 2
+					i += 2
+					continue
+				}
+			}
+		}
+
+		i += 1
+	}
+
 	vm.decoded = dec
 }
 
@@ -103,26 +354,25 @@ exec_vm_until :: proc(
 		if vm.gc_inhibit == 0 && vm.heap.live_count >= vm.gc_threshold {
 			collect_garbage(vm)
 		}
+		di := &decoded[vm.pc]
 		if comptime {
-			vm.executed_steps += 1
+			vm.executed_steps += int(di.fused_steps)
 			if vm.executed_steps > vm.effective_step_limit {
 				vm.comptime_aborted = true
 				return
 			}
 		}
-
-		di := &decoded[vm.pc]
 		if profiling {
 			vm.op_counts[u8(di.op)] += 1
 		}
 
-		#partial switch di.op {
-		case .Push:
+		switch di.dop {
+		case u8(ops.OpCode.Push):
 			push(vm, di.val_op)
 			vm.pc += 1
 			continue
 
-		case .PushConst:
+		case u8(ops.OpCode.PushConst):
 			idx := int(di.int_op)
 			if idx >= 0 && idx < len(vm.const_cached) && vm.const_cached[idx] {
 				push(vm, vm.const_cache[idx])
@@ -130,44 +380,104 @@ exec_vm_until :: proc(
 				continue
 			}
 
-		case .Pop:
+		case u8(ops.OpCode.Pop):
 			if vm.sp > 0 {
 				vm.sp -= 1
 				vm.pc += 1
 				continue
 			}
 
-		case .Dup:
+		case u8(ops.OpCode.Dup):
 			if vm.sp >= 1 {
 				push(vm, vm.stack[vm.sp - 1])
 				vm.pc += 1
 				continue
 			}
 
-		case .LoadLocal:
+		case u8(ops.OpCode.LoadLocal):
 			slot := int(di.int_op)
 			frame := &vm.frames[len(vm.frames) - 1]
-			if slot >= 0 && slot < len(frame.slots) {
-				push(vm, frame.slots[slot])
+			if slot >= 0 && slot < frame.locals_len {
+				push(vm, vm.locals[frame.locals_base + slot])
 				vm.pc += 1
 				continue
 			}
 
-		case .StoreLocal:
+		case u8(ops.OpCode.StoreLocal):
 			slot := int(di.int_op)
 			if slot >= 0 && vm.sp > 0 {
 				vm.sp -= 1
 				val := vm.stack[vm.sp]
-				frame := &vm.frames[len(vm.frames) - 1]
-				for len(frame.slots) <= slot {
-					append(&frame.slots, types.Data{})
-				}
-				frame.slots[slot] = val
+				frame_store_local(vm, slot, val)
 				vm.pc += 1
 				continue
 			}
 
-		case .LoadUpvalue:
+		case u8(ops.OpCode.MakeClosure):
+			if vm.sp >= 1 && vm.stack[vm.sp - 1].kind == i64 {
+				cap_count := int(vm.stack[vm.sp - 1].value.(i64))
+				if cap_count == 0 {
+					if di.cached_ref > 0 {
+						vm.stack[vm.sp - 1] = types.Data{kind = types.ref, value = types.ref(di.cached_ref)}
+						vm.pc += 1
+						continue
+					}
+					c := new(heap.Closure)
+					c.func_pc = di.int_op
+					id := alloc_heap_obj(vm, c)
+					di.cached_ref = id
+					append(&vm.pinned_refs, id)
+					vm.stack[vm.sp - 1] = types.Data{kind = types.ref, value = types.ref(id)}
+					vm.pc += 1
+					continue
+				}
+				if cap_count > 0 && vm.sp >= cap_count + 1 {
+					vm.sp -= 1
+					c := new(heap.Closure)
+					c.func_pc = di.int_op
+					c.captures = make([dynamic]types.Data, cap_count)
+					base := vm.sp - cap_count
+					for k in 0 ..< cap_count {
+						c.captures[k] = vm.stack[base + k]
+					}
+					vm.sp = base
+					id := alloc_heap_obj(vm, c)
+					push(vm, types.Data{kind = types.ref, value = types.ref(id)})
+					vm.pc += 1
+					continue
+				}
+			}
+
+		case u8(ops.OpCode.MakeCell):
+			if vm.sp >= 1 {
+				cell := new(heap.Cell)
+				cell.value = vm.stack[vm.sp - 1]
+				id := alloc_heap_obj(vm, cell)
+				vm.stack[vm.sp - 1] = types.Data{kind = types.ref, value = types.ref(id)}
+				vm.pc += 1
+				continue
+			}
+
+		case u8(ops.OpCode.GetCell):
+			if vm.sp >= 1 && vm.stack[vm.sp - 1].kind == types.ref {
+				if cell, is_c := heap_at(vm, i64(vm.stack[vm.sp - 1].value.(types.ref))).(^heap.Cell); is_c {
+					vm.stack[vm.sp - 1] = cell.value
+					vm.pc += 1
+					continue
+				}
+			}
+
+		case u8(ops.OpCode.SetCell):
+			if vm.sp >= 2 && vm.stack[vm.sp - 2].kind == types.ref {
+				if cell, is_c := heap_at(vm, i64(vm.stack[vm.sp - 2].value.(types.ref))).(^heap.Cell); is_c {
+					cell.value = vm.stack[vm.sp - 1]
+					vm.sp -= 2
+					vm.pc += 1
+					continue
+				}
+			}
+
+		case u8(ops.OpCode.LoadUpvalue):
 			idx := int(di.int_op)
 			frame := &vm.frames[len(vm.frames) - 1]
 			if frame.env != nil && idx >= 0 && idx < len(frame.env.captures) {
@@ -176,7 +486,7 @@ exec_vm_until :: proc(
 				continue
 			}
 
-		case .Load:
+		case u8(ops.OpCode.Load):
 			slot := int(di.sym_slot)
 			if slot < 0 {
 				if found_slot, ok := vm.symbols[di.str_op]; ok {
@@ -190,11 +500,11 @@ exec_vm_until :: proc(
 				continue
 			}
 
-		case .Jump:
+		case u8(ops.OpCode.Jump):
 			vm.pc = int(di.int_op)
 			continue
 
-		case .JumpIf:
+		case u8(ops.OpCode.JumpIf):
 			if vm.sp > 0 {
 				top := vm.stack[vm.sp - 1]
 				if top.kind == bool {
@@ -208,7 +518,7 @@ exec_vm_until :: proc(
 				}
 			}
 
-		case .JumpIfNot:
+		case u8(ops.OpCode.JumpIfNot):
 			if vm.sp > 0 {
 				top := vm.stack[vm.sp - 1]
 				if top.kind == bool {
@@ -222,52 +532,48 @@ exec_vm_until :: proc(
 				}
 			}
 
-		case .Call:
-			append(&vm.frames, CallFrame{
-				return_pc = vm.pc + 1,
-				ret_sp    = -1,
-				slots     = acquire_frame_slots(vm),
-			})
+		case u8(ops.OpCode.Call):
+			push_call_frame(vm, vm.pc + 1)
 			vm.pc = int(di.int_op)
 			continue
 
-		case .CallClosure:
+		case u8(ops.OpCode.CallClosure):
 			if vm.sp >= 1 && vm.stack[vm.sp - 1].kind == types.ref {
 				ref := i64(vm.stack[vm.sp - 1].value.(types.ref))
 				if closure, is_cl := heap_at(vm, ref).(^heap.Closure); is_cl && closure != nil {
 					vm.sp -= 1
-					append(&vm.frames, CallFrame{
-						return_pc = vm.pc + 1,
-						ret_sp    = -1,
-						slots     = acquire_frame_slots(vm),
-						env       = closure,
-						env_ref   = ref,
-					})
+					push_call_frame(vm, vm.pc + 1, closure, ref)
 					vm.pc = int(closure.func_pc)
 					continue
 				}
 			}
 
-		case .MarkFrameBase:
+		case u8(ops.OpCode.MarkFrameBase):
 			vm.frames[len(vm.frames) - 1].ret_sp = vm.sp
 			vm.pc += 1
 			continue
 
-		case .Return:
+		case u8(ops.OpCode.Return):
 			if len(vm.frames) <= 1 {
 				return
 			}
-			frame := builtin.pop(&vm.frames)
+			frame := pop_call_frame(vm)
 			if frame.ret_sp >= 0 && vm.sp > frame.ret_sp + 1 {
 				ret_val := vm.stack[vm.sp - 1]
 				vm.stack[frame.ret_sp] = ret_val
 				vm.sp = frame.ret_sp + 1
 			}
-			release_frame_slots(vm, frame.slots)
+			if frame.hoc_idx > 0 {
+				step_hoc_continuation(vm, frame.hoc_idx, allocator)
+				if vm.comptime_aborted || vm.test_failed {
+					return
+				}
+				continue
+			}
 			vm.pc = frame.return_pc
 			continue
 
-		case .Add:
+		case u8(ops.OpCode.Add):
 			if vm.sp >= 2 {
 				lhs := vm.stack[vm.sp - 2]
 				rhs := vm.stack[vm.sp - 1]
@@ -279,7 +585,7 @@ exec_vm_until :: proc(
 				}
 			}
 
-		case .Sub:
+		case u8(ops.OpCode.Sub):
 			if vm.sp >= 2 {
 				lhs := vm.stack[vm.sp - 2]
 				rhs := vm.stack[vm.sp - 1]
@@ -291,7 +597,7 @@ exec_vm_until :: proc(
 				}
 			}
 
-		case .Mult:
+		case u8(ops.OpCode.Mult):
 			if vm.sp >= 2 {
 				lhs := vm.stack[vm.sp - 2]
 				rhs := vm.stack[vm.sp - 1]
@@ -303,22 +609,12 @@ exec_vm_until :: proc(
 				}
 			}
 
-		case .Lt, .Le, .Gt, .Ge, .Eq, .Neq:
+		case u8(ops.OpCode.Lt), u8(ops.OpCode.Le), u8(ops.OpCode.Gt), u8(ops.OpCode.Ge), u8(ops.OpCode.Eq), u8(ops.OpCode.Neq):
 			if vm.sp >= 2 {
 				lhs := vm.stack[vm.sp - 2]
 				rhs := vm.stack[vm.sp - 1]
 				if lhs.kind == i64 && rhs.kind == i64 {
-					a := lhs.value.(i64)
-					b := rhs.value.(i64)
-					res := false
-					#partial switch di.op {
-					case .Lt:  res = a < b
-					case .Le:  res = a <= b
-					case .Gt:  res = a > b
-					case .Ge:  res = a >= b
-					case .Eq:  res = a == b
-					case .Neq: res = a != b
-					}
+					res := eval_i64_cmp(lhs.value.(i64), rhs.value.(i64), di.op)
 					vm.stack[vm.sp - 2] = types.Data{kind = bool, value = res}
 					vm.sp -= 1
 					vm.pc += 1
@@ -333,28 +629,32 @@ exec_vm_until :: proc(
 				}
 			}
 
-		case .Not:
+		case u8(ops.OpCode.Not):
 			if vm.sp >= 1 && vm.stack[vm.sp - 1].kind == bool {
 				vm.stack[vm.sp - 1].value = !vm.stack[vm.sp - 1].value.(bool)
 				vm.pc += 1
 				continue
 			}
 
-		case .MatchTag:
+		case u8(ops.OpCode.MatchTag):
+			if vm.sp >= 1 {
+				if matched, ok := eval_match_tag_fast(vm, vm.stack[vm.sp - 1], di.str_op, di.has_sharp_tag); ok {
+					vm.stack[vm.sp - 1] = types.Data{kind = bool, value = matched}
+					vm.pc += 1
+					continue
+				}
+			}
+
+		case u8(ops.OpCode.GetVariantField):
 			if vm.sp >= 1 {
 				target := vm.stack[vm.sp - 1]
-				if target.kind == types.ref {
-					if v, is_v := heap_at(vm, i64(target.value.(types.ref))).(^heap.Variant); is_v {
-						vm.stack[vm.sp - 1] = types.Data{kind = bool, value = match_variant_tag(v.tag, di.str_op, di.has_sharp_tag)}
+				if _, _, payload, has_p, is_u := unbox_adt_full(target); is_u {
+					if has_p && di.int_op == 0 {
+						vm.stack[vm.sp - 1] = payload
 						vm.pc += 1
 						continue
 					}
 				}
-			}
-
-		case .GetVariantField:
-			if vm.sp >= 1 {
-				target := vm.stack[vm.sp - 1]
 				if target.kind == types.ref {
 					if v, is_v := heap_at(vm, i64(target.value.(types.ref))).(^heap.Variant); is_v {
 						idx := int(di.int_op)
@@ -367,35 +667,63 @@ exec_vm_until :: proc(
 				}
 			}
 
-		case .MakeStruct:
-			s := new(heap.Struct)
-			s.type_name = di.str_op
-			s.fields = make(map[string]types.Data, 8)
+		case u8(ops.OpCode.MakeStruct):
+			s := alloc_struct_raw(vm, di.str_op)
 			id := alloc_heap_obj(vm, s)
 			push(vm, types.Data{kind = types.ref, value = types.ref(id)})
 			vm.pc += 1
 			continue
 
-		case .MakeVariant:
+		case u8(ops.OpCode.MakeVariant):
 			if vm.sp >= 1 && vm.stack[vm.sp - 1].kind == i64 {
 				arity := int(vm.stack[vm.sp - 1].value.(i64))
 				if arity >= 0 && vm.sp >= arity + 1 {
-					vm.sp -= 1
-					if arity == 0 && di.str_op == "Option#None" {
-						push(vm, alloc_none_variant(vm))
+					if arity == 0 {
+						if di.str_op == "Option#None" {
+							vm.stack[vm.sp - 1] = alloc_none_variant(vm)
+							vm.pc += 1
+							continue
+						}
+						if di.cached_ref > 0 {
+							vm.stack[vm.sp - 1] = types.Data{kind = types.ref, value = types.ref(di.cached_ref)}
+							vm.pc += 1
+							continue
+						}
+						v := alloc_variant_raw(vm, di.str_op, 0)
+						id := alloc_heap_obj(vm, v)
+						di.cached_ref = id
+						append(&vm.pinned_refs, id)
+						vm.stack[vm.sp - 1] = types.Data{kind = types.ref, value = types.ref(id)}
 						vm.pc += 1
 						continue
 					}
-					v := new(heap.Variant)
-					v.tag = di.str_op
-					if arity > 0 {
-						v.fields = make([dynamic]types.Data, arity)
-						base := vm.sp - arity
-						for k in 0 ..< arity {
-							v.fields[k] = vm.stack[base + k]
+					if arity == 1 {
+						if di.str_op == "Option#Some" {
+							vm.sp -= 1
+							vm.stack[vm.sp - 1] = alloc_some_variant(vm, vm.stack[vm.sp - 1])
+							vm.pc += 1
+							continue
 						}
-						vm.sp = base
+						if di.str_op == "Result#Ok" {
+							vm.sp -= 1
+							vm.stack[vm.sp - 1] = alloc_ok_variant(vm, vm.stack[vm.sp - 1])
+							vm.pc += 1
+							continue
+						}
+						if di.str_op == "Result#Err" {
+							vm.sp -= 1
+							vm.stack[vm.sp - 1] = alloc_err_variant(vm, vm.stack[vm.sp - 1])
+							vm.pc += 1
+							continue
+						}
 					}
+					vm.sp -= 1
+					v := alloc_variant_raw(vm, di.str_op, arity)
+					base := vm.sp - arity
+					for k in 0 ..< arity {
+						v.fields[k] = vm.stack[base + k]
+					}
+					vm.sp = base
 					id := alloc_heap_obj(vm, v)
 					push(vm, types.Data{kind = types.ref, value = types.ref(id)})
 					vm.pc += 1
@@ -403,15 +731,15 @@ exec_vm_until :: proc(
 				}
 			}
 
-		case .SetField:
+		case u8(ops.OpCode.SetField):
 			if vm.sp >= 3 {
 				val := vm.stack[vm.sp - 1]
 				key_d := vm.stack[vm.sp - 2]
 				ref_d := vm.stack[vm.sp - 3]
 				if key_d.kind == string && ref_d.kind == types.ref {
 					if st, is_st := heap_at(vm, i64(ref_d.value.(types.ref))).(^heap.Struct); is_st {
-						if val.kind == types.ref do st.has_refs = true
-						st.fields[key_d.value.(string)] = val
+						if types.has_heap_ref(val) do st.has_refs = true
+						heap.struct_set(st, key_d.value.(string), val)
 						vm.sp -= 3
 						vm.pc += 1
 						continue
@@ -419,7 +747,7 @@ exec_vm_until :: proc(
 				}
 			}
 
-		case .GetIndex:
+		case u8(ops.OpCode.GetIndex):
 			if vm.sp >= 2 {
 				idx_d := vm.stack[vm.sp - 1]
 				tgt_d := vm.stack[vm.sp - 2]
@@ -435,12 +763,23 @@ exec_vm_until :: proc(
 				}
 			}
 
-		case .GetMember:
+		case u8(ops.OpCode.GetMember):
 			if vm.sp >= 1 {
 				receiver := vm.stack[vm.sp - 1]
 				if receiver.kind == types.ref {
 					if st, is_st := heap_at(vm, i64(receiver.value.(types.ref))).(^heap.Struct); is_st {
-						if fval, has_f := st.fields[di.str_op]; has_f {
+						cslot := int(di.cached_slot)
+						if cslot >= 0 && cslot < st.count && st.type_name == di.cached_type &&
+						   len(st.inline[cslot].name) == len(di.str_op) && st.inline[cslot].name == di.str_op {
+							vm.stack[vm.sp - 1] = st.inline[cslot].val
+							vm.pc += 1
+							continue
+						}
+						if fval, found_slot, has_f := heap.struct_get_with_slot(st, di.str_op); has_f {
+							if found_slot >= 0 {
+								di.cached_type = st.type_name
+								di.cached_slot = i32(found_slot)
+							}
 							vm.stack[vm.sp - 1] = fval
 							vm.pc += 1
 							continue
@@ -458,7 +797,7 @@ exec_vm_until :: proc(
 				continue
 			}
 
-		case .InvokeMethod:
+		case u8(ops.OpCode.InvokeMethod):
 			ar := int(di.arity)
 			if di.str_op != "" && vm.sp >= ar + 1 {
 				inv_mark := gc_mark_root_point(vm)
@@ -473,9 +812,254 @@ exec_vm_until :: proc(
 				}
 				continue
 			}
+
+		// ====================================================================
+		// Synthesized Superinstructions
+		// ====================================================================
+
+		case SUPER_STORE_LOCAL_MARK:
+			slot := int(di.int_op)
+			if slot >= 0 && vm.sp > 0 {
+				vm.sp -= 1
+				frame_store_local(vm, slot, vm.stack[vm.sp])
+				vm.frames[len(vm.frames) - 1].ret_sp = vm.sp
+				vm.pc += 2
+				continue
+			}
+
+		case SUPER_PUSH_STORE_LOCAL:
+			frame_store_local(vm, int(di.aux_slot), di.val_op)
+			vm.pc += 2
+			continue
+
+		case SUPER_LOAD_LOCAL_2:
+			s1 := int(di.int_op)
+			s2 := int(di.aux_slot)
+			frame := &vm.frames[len(vm.frames) - 1]
+			if s1 < frame.locals_len && s2 < frame.locals_len {
+				base := frame.locals_base
+				push(vm, vm.locals[base + s1])
+				push(vm, vm.locals[base + s2])
+				vm.pc += 2
+				continue
+			}
+
+		case SUPER_LOAD_LOCAL_PUSH:
+			s1 := int(di.int_op)
+			frame := &vm.frames[len(vm.frames) - 1]
+			if s1 < frame.locals_len {
+				push(vm, vm.locals[frame.locals_base + s1])
+				push(vm, di.val_op)
+				vm.pc += 2
+				continue
+			}
+
+		case SUPER_LOAD_LOCAL_GET_MEMBER:
+			s1 := int(di.int_op)
+			frame := &vm.frames[len(vm.frames) - 1]
+			if s1 < frame.locals_len {
+				receiver := vm.locals[frame.locals_base + s1]
+				if receiver.kind == types.ref {
+					if st, is_st := heap_at(vm, i64(receiver.value.(types.ref))).(^heap.Struct); is_st {
+						cslot := int(di.cached_slot)
+						if cslot >= 0 && cslot < st.count && st.type_name == di.cached_type &&
+						   len(st.inline[cslot].name) == len(di.str_op) && st.inline[cslot].name == di.str_op {
+							push(vm, st.inline[cslot].val)
+							vm.pc += 2
+							continue
+						}
+						if fval, found_slot, has_f := heap.struct_get_with_slot(st, di.str_op); has_f {
+							if found_slot >= 0 {
+								di.cached_type = st.type_name
+								di.cached_slot = i32(found_slot)
+							}
+							push(vm, fval)
+							vm.pc += 2
+							continue
+						}
+					}
+				}
+				vm.pc += 1
+				jumped := handle_get_member(vm, receiver, di.str_op, allocator)
+				if vm.comptime_aborted || vm.test_failed {
+					return
+				}
+				if !jumped {
+					vm.pc += 1
+				}
+				continue
+			}
+
+		case SUPER_INC_LOCAL_IMM:
+			slot := int(di.int_op)
+			frame := &vm.frames[len(vm.frames) - 1]
+			if slot < frame.locals_len {
+				idx := frame.locals_base + slot
+				cur := vm.locals[idx]
+				if cur.kind == i64 {
+					vm.locals[idx].value = cur.value.(i64) + di.aux_imm
+					vm.pc += 4
+					continue
+				}
+			}
+
+		case SUPER_LOAD_LOCAL_ADD_IMM:
+			slot := int(di.int_op)
+			frame := &vm.frames[len(vm.frames) - 1]
+			if slot < frame.locals_len {
+				cur := vm.locals[frame.locals_base + slot]
+				if cur.kind == i64 {
+					push(vm, types.Data{kind = i64, value = cur.value.(i64) + di.aux_imm})
+					vm.pc += 3
+					continue
+				}
+			}
+
+		case SUPER_LOCAL_CMP_IMM_JUMPIFNOT:
+			slot := int(di.int_op)
+			frame := &vm.frames[len(vm.frames) - 1]
+			if slot < frame.locals_len {
+				cur := vm.locals[frame.locals_base + slot]
+				if cur.kind == i64 {
+					if !eval_i64_cmp(cur.value.(i64), di.aux_imm, di.cmp_op) {
+						vm.pc = int(di.jump_pc)
+					} else {
+						vm.pc += 4
+					}
+					continue
+				}
+			}
+
+		case SUPER_CMP_JUMPIFNOT:
+			if vm.sp >= 2 {
+				lhs := vm.stack[vm.sp - 2]
+				rhs := vm.stack[vm.sp - 1]
+				if lhs.kind == i64 && rhs.kind == i64 {
+					vm.sp -= 2
+					if !eval_i64_cmp(lhs.value.(i64), rhs.value.(i64), di.cmp_op) {
+						vm.pc = int(di.jump_pc)
+					} else {
+						vm.pc += 2
+					}
+					continue
+				}
+				if (di.cmp_op == .Eq || di.cmp_op == .Neq) && lhs.kind == string && rhs.kind == string {
+					vm.sp -= 2
+					eq := lhs.value.(string) == rhs.value.(string)
+					cond := eq if di.cmp_op == .Eq else !eq
+					if !cond {
+						vm.pc = int(di.jump_pc)
+					} else {
+						vm.pc += 2
+					}
+					continue
+				}
+			}
+
+		case SUPER_MATCH_TAG_JUMPIFNOT:
+			if vm.sp >= 1 {
+				if matched, ok := eval_match_tag_fast(vm, vm.stack[vm.sp - 1], di.str_op, di.has_sharp_tag); ok {
+					vm.sp -= 1
+					if !matched {
+						vm.pc = int(di.jump_pc)
+					} else {
+						vm.pc += 2
+					}
+					continue
+				}
+			}
+
+		case SUPER_DUP_MATCH_TAG_JUMPIFNOT:
+			if vm.sp >= 1 {
+				if matched, ok := eval_match_tag_fast(vm, vm.stack[vm.sp - 1], di.str_op, di.has_sharp_tag); ok {
+					if !matched {
+						vm.pc = int(di.jump_pc)
+					} else {
+						vm.pc += 3
+					}
+					continue
+				}
+			}
+
+		case SUPER_DUP_GET_VARIANT_STORE_LOCAL:
+			if vm.sp >= 1 {
+				target := vm.stack[vm.sp - 1]
+				if _, _, payload, has_p, is_u := unbox_adt_full(target); is_u {
+					if has_p && di.int_op == 0 {
+						frame_store_local(vm, int(di.aux_slot), payload)
+						vm.pc += 3
+						continue
+					}
+				} else if target.kind == types.ref {
+					if v, is_v := heap_at(vm, i64(target.value.(types.ref))).(^heap.Variant); is_v {
+						idx := int(di.int_op)
+						if idx >= 0 && idx < len(v.fields) {
+							frame_store_local(vm, int(di.aux_slot), v.fields[idx])
+							vm.pc += 3
+							continue
+						}
+					}
+				}
+			}
+
+		case SUPER_PUSH_ZERO_MAKE_VARIANT:
+			if di.str_op == "Option#None" {
+				push(vm, alloc_none_variant(vm))
+				vm.pc += 2
+				continue
+			}
+			if di.cached_ref > 0 {
+				push(vm, types.Data{kind = types.ref, value = types.ref(di.cached_ref)})
+				vm.pc += 2
+				continue
+			}
+			v := alloc_variant_raw(vm, di.str_op, 0)
+			id := alloc_heap_obj(vm, v)
+			di.cached_ref = id
+			append(&vm.pinned_refs, id)
+			push(vm, types.Data{kind = types.ref, value = types.ref(id)})
+			vm.pc += 2
+			continue
+
+		case SUPER_MAKE_VARIANT_1:
+			if vm.sp >= 1 {
+				top := vm.stack[vm.sp - 1]
+				if di.str_op == "Option#Some" {
+					vm.stack[vm.sp - 1] = alloc_some_variant(vm, top)
+				} else if di.str_op == "Result#Ok" {
+					vm.stack[vm.sp - 1] = alloc_ok_variant(vm, top)
+				} else if di.str_op == "Result#Err" {
+					vm.stack[vm.sp - 1] = alloc_err_variant(vm, top)
+				} else {
+					v := alloc_variant_raw(vm, di.str_op, 1)
+					v.fields[0] = top
+					id := alloc_heap_obj(vm, v)
+					vm.stack[vm.sp - 1] = types.Data{kind = types.ref, value = types.ref(id)}
+				}
+				vm.pc += 2
+				continue
+			}
+
+		case SUPER_PUSH_ZERO_MAKE_CLOSURE:
+			if di.cached_ref > 0 {
+				push(vm, types.Data{kind = types.ref, value = types.ref(di.cached_ref)})
+				vm.pc += 2
+				continue
+			}
+			c := new(heap.Closure)
+			c.func_pc = di.int_op
+			id := alloc_heap_obj(vm, c)
+			di.cached_ref = id
+			append(&vm.pinned_refs, id)
+			push(vm, types.Data{kind = types.ref, value = types.ref(id)})
+			vm.pc += 2
+			continue
 		}
 
 		// Fallback to full `step_vm` for remaining opcodes / slow paths
+		if comptime && di.fused_steps > 1 {
+			vm.executed_steps -= int(di.fused_steps) - 1
+		}
 		// Undo double-counting when profiling is enabled
 		if profiling {
 			vm.op_counts[u8(di.op)] -= 1
@@ -763,7 +1347,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 		case .Call:
 			operand := instr.operand.?
 			addr := utils.to_int(operand.value)
-			append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+			push_call_frame(vm, vm.pc + 1)
 			vm.pc = int(addr)
 			return false
 		case .CallClosure:
@@ -774,13 +1358,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			assert_msg(exists, "CallClosure invalid heap reference", vm, allocator)
 			closure, is_closure := obj.(^heap.Closure)
 			assert_msg(is_closure && closure != nil, "CallClosure target is not a closure", vm, allocator)
-			append(&vm.frames, CallFrame{
-				return_pc = vm.pc + 1,
-				ret_sp    = -1,
-				slots     = acquire_frame_slots(vm),
-				env       = closure,
-				env_ref   = ref,
-			})
+			push_call_frame(vm, vm.pc + 1, closure, ref)
 			vm.pc = int(closure.func_pc)
 			return false
 		case .MarkFrameBase:
@@ -789,15 +1367,17 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			if len(vm.frames) <= 1 {
 				return true
 			}
-			frame := builtin.pop(&vm.frames)
+			frame := pop_call_frame(vm)
 			if frame.ret_sp >= 0 && vm.sp > frame.ret_sp + 1 {
 				ret_val := pop(vm, allocator)
 				vm.sp = frame.ret_sp
 				push(vm, ret_val)
 			}
-			ret_pc := frame.return_pc
-			release_frame_slots(vm, frame.slots)
-			vm.pc = ret_pc
+			if frame.hoc_idx > 0 {
+				step_hoc_continuation(vm, frame.hoc_idx, allocator)
+				return vm.comptime_aborted || vm.test_failed
+			}
+			vm.pc = frame.return_pc
 			return false
 		case .Store:
 			name := pop(vm, allocator)
@@ -836,17 +1416,13 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			slot := int(utils.to_int(instr.operand.?.value))
 			assert_msg(slot >= 0, "Negative local slot", vm, allocator)
 			val := pop(vm, allocator)
-			frame := &vm.frames[len(vm.frames) - 1]
-			for len(frame.slots) <= slot {
-				append(&frame.slots, types.Data{})
-			}
-			frame.slots[slot] = val
+			frame_store_local(vm, slot, val)
 		case .LoadLocal:
 			assert_msg(instr.operand != nil, "LoadLocal with nil operand", vm, allocator)
 			slot := int(utils.to_int(instr.operand.?.value))
 			frame := &vm.frames[len(vm.frames) - 1]
-			assert_msg(slot >= 0 && slot < len(frame.slots), "LoadLocal out of bounds", vm, allocator)
-			push(vm, frame.slots[slot])
+			assert_msg(slot >= 0 && slot < frame.locals_len, "LoadLocal out of bounds", vm, allocator)
+			push(vm, vm.locals[frame.locals_base + slot])
 		case .MakeClosure:
 			assert_msg(instr.operand != nil, "MakeClosure with nil operand", vm, allocator)
 			addr := utils.to_int(instr.operand.?.value)
@@ -916,9 +1492,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			if instr.operand != nil {
 				type_name = utils.to_string(instr.operand.?.value)
 			}
-			s := new(heap.Struct)
-			s.type_name = type_name
-			s.fields = make(map[string]types.Data, 8)
+			s := alloc_struct_raw(vm, type_name)
 			id := alloc_heap_obj(vm, s)
 			push(vm, types.data(types.ref(id), nil))
 		case .MakeVariant:
@@ -927,14 +1501,16 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			arity := int(utils.to_int(pop(vm, allocator).value))
 			if arity == 0 && tag == "Option#None" {
 				push(vm, alloc_none_variant(vm))
+			} else if arity == 1 && tag == "Option#Some" {
+				push(vm, alloc_some_variant(vm, pop(vm, allocator)))
+			} else if arity == 1 && tag == "Result#Ok" {
+				push(vm, alloc_ok_variant(vm, pop(vm, allocator)))
+			} else if arity == 1 && tag == "Result#Err" {
+				push(vm, alloc_err_variant(vm, pop(vm, allocator)))
 			} else {
-				v := new(heap.Variant)
-				v.tag = tag
-				if arity > 0 {
-					v.fields = make([dynamic]types.Data, arity)
-					for i := arity - 1; i >= 0; i -= 1 {
-						v.fields[i] = pop(vm, allocator)
-					}
+				v := alloc_variant_raw(vm, tag, arity)
+				for i := arity - 1; i >= 0; i -= 1 {
+					v.fields[i] = pop(vm, allocator)
 				}
 				id := alloc_heap_obj(vm, v)
 				push(vm, types.data(types.ref(id), nil))
@@ -966,28 +1542,33 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			old_s, is_s := obj.(^heap.Struct)
 			assert_msg(is_s, "copy receiver is not a case class struct", vm, allocator)
 
-			new_s := new(heap.Struct)
-			new_s.type_name = old_s.type_name
+			new_s := alloc_struct_raw(vm, old_s.type_name)
 			new_s.has_refs = old_s.has_refs
-			new_s.fields = make(map[string]types.Data, max(8, len(old_s.fields)))
-			for k, fv in old_s.fields {
-				new_s.fields[k] = fv
+			new_s.count = old_s.count
+			for i in 0 ..< old_s.count {
+				new_s.inline[i] = old_s.inline[i]
+			}
+			if len(old_s.overflow) > 0 {
+				new_s.overflow = make(map[string]types.Data, len(old_s.overflow))
+				for k, fv in old_s.overflow {
+					new_s.overflow[k] = fv
+				}
 			}
 			if is_pos {
-				fcsv_data, has_csv := old_s.fields["$fields"]
+				fcsv_data, has_csv := heap.struct_get(old_s, "$fields")
 				assert_msg(has_csv, "positional copy requires case class", vm, allocator)
 				fnames := strings.split(utils.to_string(fcsv_data.value), ",", allocator)
 				for i in 0 ..< pos_count {
 					if i < len(fnames) && fnames[i] != "" {
-						if vals[i].kind == types.ref do new_s.has_refs = true
-						new_s.fields[fnames[i]] = vals[i]
+						if types.has_heap_ref(vals[i]) do new_s.has_refs = true
+						heap.struct_set(new_s, fnames[i], vals[i])
 					}
 				}
 			} else {
 				for fname, idx in names {
 					if fname != "" {
-						if vals[idx].kind == types.ref do new_s.has_refs = true
-						new_s.fields[fname] = vals[idx]
+						if types.has_heap_ref(vals[idx]) do new_s.has_refs = true
+						heap.struct_set(new_s, fname, vals[idx])
 					}
 				}
 			}
@@ -998,7 +1579,9 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			expected := utils.to_string(instr.operand.?.value)
 			target := pop(vm, allocator)
 			matched := false
-			if target.kind == types.ref {
+			if full_tag, _, _, _, is_u := unbox_adt_full(target); is_u {
+				matched = match_variant_tag(full_tag, expected, strings.index_byte(expected, '#') >= 0)
+			} else if target.kind == types.ref {
 				ref := i64(target.value.(types.ref))
 				if obj, exists := heap_lookup(vm, ref); exists {
 					#partial switch x in obj {
@@ -1060,22 +1643,29 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 		case .GetVariantField:
 			assert_msg(instr.operand != nil, "GetVariantField requires index operand", vm, allocator)
 			idx := int(utils.to_int(instr.operand.?.value))
-			ref, ok := utils.to_ref(pop(vm, allocator).value)
-			assert_msg(ok, "GetVariantField expects heap reference", vm, allocator)
-			obj, exists := heap_lookup(vm, ref)
-			assert_msg(exists, "GetVariantField invalid heap reference", vm, allocator)
-			#partial switch x in obj {
-			case ^heap.Variant:
-				assert_msg(idx >= 0 && idx < len(x.fields), "GetVariantField out of bounds", vm, allocator)
-				push(vm, x.fields[idx])
-			case ^heap.Struct:
-				fcsv, has_csv := x.fields["$fields"]
-				assert_msg(has_csv, "GetVariantField on non-case struct", vm, allocator)
-				fnames := strings.split(utils.to_string(fcsv.value), ",", allocator)
-				assert_msg(idx >= 0 && idx < len(fnames), "Case class field index out of bounds", vm, allocator)
-				push(vm, x.fields[fnames[idx]])
-			case:
-				assert_msg(false, "GetVariantField expects variant or case struct", vm, allocator)
+			target := pop(vm, allocator)
+			if _, _, payload, has_p, is_u := unbox_adt_full(target); is_u {
+				assert_msg(has_p && idx == 0, "GetVariantField out of bounds", vm, allocator)
+				push(vm, payload)
+			} else {
+				assert_msg(target.kind == types.ref, "GetVariantField expects heap reference", vm, allocator)
+				ref := i64(target.value.(types.ref))
+				obj, exists := heap_lookup(vm, ref)
+				assert_msg(exists, "GetVariantField invalid heap reference", vm, allocator)
+				#partial switch x in obj {
+				case ^heap.Variant:
+					assert_msg(idx >= 0 && idx < len(x.fields), "GetVariantField out of bounds", vm, allocator)
+					push(vm, x.fields[idx])
+				case ^heap.Struct:
+					fcsv, has_csv := heap.struct_get(x, "$fields")
+					assert_msg(has_csv, "GetVariantField on non-case struct", vm, allocator)
+					fnames := strings.split(utils.to_string(fcsv.value), ",", allocator)
+					assert_msg(idx >= 0 && idx < len(fnames), "Case class field index out of bounds", vm, allocator)
+					fv, _ := heap.struct_get(x, fnames[idx])
+					push(vm, fv)
+				case:
+					assert_msg(false, "GetVariantField expects variant or case struct", vm, allocator)
+				}
 			}
 		case .MakeList:
 			count := int(utils.to_int(pop(vm, allocator).value))
@@ -1129,8 +1719,8 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				push(vm, val if found else types.data(nil, nil))
 			case ^heap.Struct:
 				key := utils.to_string(head)
-				val := x.fields[key] or_else types.data(nil, nil)
-				push(vm, val)
+				val, has_k := heap.struct_get(x, key)
+				push(vm, val if has_k else types.data(nil, nil))
 			case ^heap.Array:
 				index := utils.to_int(head)
 				if index < 0 || index >= i64(len(x)) {
@@ -1166,8 +1756,8 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				_, _ = map_put_internal(vm, x, k, value)
 			case ^heap.Struct:
 				key := utils.to_string(key_data.value)
-				if value.kind == types.ref do x.has_refs = true
-				x.fields[key] = value
+				if types.has_heap_ref(value) do x.has_refs = true
+				heap.struct_set(x, key, value)
 			case ^heap.Array:
 				index := utils.to_int(key_data.value)
 				if index < 0 || index >= i64(len(x)) {
@@ -1331,10 +1921,13 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			}
 		case .Len:
 			target := pop(vm, allocator)
-			if target.kind == string {
+			if _, _, _, has_p, is_u := unbox_adt_full(target); is_u {
+				push(vm, types.data(i64(1 if has_p else 0), nil))
+			} else if target.kind == string {
 				s := utils.to_string(target.value)
 				push(vm, types.data(i64(len(s)), nil))
-			} else if ref, ok := utils.to_ref(target.value); ok {
+			} else if target.kind == types.ref {
+				ref := i64(target.value.(types.ref))
 				obj, exists := heap_lookup(vm, ref)
 				assert_msg(exists, "Len invalid heap reference", vm, allocator)
 				#partial switch x in obj {
@@ -1359,8 +1952,8 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					set_ensure_dense(vm, x)
 					push(vm, types.data(i64(x.live_count), nil))
 				case ^heap.Struct:
-					cnt := len(x.fields)
-					if _, has_meta := x.fields["$fields"]; has_meta {
+					cnt := heap.struct_total_fields(x)
+					if _, has_meta := heap.struct_get(x, "$fields"); has_meta {
 						cnt -= 1
 					}
 					push(vm, types.data(i64(cnt), nil))
@@ -1390,7 +1983,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				fmt.eprintfln("StrSlice bounds error: [%d:%d] (len %d)", start_idx, end_idx, len(s))
 				vm_fatal_exit(vm)
 			}
-			push(vm, types.data(s[start_idx:end_idx], allocator))
+			push(vm, types.Data{kind = string, value = s[start_idx:end_idx]})
 		case .ToString:
 			val := pop(vm, allocator)
 			s := format_data(vm, val, allocator)
