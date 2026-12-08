@@ -283,14 +283,20 @@ serialize_value_rec :: proc(
 		return my_idx, true
 
 	case ^heap.Struct:
+		// Preserve exact `0 ..< x.count` inline field slot order so compile-time
+		// static field indices match runtime-constructed instances; sort overflow keys
+		// (if any) for deterministic `.star` serialization.
 		keys := make([dynamic]string, 0, heap.struct_total_fields(x), arena)
 		for i in 0 ..< x.count {
 			append(&keys, x.inline[i].name)
 		}
-		for k in x.overflow {
-			append(&keys, k)
+		if len(x.overflow) > 0 {
+			ov_start := len(keys)
+			for k in x.overflow {
+				append(&keys, k)
+			}
+			slice.sort(keys[ov_start:])
 		}
-		slice.sort(keys[:])
 		fields := make([]heap.ConstField, len(keys), arena)
 		for k, i in keys {
 			fv, _ := heap.struct_get(x, k)

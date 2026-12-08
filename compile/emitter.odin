@@ -71,6 +71,7 @@ StCompiler :: struct {
 	test_counter:        int,
 	label_counter:       int,
 	lambda_counter:      int,
+	emitted_lambdas:     int,
 	pending_lambdas:     [dynamic]DeferredLambda,
 	in_comptime_eval:    bool,
 	eval_comptime_fn:    ComptimeEvalProc,

@@ -10,6 +10,7 @@ import "core:testing"
 import "../ast"
 import "../compile"
 import inst "../instructions"
+import "../ops"
 import "../parser"
 import "../testrunner"
 import "../tokens"
@@ -748,4 +749,67 @@ def testPassAfterFailure(): Unit =
 	testing.expect(t, all_ok, "Expected all core StOck language test suites to pass")
 	testing.expect_value(t, summary.tests_failed, 0)
 	testing.expect(t, summary.tests_passed >= 45, "Expected >= 45 native @test cases")
+}
+
+@(test)
+test_bytecode_peephole_static_slots_and_rta_pruning :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	star_path, _ := filepath.join({h.tmp_dir, "example14.star"}, h.alloc)
+	_ = compile.compile_to_star("examples/example14.st", star_path, h.alloc)
+
+	bundle := compile.load_or_compile_target(star_path, h.alloc)
+	defer delete(bundle.methods)
+
+	// 1. Dead comptime-folded definitions & lambdas are pruned from the emitted bundle
+	_, has_walk := bundle.methods["pkg$0$shadowgraph/GraphNode.walkSum"]
+	_, has_combine := bundle.methods["object$pkg$0$shadowgraph/BlockArgs.combine"]
+	_, has_shadow_ctor := bundle.methods["ctor$pkg$0$shadowgraph/ShadowBox"]
+	_, has_shadow_compute := bundle.methods["pkg$0$shadowgraph/ShadowBox.compute"]
+	_, has_lambda_0 := bundle.methods["__lambda_0"]
+
+	testing.expect(t, has_walk, "Expected live GraphNode.walkSum method to be retained")
+	testing.expect(t, has_combine, "Expected live BlockArgs.combine method to be retained")
+	testing.expect(t, !has_shadow_ctor, "Expected folded ShadowBox constructor to be pruned")
+	testing.expect(t, !has_shadow_compute, "Expected folded ShadowBox.compute method to be pruned")
+	testing.expect(t, !has_lambda_0, "Expected comptime-only __lambda_0 closure to be pruned")
+
+	// 2. All field accesses resolve to static integer slot indices and no Push/PushConst+Pop pairs remain
+	int_get_member_count := 0
+	int_set_field_count := 0
+	for i in 0 ..< len(bundle.bytecode) {
+		ins := bundle.bytecode[i]
+		if ins.opcode == ops.OpCode.GetMember {
+			testing.expect(t, ins.operand != nil && ins.operand.?.kind == i64, "Expected GetMember to use static i64 slot")
+			int_get_member_count += 1
+		}
+		if ins.opcode == ops.OpCode.SetField {
+			testing.expect(t, ins.operand != nil && ins.operand.?.kind == i64, "Expected SetField to use static i64 slot")
+			int_set_field_count += 1
+		}
+		if i + 1 < len(bundle.bytecode) {
+			nxt := bundle.bytecode[i + 1]
+			if (ins.opcode == ops.OpCode.Push || ins.opcode == ops.OpCode.PushConst) && nxt.opcode == ops.OpCode.Pop {
+				testing.expect(t, false, "Found uneliminated Push/PushConst + Pop pair in example14.star")
+			}
+		}
+	}
+	testing.expect(t, int_get_member_count >= 4, "Expected static slot GetMember instructions in walkSum")
+	testing.expect(t, int_set_field_count >= 4, "Expected static slot SetField instructions in example14")
+
+	// 3. Round-tripped .star executes identically
+	state := vm.VM{
+		program               = bundle.bytecode,
+		methods               = bundle.methods,
+		const_pool            = bundle.consts,
+		capture_stdout        = true,
+		keep_alive_after_halt = true,
+	}
+	vm.run_vm(&state, h.alloc)
+	out := strings.clone(string(state.captured_stdout[:]), h.alloc)
+	state.keep_alive_after_halt = false
+	vm.destroy_vm_state(&state)
+
+	testing.expect_value(t, out, "Ring sum: 193\nShadow result: 140\nBlock args: 10036\n")
 }

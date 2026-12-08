@@ -7,6 +7,7 @@ import "core:slice"
 import "core:strings"
 
 import "../ast"
+import "../heap"
 import "../types"
 
 // ============================================================================
@@ -525,6 +526,10 @@ infer_static_type_qkey :: proc(c: ^StCompiler, fs: ^FuncScope, explicit_t: ^ast.
 		resolved := resolve_type_alias(c, fs.pkg_id, fs.file_imports, explicit_t)
 		if resolved != nil {
 			if nt, is_nt := resolved^.(ast.StNamedType); is_nt {
+				if _, ok := c.classes[nt.Name]; ok do return nt.Name
+				if _, ok := c.enums[nt.Name]; ok do return nt.Name
+				if _, ok := c.traits[nt.Name]; ok do return nt.Name
+				if _, ok := c.objects[nt.Name]; ok do return nt.Name
 				if dot := strings.index_byte(nt.Name, '.'); dot > 0 {
 					pkg_alias := nt.Name[:dot]
 					t_member := nt.Name[dot + 1:]
@@ -990,5 +995,99 @@ resolve_variant_pattern_target :: proc(
 		}
 	}
 	return pat.TagName, ast.StClassDecl{}, false, false
+}
+
+ctor_body_delegates_to_this :: proc(body: ^ast.StExpr) -> bool {
+	if body == nil do return false
+	#partial switch e in body^ {
+	case ast.StCall:
+		if id, is_id := e.Callee^.(ast.StIdent); is_id && id.Name == "this" {
+			return true
+		}
+	case ast.StBlock:
+		if len(e.Stmts) > 0 {
+			if es, is_es := e.Stmts[0].(ast.StExprStmt); is_es && es.Expr != nil {
+				if call, is_call := es.Expr^.(ast.StCall); is_call {
+					if id, is_id := call.Callee^.(ast.StIdent); is_id && id.Name == "this" {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Resolves a field on a statically-known `class` or `case class` (`qtype`) to its
+// fixed 0-based `heap.Struct.inline[slot]` index when all constructors produce an
+// identical inline field layout.
+lookup_static_struct_field_slot :: proc(c: ^StCompiler, qtype: string, field_name: string) -> (int, bool) {
+	if qtype == "" || field_name == "" || field_name == "$fields" {
+		return -1, false
+	}
+	cls, is_cls := c.classes[qtype]
+	if !is_cls {
+		return -1, false
+	}
+	if cls.HasPrimaryCtor {
+		for aux in cls.AuxCtors {
+			if !ctor_body_delegates_to_this(aux.Body) {
+				return -1, false
+			}
+		}
+	}
+
+	slots: [heap.MAX_INLINE_STRUCT_FIELDS]string
+	count := 0
+
+	add_field :: proc(slots: ^[heap.MAX_INLINE_STRUCT_FIELDS]string, count: ^int, name: string) -> bool {
+		for i in 0 ..< count^ {
+			if slots[i] == name {
+				return true
+			}
+		}
+		if count^ >= heap.MAX_INLINE_STRUCT_FIELDS {
+			return false
+		}
+		slots[count^] = name
+		count^ += 1
+		return true
+	}
+
+	if cls.IsCase {
+		if !add_field(&slots, &count, "$fields") do return -1, false
+	}
+	if cls.HasPrimaryCtor {
+		for p in cls.Params {
+			if !add_field(&slots, &count, p.Name) do return -1, false
+		}
+	}
+	if len(cls.Extends) > 0 {
+		site := c.decl_sites[qtype]
+		trait_qkeys := make([dynamic]string, 0, c.arena)
+		collect_all_traits_rec(c, site.pkg_id, site.file_imports, cls.Extends, &trait_qkeys, site.filepath)
+		own_defined := make(map[string]bool, allocator = c.arena)
+		for p in cls.Params do own_defined[p.Name] = true
+		for f in cls.Fields do own_defined[f.Name] = true
+		for qtr in trait_qkeys {
+			rt := c.traits[qtr]
+			for tf in rt.decl.Fields {
+				if tf.Init != nil && !own_defined[tf.Name] {
+					own_defined[tf.Name] = true
+					if !add_field(&slots, &count, tf.Name) do return -1, false
+				}
+			}
+		}
+	}
+	for f in cls.Fields {
+		if !add_field(&slots, &count, f.Name) do return -1, false
+	}
+
+	for i in 0 ..< count {
+		if slots[i] == field_name {
+			return i, true
+		}
+	}
+	return -1, false
 }
 

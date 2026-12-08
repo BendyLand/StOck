@@ -349,7 +349,6 @@ try_eval_comptime_expr :: proc(
 	}
 	scan_captured_vars_in_expr(expr, &temp_fs.captured_vars, c.arena)
 
-	pending_before := len(c.pending_lambdas)
 	emit_st_expr(c, &temp_fs, expr)
 
 	c.in_comptime_eval = false
@@ -359,10 +358,9 @@ try_eval_comptime_expr :: proc(
 		return -1, false
 	}
 
-	// Emit any new lambdas discovered in `expr` permanently into `c.code_defs` so
+	// Emit any new lambdas discovered in `expr` into `c.code_defs` so
 	// both this comptime VM run and the final runtime binary can invoke them!
-	drain_cursor := pending_before
-	drain_pending_lambdas_to_defs(c, &drain_cursor)
+	drain_pending_lambdas_to_defs(c)
 
 	chunk := make([dynamic]^inst.LabeledInstruction, 0, len(c.code_defs) + len(temp_emitter.code) + 16, c.arena)
 	append(&chunk, inst.instruction(.Jump, types.data("__comptime_entry", c.arena), c.arena))

@@ -46,8 +46,7 @@ emit_unwind_defers :: proc(c: ^StCompiler, fs: ^FuncScope, from_depth: int) {
 				}
 				append(&fs.defer_scopes, sub)
 			}
-			emit_st_expr(c, fs, snap[d_idx])
-			st_emit(c, .Pop, nil)
+			emit_st_void_expr(c, fs, snap[d_idx])
 		}
 	}
 
@@ -127,9 +126,11 @@ emit_lambda :: proc(c: ^StCompiler, fs: ^FuncScope, lam: ast.StLambda) {
 	st_emit_jump(c, .MakeClosure, lbl)
 }
 
-emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt) {
+emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt, discard_result: bool = false) {
 	if len(stmts) == 0 {
-		st_emit(c, .Push, types.data(nil, nil))
+		if !discard_result {
+			st_emit(c, .Push, types.data(nil, nil))
+		}
 		return
 	}
 	push_block_scope(fs, c.arena)
@@ -148,6 +149,7 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt) {
 
 	for stmt, idx in stmts {
 		is_last := idx == len(stmts) - 1
+		push_unit := is_last && !discard_result
 		switch s in stmt {
 		case ast.StValVarStmt:
 			if s.Pattern != nil {
@@ -164,7 +166,7 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt) {
 				st_emit(c, .Assert, types.data("Pattern destructuring in val/var failed to match", c.arena))
 				st_emit_label(c, ok_lbl)
 
-				if is_last {
+				if push_unit {
 					st_emit(c, .Push, types.data(nil, nil))
 				}
 				continue
@@ -183,7 +185,7 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt) {
 					if is_const_deeply_immutable(c, cidx) {
 						bind_comptime_local(fs, s.Name, cidx)
 					}
-					if is_last {
+					if push_unit {
 						st_emit(c, .Push, types.data(nil, nil))
 					}
 					continue
@@ -196,7 +198,7 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt) {
 			}
 			slot := bind_local(fs, s.Name, s.IsVar, boxed, inferred_tq, eff_type)
 			st_emit(c, .StoreLocal, types.data(i64(slot), nil))
-			if is_last {
+			if push_unit {
 				st_emit(c, .Push, types.data(nil, nil))
 			}
 
@@ -210,7 +212,7 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt) {
 			lam := ast.StLambda{Params = pnames, Body = s.Method.Body}
 			emit_lambda(c, fs, lam)
 			st_emit(c, .SetCell, nil)
-			if is_last {
+			if push_unit {
 				st_emit(c, .Push, types.data(nil, nil))
 			}
 
@@ -218,7 +220,7 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt) {
 			q := pkg_qual(fs.pkg_id, s.Alias.Name, c.arena)
 			c.type_aliases[q] = s.Alias.Target
 			c.type_alias_decls[q] = s.Alias
-			if is_last {
+			if push_unit {
 				st_emit(c, .Push, types.data(nil, nil))
 			}
 
@@ -226,24 +228,29 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt) {
 			if len(fs.defer_scopes) > 0 {
 				append(&fs.defer_scopes[len(fs.defer_scopes) - 1], s.Body)
 			}
-			if is_last {
+			if push_unit {
 				st_emit(c, .Push, types.data(nil, nil))
 			}
 
 		case ast.StExprStmt:
-			emit_st_expr(c, fs, s.Expr)
-			if !is_last {
-				st_emit(c, .Pop, nil)
+			if !is_last || discard_result {
+				emit_st_void_expr(c, fs, s.Expr)
+			} else {
+				emit_st_expr(c, fs, s.Expr)
 			}
 		}
 	}
 
 	cur_depth := len(fs.defer_scopes) - 1
 	if cur_depth >= 0 && len(fs.defer_scopes[cur_depth]) > 0 {
-		res_slot := alloc_slot(fs)
-		st_emit(c, .StoreLocal, types.data(i64(res_slot), nil))
-		emit_unwind_defers(c, fs, cur_depth)
-		st_emit(c, .LoadLocal, types.data(i64(res_slot), nil))
+		if discard_result {
+			emit_unwind_defers(c, fs, cur_depth)
+		} else {
+			res_slot := alloc_slot(fs)
+			st_emit(c, .StoreLocal, types.data(i64(res_slot), nil))
+			emit_unwind_defers(c, fs, cur_depth)
+			st_emit(c, .LoadLocal, types.data(i64(res_slot), nil))
+		}
 	}
 }
 
@@ -327,7 +334,11 @@ emit_for_clauses :: proc(
 		append(&fs.loop_break_labels, outer_break_lbl)
 		append(&fs.loop_continue_labels, current_continue_lbl)
 		append(&fs.loop_defer_depths, len(fs.defer_scopes))
-		emit_st_expr(c, fs, body)
+		if is_yield {
+			emit_st_expr(c, fs, body)
+		} else {
+			emit_st_void_expr(c, fs, body)
+		}
 		_ = builtin.pop(&fs.loop_defer_depths)
 		_ = builtin.pop(&fs.loop_break_labels)
 		_ = builtin.pop(&fs.loop_continue_labels)
@@ -336,8 +347,6 @@ emit_for_clauses :: proc(
 			st_emit(c, .LoadLocal, types.data(i64(yield_slot), nil))
 			st_emit(c, .ListCons, nil)
 			st_emit(c, .StoreLocal, types.data(i64(yield_slot), nil))
-		} else {
-			st_emit(c, .Pop, nil)
 		}
 		return
 	}
@@ -621,8 +630,7 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 			skip_lbl := st_new_label(c)
 			emit_st_expr(c, fs, e.Cond)
 			st_emit_jump(c, .JumpIfNot, skip_lbl)
-			emit_st_expr(c, fs, e.ThenBranch)
-			st_emit(c, .Pop, nil)
+			emit_st_void_expr(c, fs, e.ThenBranch)
 			st_emit_label(c, skip_lbl)
 			st_emit(c, .Push, types.data(nil, nil))
 		} else {
@@ -645,11 +653,10 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		append(&fs.loop_break_labels, end_lbl)
 		append(&fs.loop_continue_labels, start_lbl)
 		append(&fs.loop_defer_depths, len(fs.defer_scopes))
-		emit_st_expr(c, fs, e.Body)
+		emit_st_void_expr(c, fs, e.Body)
 		_ = builtin.pop(&fs.loop_defer_depths)
 		_ = builtin.pop(&fs.loop_break_labels)
 		_ = builtin.pop(&fs.loop_continue_labels)
-		st_emit(c, .Pop, nil)
 		st_emit_jump(c, .Jump, start_lbl)
 		st_emit_label(c, end_lbl)
 		st_emit(c, .Push, types.data(nil, nil))
@@ -725,8 +732,152 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		st_emit_jump(c, .Jump, fs.loop_continue_labels[len(fs.loop_continue_labels) - 1])
 		st_emit(c, .Push, types.data(nil, nil))
 	case ast.StBlock:
-		emit_st_block(c, fs, e.Stmts)
+		emit_st_block(c, fs, e.Stmts, false)
 	}
+}
+
+// Emits `expr` for its side effects only, leaving net 0 values on the operand stack
+// without emitting redundant `Push (nil)` + `Pop` pairs on void statements.
+emit_st_void_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
+	if expr == nil {
+		return
+	}
+	saved_pos := enter_node(expr)
+	defer current_src_pos = saved_pos
+
+	#partial switch e in expr^ {
+	case ast.StIntLit, ast.StFloatLit, ast.StBoolLit, ast.StCharLit, ast.StStringLit, ast.StNullLit, ast.StNilLit:
+		return
+	case ast.StAssign:
+		emit_assign(c, fs, e, true)
+		return
+	case ast.StBlock:
+		emit_st_block(c, fs, e.Stmts, true)
+		return
+	case ast.StIf:
+		if e.ElseBranch == nil {
+			skip_lbl := st_new_label(c)
+			emit_st_expr(c, fs, e.Cond)
+			st_emit_jump(c, .JumpIfNot, skip_lbl)
+			emit_st_void_expr(c, fs, e.ThenBranch)
+			st_emit_label(c, skip_lbl)
+		} else {
+			else_lbl := st_new_label(c)
+			end_lbl := st_new_label(c)
+			emit_st_expr(c, fs, e.Cond)
+			st_emit_jump(c, .JumpIfNot, else_lbl)
+			emit_st_void_expr(c, fs, e.ThenBranch)
+			st_emit_jump(c, .Jump, end_lbl)
+			st_emit_label(c, else_lbl)
+			emit_st_void_expr(c, fs, e.ElseBranch)
+			st_emit_label(c, end_lbl)
+		}
+		return
+	case ast.StWhile:
+		start_lbl := st_new_label(c)
+		end_lbl := st_new_label(c)
+		st_emit_label(c, start_lbl)
+		emit_st_expr(c, fs, e.Cond)
+		st_emit_jump(c, .JumpIfNot, end_lbl)
+		append(&fs.loop_break_labels, end_lbl)
+		append(&fs.loop_continue_labels, start_lbl)
+		append(&fs.loop_defer_depths, len(fs.defer_scopes))
+		emit_st_void_expr(c, fs, e.Body)
+		_ = builtin.pop(&fs.loop_defer_depths)
+		_ = builtin.pop(&fs.loop_break_labels)
+		_ = builtin.pop(&fs.loop_continue_labels)
+		st_emit_jump(c, .Jump, start_lbl)
+		st_emit_label(c, end_lbl)
+		return
+	case ast.StFor:
+		if !e.IsYield {
+			for_break_lbl := st_new_label(c)
+			emit_for_clauses(c, fs, e.Clauses, 0, false, -1, e.Body, "", for_break_lbl)
+			st_emit_label(c, for_break_lbl)
+			return
+		}
+	case ast.StMatch:
+		emit_match(c, fs, e, true)
+		return
+	case ast.StReturn:
+		if e.Value != nil {
+			if fs.return_type != nil {
+				check_type_assignable(c, fs, fs.return_type, e.Value, "return statement")
+			}
+			emit_st_expr(c, fs, e.Value)
+		} else {
+			st_emit(c, .Push, types.data(nil, nil))
+		}
+		if has_active_defers(fs, 0) {
+			ret_slot := alloc_slot(fs)
+			st_emit(c, .StoreLocal, types.data(i64(ret_slot), nil))
+			emit_unwind_defers(c, fs, 0)
+			st_emit(c, .LoadLocal, types.data(i64(ret_slot), nil))
+		}
+		st_emit(c, .Return, nil)
+		return
+	case ast.StBreak:
+		if len(fs.loop_break_labels) == 0 {
+			compile_error(fs.filepath, "Compile error: 'break' outside of a loop")
+			return
+		}
+		if len(fs.loop_defer_depths) > 0 {
+			emit_unwind_defers(c, fs, fs.loop_defer_depths[len(fs.loop_defer_depths) - 1])
+		}
+		st_emit_jump(c, .Jump, fs.loop_break_labels[len(fs.loop_break_labels) - 1])
+		return
+	case ast.StContinue:
+		if len(fs.loop_continue_labels) == 0 {
+			compile_error(fs.filepath, "Compile error: 'continue' outside of a loop")
+			return
+		}
+		if len(fs.loop_defer_depths) > 0 {
+			emit_unwind_defers(c, fs, fs.loop_defer_depths[len(fs.loop_defer_depths) - 1])
+		}
+		st_emit_jump(c, .Jump, fs.loop_continue_labels[len(fs.loop_continue_labels) - 1])
+		return
+	case ast.StCall:
+		if id, is_id := e.Callee^.(ast.StIdent); is_id && !is_shadowed(c, fs, id.Name) {
+			if id.Name == "println" && len(e.Args) == 0 {
+				st_emit(c, .Push, types.data("", c.arena))
+				st_emit(c, .PrintLn, nil)
+				return
+			}
+			if id.Name == "println" && len(e.Args) == 1 {
+				emit_st_expr(c, fs, e.Args[0])
+				st_emit(c, .PrintLn, nil)
+				return
+			}
+			if id.Name == "print" && len(e.Args) == 1 {
+				emit_st_expr(c, fs, e.Args[0])
+				st_emit(c, .PrintRaw, nil)
+				return
+			}
+			if id.Name == "assert" && (len(e.Args) == 1 || len(e.Args) == 2) {
+				if len(e.Args) == 1 {
+					emit_st_expr(c, fs, e.Args[0])
+					st_emit(c, .Assert, nil)
+					return
+				}
+				if sl, is_sl := e.Args[1]^.(ast.StStringLit); is_sl {
+					emit_st_expr(c, fs, e.Args[0])
+					st_emit(c, .Assert, types.data(sl.Value, c.arena))
+					return
+				}
+				ok_lbl := st_new_label(c)
+				emit_st_expr(c, fs, e.Args[0])
+				st_emit_jump(c, .JumpIf, ok_lbl)
+				emit_st_expr(c, fs, e.Args[1])
+				st_emit(c, .Push, types.data(false, nil))
+				st_emit(c, .Assert, types.data(i64(1), nil))
+				st_emit_label(c, ok_lbl)
+				return
+			}
+		}
+	}
+
+	emit_st_expr(c, fs, expr)
+	st_emit(c, .Pop, nil)
 }
 
 emit_top_func_eta :: proc(c: ^StCompiler, fs: ^FuncScope, qfunc: string, md: ast.StMethodDecl) {
@@ -789,6 +940,12 @@ emit_ident_read :: proc(c: ^StCompiler, fs: ^FuncScope, name: string) {
 	if fs.has_this {
 		if owner_has_field(c, fs, name) {
 			emit_load_this(c, fs)
+			if !fs.in_ctor && fs.enclosing_class != "" {
+				if fslot, ok_s := lookup_static_struct_field_slot(c, fs.enclosing_class, name); ok_s {
+					st_emit(c, .GetMember, types.data(i64(fslot), nil))
+					return
+				}
+			}
 			st_emit(c, .GetMember, types.data(name, c.arena))
 			return
 		}
@@ -969,10 +1126,26 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 		}
 	}
 
-	if rec_qtype := infer_static_type_qkey(c, fs, nil, m.Object); rec_qtype != "" {
+	rec_qtype := infer_static_type_qkey(c, fs, nil, m.Object)
+	if rec_qtype == "" {
+		rec_qtype = infer_static_type_qkey(c, fs, infer_concrete_expr_type(c, fs, m.Object), m.Object)
+	}
+	if rec_qtype != "" {
 		check_member_visibility(c, fs, rec_qtype, m.Member)
 	}
 	emit_st_expr(c, fs, m.Object)
+	is_self_ctor := fs.in_ctor && rec_qtype == fs.enclosing_class
+	if is_self_ctor {
+		if tid, is_tid := m.Object^.(ast.StIdent); !is_tid || tid.Name != "this" {
+			is_self_ctor = false
+		}
+	}
+	if rec_qtype != "" && !is_self_ctor {
+		if fslot, ok_s := lookup_static_struct_field_slot(c, rec_qtype, m.Member); ok_s {
+			st_emit(c, .GetMember, types.data(i64(fslot), nil))
+			return
+		}
+	}
 	st_emit(c, .GetMember, types.data(m.Member, c.arena))
 }
 
@@ -1547,7 +1720,7 @@ emit_compound_op :: proc(c: ^StCompiler, op: string) {
 	}
 }
 
-emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
+emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign, discard_result: bool = false) {
 	#partial switch t in a.Target^ {
 	case ast.StIdent:
 		name := t.Name
@@ -1579,7 +1752,9 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 				}
 				st_emit(c, .StoreLocal, types.data(i64(b.slot), nil))
 			}
-			st_emit(c, .Push, types.data(nil, nil))
+			if !discard_result {
+				st_emit(c, .Push, types.data(nil, nil))
+			}
 			return
 		}
 		if uv_idx, ok := fs.upvalues[name]; ok && fs.boxed_upvalues[name] {
@@ -1593,24 +1768,43 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 				emit_compound_op(c, a.Op)
 			}
 			st_emit(c, .SetCell, nil)
-			st_emit(c, .Push, types.data(nil, nil))
+			if !discard_result {
+				st_emit(c, .Push, types.data(nil, nil))
+			}
 			return
 		}
 		if fs.has_this && owner_has_field(c, fs, name) {
 			self_owner := fs.enclosing_class if fs.enclosing_class != "" else fs.enclosing_object
 			check_field_mutability(c, fs, self_owner, name, fs.in_ctor)
+			fslot := -1
+			has_static_slot := false
+			if !fs.in_ctor && fs.enclosing_class != "" {
+				fslot, has_static_slot = lookup_static_struct_field_slot(c, fs.enclosing_class, name)
+			}
 			emit_load_this(c, fs)
-			st_emit(c, .Push, types.data(name, c.arena))
+			if !has_static_slot {
+				st_emit(c, .Push, types.data(name, c.arena))
+			}
 			if a.Op == "=" {
 				emit_st_expr(c, fs, a.Value)
 			} else {
 				emit_load_this(c, fs)
-				st_emit(c, .GetMember, types.data(name, c.arena))
+				if has_static_slot {
+					st_emit(c, .GetMember, types.data(i64(fslot), nil))
+				} else {
+					st_emit(c, .GetMember, types.data(name, c.arena))
+				}
 				emit_st_expr(c, fs, a.Value)
 				emit_compound_op(c, a.Op)
 			}
-			st_emit(c, .SetField, nil)
-			st_emit(c, .Push, types.data(nil, nil))
+			if has_static_slot {
+				st_emit(c, .SetField, types.data(i64(fslot), nil))
+			} else {
+				st_emit(c, .SetField, nil)
+			}
+			if !discard_result {
+				st_emit(c, .Push, types.data(nil, nil))
+			}
 			return
 		}
 		if qvar, vd, ok := resolve_pkg_var(c, fs, name); ok {
@@ -1627,13 +1821,19 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 			}
 			st_emit(c, .Push, types.data(gname, c.arena))
 			st_emit(c, .Store, nil)
-			st_emit(c, .Push, types.data(nil, nil))
+			if !discard_result {
+				st_emit(c, .Push, types.data(nil, nil))
+			}
 			return
 		}
 		if name != "$error" {
 			compile_error(fs.filepath, "Compile error: invalid assignment to '%s'", name)
 		}
-		emit_st_expr(c, fs, a.Value)
+		if discard_result {
+			emit_st_void_expr(c, fs, a.Value)
+		} else {
+			emit_st_expr(c, fs, a.Value)
+		}
 		return
 
 	case ast.StMember:
@@ -1655,46 +1855,90 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 					}
 					st_emit(c, .Push, types.data(gname, c.arena))
 					st_emit(c, .Store, nil)
-					st_emit(c, .Push, types.data(nil, nil))
+					if !discard_result {
+						st_emit(c, .Push, types.data(nil, nil))
+					}
 					return
 				}
 			}
 		}
 
+		rec_qtype := ""
+		is_self_ctor := false
 		if id, is_id := t.Object^.(ast.StIdent); is_id && !is_shadowed(c, fs, id.Name) {
 			if qobj, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
 				check_member_visibility(c, fs, qobj, t.Member)
 				check_field_mutability(c, fs, qobj, t.Member, false)
 			}
-		} else if rec_qtype := infer_static_type_qkey(c, fs, nil, t.Object); rec_qtype != "" {
-			is_self_ctor := fs.in_ctor && rec_qtype == fs.enclosing_class
-			if tid, is_tid := t.Object^.(ast.StIdent); !is_tid || tid.Name != "this" {
-				is_self_ctor = false
+		} else {
+			rec_qtype = infer_static_type_qkey(c, fs, nil, t.Object)
+			if rec_qtype == "" {
+				rec_qtype = infer_static_type_qkey(c, fs, infer_concrete_expr_type(c, fs, t.Object), t.Object)
 			}
-			check_member_visibility(c, fs, rec_qtype, t.Member)
-			check_field_mutability(c, fs, rec_qtype, t.Member, is_self_ctor)
+			if rec_qtype != "" {
+				is_self_ctor = fs.in_ctor && rec_qtype == fs.enclosing_class
+				if tid, is_tid := t.Object^.(ast.StIdent); !is_tid || tid.Name != "this" {
+					is_self_ctor = false
+				}
+				check_member_visibility(c, fs, rec_qtype, t.Member)
+				check_field_mutability(c, fs, rec_qtype, t.Member, is_self_ctor)
+			}
 		}
 
-		obj_slot := alloc_slot(fs)
-		emit_st_expr(c, fs, t.Object)
-		st_emit(c, .StoreLocal, types.data(i64(obj_slot), nil))
-		st_emit(c, .LoadLocal, types.data(i64(obj_slot), nil))
-		st_emit(c, .Push, types.data(t.Member, c.arena))
+		fslot := -1
+		has_static_slot := false
+		if rec_qtype != "" && !is_self_ctor {
+			fslot, has_static_slot = lookup_static_struct_field_slot(c, rec_qtype, t.Member)
+		}
+
 		if a.Op == "=" {
+			emit_st_expr(c, fs, t.Object)
+			if !has_static_slot {
+				st_emit(c, .Push, types.data(t.Member, c.arena))
+			}
 			emit_st_expr(c, fs, a.Value)
 		} else {
+			obj_slot := -1
+			if id, is_id := t.Object^.(ast.StIdent); is_id {
+				if lb, ok_lb := lookup_local(fs, id.Name); ok_lb && !lb.boxed {
+					obj_slot = lb.slot
+				}
+			}
+			if obj_slot < 0 {
+				obj_slot = alloc_slot(fs)
+				emit_st_expr(c, fs, t.Object)
+				st_emit(c, .StoreLocal, types.data(i64(obj_slot), nil))
+			}
 			st_emit(c, .LoadLocal, types.data(i64(obj_slot), nil))
-			st_emit(c, .GetMember, types.data(t.Member, c.arena))
+			if !has_static_slot {
+				st_emit(c, .Push, types.data(t.Member, c.arena))
+			}
+			st_emit(c, .LoadLocal, types.data(i64(obj_slot), nil))
+			if has_static_slot {
+				st_emit(c, .GetMember, types.data(i64(fslot), nil))
+			} else {
+				st_emit(c, .GetMember, types.data(t.Member, c.arena))
+			}
 			emit_st_expr(c, fs, a.Value)
 			emit_compound_op(c, a.Op)
 		}
-		st_emit(c, .SetField, nil)
-		st_emit(c, .Push, types.data(nil, nil))
+		if has_static_slot {
+			st_emit(c, .SetField, types.data(i64(fslot), nil))
+		} else {
+			st_emit(c, .SetField, nil)
+		}
+		if !discard_result {
+			st_emit(c, .Push, types.data(nil, nil))
+		}
 
 	case ast.StCall:
 		if len(t.Args) == 0 {
 			compile_error(fs.filepath, "Compile error: indexed assignment requires at least 1 index")
-			emit_st_expr(c, fs, a.Value)
+			if discard_result {
+				emit_st_void_expr(c, fs, a.Value)
+			} else {
+				emit_st_expr(c, fs, a.Value)
+			}
 			return
 		}
 		if len(t.Args) > 1 {
@@ -1732,7 +1976,9 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 				st_emit(c, .InvokeMethod, types.data(spec, c.arena))
 				st_emit(c, .Pop, nil)
 			}
-			st_emit(c, .Push, types.data(nil, nil))
+			if !discard_result {
+				st_emit(c, .Push, types.data(nil, nil))
+			}
 			return
 		}
 		if a.Op == "=" {
@@ -1757,11 +2003,17 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign) {
 			emit_compound_op(c, a.Op)
 			st_emit(c, .SetIndex, nil)
 		}
-		st_emit(c, .Push, types.data(nil, nil))
+		if !discard_result {
+			st_emit(c, .Push, types.data(nil, nil))
+		}
 
 	case:
 		compile_error(fs.filepath, "Compile error: unsupported assignment target")
-		emit_st_expr(c, fs, a.Value)
+		if discard_result {
+			emit_st_void_expr(c, fs, a.Value)
+		} else {
+			emit_st_expr(c, fs, a.Value)
+		}
 	}
 }
 
@@ -2159,7 +2411,11 @@ emit_pattern_match :: proc(
 			f_slot := alloc_slot(fs)
 			st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
 			if is_case_cls && bidx < len(case_cls.Params) {
-				st_emit(c, .GetMember, types.data(case_cls.Params[bidx].Name, c.arena))
+				if fslot, ok_s := lookup_static_struct_field_slot(c, mtag, case_cls.Params[bidx].Name); ok_s {
+					st_emit(c, .GetMember, types.data(i64(fslot), nil))
+				} else {
+					st_emit(c, .GetMember, types.data(case_cls.Params[bidx].Name, c.arena))
+				}
 			} else {
 				st_emit(c, .GetVariantField, types.data(i64(bidx), nil))
 			}
@@ -2169,7 +2425,7 @@ emit_pattern_match :: proc(
 	}
 }
 
-emit_match :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatch) {
+emit_match :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatch, discard_result: bool = false) {
 	check_match_exhaustiveness(c, fs, m)
 	scrut_slot := alloc_slot(fs)
 	emit_st_expr(c, fs, m.Scrutinee)
@@ -2188,7 +2444,11 @@ emit_match :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatch) {
 			emit_st_expr(c, fs, mc.Guard)
 			st_emit_jump(c, .JumpIfNot, next_lbl)
 		}
-		emit_st_expr(c, fs, mc.Body)
+		if discard_result {
+			emit_st_void_expr(c, fs, mc.Body)
+		} else {
+			emit_st_expr(c, fs, mc.Body)
+		}
 		st_emit_jump(c, .Jump, end_lbl)
 
 		pop_block_scope(fs)
@@ -2196,7 +2456,9 @@ emit_match :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatch) {
 	}
 	st_emit(c, .Push, types.data(false, nil))
 	st_emit(c, .Assert, types.data("MatchError: no pattern matched value", c.arena))
-	st_emit(c, .Push, types.data(nil, nil))
+	if !discard_result {
+		st_emit(c, .Push, types.data(nil, nil))
+	}
 	st_emit_label(c, end_lbl)
 }
 

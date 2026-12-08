@@ -79,6 +79,7 @@ decode_program :: proc(vm: ^VM) {
 			op          = instr.opcode,
 			fused_steps = 1,
 			sym_slot    = -1,
+			aux_slot    = -1,
 			cached_slot = -1,
 		}
 		if op_data, has_op := instr.operand.?; has_op {
@@ -96,7 +97,13 @@ decode_program :: proc(vm: ^VM) {
 					di.str_op = mname
 					di.arity = i32(ar)
 				}
-			case .GetMember, .GetField, .SetField, .Load, .MakeStruct, .MakeVariant, .MatchTag, .IsType, .CopyStruct:
+			case .GetMember, .SetField:
+				if op_data.kind == i64 {
+					di.aux_slot = i32(op_data.value.(i64))
+				} else {
+					di.str_op = utils.to_string(op_data.value)
+				}
+			case .GetField, .Load, .MakeStruct, .MakeVariant, .MatchTag, .IsType, .CopyStruct:
 				di.str_op = utils.to_string(op_data.value)
 				if instr.opcode == .MatchTag {
 					di.has_sharp_tag = strings.index_byte(di.str_op, '#') >= 0
@@ -269,6 +276,7 @@ decode_program :: proc(vm: ^VM) {
 				if dec[i + 1].op == .GetMember {
 					dec[i].dop = SUPER_LOAD_LOCAL_GET_MEMBER
 					dec[i].str_op = dec[i + 1].str_op
+					dec[i].aux_slot = dec[i + 1].aux_slot
 					dec[i].fused_steps = 2
 					i += 2
 					continue
@@ -679,7 +687,24 @@ exec_vm_until :: proc(
 			}
 
 		case u8(ops.OpCode.SetField):
-			if vm.sp >= 3 {
+			if di.aux_slot >= 0 {
+				if vm.sp >= 2 {
+					val := vm.stack[vm.sp - 1]
+					ref_d := vm.stack[vm.sp - 2]
+					if ref_d.kind == types.ref {
+						if st, is_st := heap_at(vm, i64(ref_d.value.(types.ref))).(^heap.Struct); is_st {
+							slot := int(di.aux_slot)
+							if slot < st.count {
+								if types.has_heap_ref(val) do st.has_refs = true
+								st.inline[slot].val = val
+								vm.sp -= 2
+								vm.pc += 1
+								continue
+							}
+						}
+					}
+				}
+			} else if vm.sp >= 3 {
 				val := vm.stack[vm.sp - 1]
 				key_d := vm.stack[vm.sp - 2]
 				ref_d := vm.stack[vm.sp - 3]
@@ -713,35 +738,46 @@ exec_vm_until :: proc(
 		case u8(ops.OpCode.GetMember):
 			if vm.sp >= 1 {
 				receiver := vm.stack[vm.sp - 1]
-				if receiver.kind == types.ref {
-					if st, is_st := heap_at(vm, i64(receiver.value.(types.ref))).(^heap.Struct); is_st {
-						cslot := int(di.cached_slot)
-						if cslot >= 0 && cslot < st.count && st.type_name == di.cached_type &&
-						   len(st.inline[cslot].name) == len(di.str_op) && st.inline[cslot].name == di.str_op {
-							vm.stack[vm.sp - 1] = st.inline[cslot].val
-							vm.pc += 1
-							continue
-						}
-						if fval, found_slot, has_f := heap.struct_get_with_slot(st, di.str_op); has_f {
-							if found_slot >= 0 {
-								di.cached_type = st.type_name
-								di.cached_slot = i32(found_slot)
-							}
-							vm.stack[vm.sp - 1] = fval
+				if di.aux_slot >= 0 {
+					if receiver.kind == types.ref {
+						if st, is_st := heap_at(vm, i64(receiver.value.(types.ref))).(^heap.Struct); is_st {
+							slot := int(di.aux_slot)
+							vm.stack[vm.sp - 1] = st.inline[slot].val if slot < st.count else types.Data{}
 							vm.pc += 1
 							continue
 						}
 					}
+				} else {
+					if receiver.kind == types.ref {
+						if st, is_st := heap_at(vm, i64(receiver.value.(types.ref))).(^heap.Struct); is_st {
+							cslot := int(di.cached_slot)
+							if cslot >= 0 && cslot < st.count && st.type_name == di.cached_type &&
+							   len(st.inline[cslot].name) == len(di.str_op) && st.inline[cslot].name == di.str_op {
+								vm.stack[vm.sp - 1] = st.inline[cslot].val
+								vm.pc += 1
+								continue
+							}
+							if fval, found_slot, has_f := heap.struct_get_with_slot(st, di.str_op); has_f {
+								if found_slot >= 0 {
+									di.cached_type = st.type_name
+									di.cached_slot = i32(found_slot)
+								}
+								vm.stack[vm.sp - 1] = fval
+								vm.pc += 1
+								continue
+							}
+						}
+					}
+					vm.sp -= 1
+					jumped := handle_get_member(vm, receiver, di.str_op, allocator)
+					if vm.comptime_aborted || vm.test_failed {
+						return
+					}
+					if !jumped {
+						vm.pc += 1
+					}
+					continue
 				}
-				vm.sp -= 1
-				jumped := handle_get_member(vm, receiver, di.str_op, allocator)
-				if vm.comptime_aborted || vm.test_failed {
-					return
-				}
-				if !jumped {
-					vm.pc += 1
-				}
-				continue
 			}
 
 		case u8(ops.OpCode.InvokeMethod):
@@ -806,35 +842,46 @@ exec_vm_until :: proc(
 			frame := &vm.frames[len(vm.frames) - 1]
 			if s1 < frame.locals_len {
 				receiver := vm.locals[frame.locals_base + s1]
-				if receiver.kind == types.ref {
-					if st, is_st := heap_at(vm, i64(receiver.value.(types.ref))).(^heap.Struct); is_st {
-						cslot := int(di.cached_slot)
-						if cslot >= 0 && cslot < st.count && st.type_name == di.cached_type &&
-						   len(st.inline[cslot].name) == len(di.str_op) && st.inline[cslot].name == di.str_op {
-							push(vm, st.inline[cslot].val)
-							vm.pc += 2
-							continue
-						}
-						if fval, found_slot, has_f := heap.struct_get_with_slot(st, di.str_op); has_f {
-							if found_slot >= 0 {
-								di.cached_type = st.type_name
-								di.cached_slot = i32(found_slot)
-							}
-							push(vm, fval)
+				if di.aux_slot >= 0 {
+					if receiver.kind == types.ref {
+						if st, is_st := heap_at(vm, i64(receiver.value.(types.ref))).(^heap.Struct); is_st {
+							slot := int(di.aux_slot)
+							push(vm, st.inline[slot].val if slot < st.count else types.Data{})
 							vm.pc += 2
 							continue
 						}
 					}
-				}
-				vm.pc += 1
-				jumped := handle_get_member(vm, receiver, di.str_op, allocator)
-				if vm.comptime_aborted || vm.test_failed {
-					return
-				}
-				if !jumped {
+				} else {
+					if receiver.kind == types.ref {
+						if st, is_st := heap_at(vm, i64(receiver.value.(types.ref))).(^heap.Struct); is_st {
+							cslot := int(di.cached_slot)
+							if cslot >= 0 && cslot < st.count && st.type_name == di.cached_type &&
+							   len(st.inline[cslot].name) == len(di.str_op) && st.inline[cslot].name == di.str_op {
+								push(vm, st.inline[cslot].val)
+								vm.pc += 2
+								continue
+							}
+							if fval, found_slot, has_f := heap.struct_get_with_slot(st, di.str_op); has_f {
+								if found_slot >= 0 {
+									di.cached_type = st.type_name
+									di.cached_slot = i32(found_slot)
+								}
+								push(vm, fval)
+								vm.pc += 2
+								continue
+							}
+						}
+					}
 					vm.pc += 1
+					jumped := handle_get_member(vm, receiver, di.str_op, allocator)
+					if vm.comptime_aborted || vm.test_failed {
+						return
+					}
+					if !jumped {
+						vm.pc += 1
+					}
+					continue
 				}
-				continue
 			}
 
 		case SUPER_INC_LOCAL_IMM:
@@ -1688,44 +1735,67 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			}
 		case .SetField:
 			value := pop(vm, allocator)
-			key_data := pop(vm, allocator)
-			ref, ok := utils.to_ref(pop(vm, allocator).value)
-			assert_msg(ok, "SetField target is not a heap reference", vm, allocator)
-			obj, exists := heap_lookup(vm, ref)
-			if !exists {
-				fmt.eprintfln("Invalid heap reference: %d", ref)
-				vm_fatal_exit(vm)
-			}
-			#partial switch x in obj {
-			case ^heap.Map:
-				assert_msg(x.is_mutable, "Cannot mutate immutable Map", vm, allocator)
-				k := types.Data{kind = string, value = utils.to_string(key_data.value)}
-				_, _ = map_put_internal(vm, x, k, value)
-			case ^heap.Struct:
-				key := utils.to_string(key_data.value)
-				if types.has_heap_ref(value) do x.has_refs = true
-				heap.struct_set(x, key, value)
-			case ^heap.Array:
-				index := utils.to_int(key_data.value)
-				if index < 0 || index >= i64(len(x)) {
-					fmt.eprintfln("Array index out of bounds: %d", index)
+			if op_d, has_op := instr.operand.?; has_op && op_d.kind == i64 {
+				slot := int(op_d.value.(i64))
+				ref, ok := utils.to_ref(pop(vm, allocator).value)
+				assert_msg(ok, "SetField target is not a heap reference", vm, allocator)
+				obj, exists := heap_lookup(vm, ref)
+				assert_msg(exists, "SetField invalid heap reference", vm, allocator)
+				st, is_st := obj.(^heap.Struct)
+				assert_msg(is_st && slot >= 0 && slot < st.count, "SetField static slot out of bounds", vm, allocator)
+				if types.has_heap_ref(value) do st.has_refs = true
+				st.inline[slot].val = value
+			} else {
+				key_data := pop(vm, allocator)
+				ref, ok := utils.to_ref(pop(vm, allocator).value)
+				assert_msg(ok, "SetField target is not a heap reference", vm, allocator)
+				obj, exists := heap_lookup(vm, ref)
+				if !exists {
+					fmt.eprintfln("Invalid heap reference: %d", ref)
 					vm_fatal_exit(vm)
 				}
-				x[index] = value
-			case:
-				fmt.eprintfln("Object at %d does not support SetField", ref)
-				vm_fatal_exit(vm)
+				#partial switch x in obj {
+				case ^heap.Map:
+					assert_msg(x.is_mutable, "Cannot mutate immutable Map", vm, allocator)
+					k := types.Data{kind = string, value = utils.to_string(key_data.value)}
+					_, _ = map_put_internal(vm, x, k, value)
+				case ^heap.Struct:
+					key := utils.to_string(key_data.value)
+					if types.has_heap_ref(value) do x.has_refs = true
+					heap.struct_set(x, key, value)
+				case ^heap.Array:
+					index := utils.to_int(key_data.value)
+					if index < 0 || index >= i64(len(x)) {
+						fmt.eprintfln("Array index out of bounds: %d", index)
+						vm_fatal_exit(vm)
+					}
+					x[index] = value
+				case:
+					fmt.eprintfln("Object at %d does not support SetField", ref)
+					vm_fatal_exit(vm)
+				}
 			}
 		case .GetMember:
-			assert_msg(instr.operand != nil, "GetMember requires member name", vm, allocator)
-			member := utils.to_string(instr.operand.?.value)
+			assert_msg(instr.operand != nil, "GetMember requires operand", vm, allocator)
 			receiver := pop(vm, allocator)
-			jumped := handle_get_member(vm, receiver, member, allocator)
-			if vm.comptime_aborted || vm.test_failed {
-				return true
-			}
-			if jumped {
-				return false
+			if instr.operand.?.kind == i64 {
+				slot := int(instr.operand.?.value.(i64))
+				ref, ok := utils.to_ref(receiver.value)
+				assert_msg(ok, "GetMember target is not a heap reference", vm, allocator)
+				obj, exists := heap_lookup(vm, ref)
+				assert_msg(exists, "GetMember invalid heap reference", vm, allocator)
+				st, is_st := obj.(^heap.Struct)
+				assert_msg(is_st, "GetMember static slot expects struct", vm, allocator)
+				push(vm, st.inline[slot].val if (slot >= 0 && slot < st.count) else types.Data{})
+			} else {
+				member := utils.to_string(instr.operand.?.value)
+				jumped := handle_get_member(vm, receiver, member, allocator)
+				if vm.comptime_aborted || vm.test_failed {
+					return true
+				}
+				if jumped {
+					return false
+				}
 			}
 		case .InvokeMethod:
 			assert_msg(instr.operand != nil, "InvokeMethod requires operand", vm, allocator)

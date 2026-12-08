@@ -151,7 +151,6 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 
 	object_order := make([dynamic]ObjectInitItem, 0, arena)
 	emitted_top_funcs := make(map[string]bool, allocator = arena)
-	emitted_lambdas := 0
 
 	// Pass 1: Register declarations across all packages in topological order
 	for unit in units {
@@ -287,7 +286,7 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 		append(&c.code_defs, item)
 	}
 	c.emitter = b
-	drain_pending_lambdas_to_defs(&c, &emitted_lambdas)
+	drain_pending_lambdas_to_defs(&c)
 
 	// Stage 2: Evaluate pure `object` `val`s on the compile-time VM (or emit `__init_obj` fallback)
 	for item in object_order {
@@ -329,7 +328,6 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 					fields   = cfields[:],
 				})
 				c.pure_objects[item.qkey] = cidx
-				emitted_lambdas = len(c.pending_lambdas)
 				continue
 			}
 		}
@@ -339,7 +337,7 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 		emit_object_init(&c, item.qkey, item.decl, item.pkg_id, item.filepath, item.file_imports)
 		c.emitter = b
 		append_emitter_to_code_defs(&c, init_em)
-		drain_pending_lambdas_to_defs(&c, &emitted_lambdas)
+		drain_pending_lambdas_to_defs(&c)
 	}
 
 	// Stage 3: Evaluate package-level `val`s on the compile-time VM and emit remaining non-@main `def`s
@@ -356,7 +354,6 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 							if is_const_deeply_immutable(&c, cidx) {
 								c.comptime_vars[q] = cidx
 							}
-							emitted_lambdas = len(c.pending_lambdas)
 						}
 					}
 				case ast.StMethodDecl:
@@ -368,7 +365,7 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 						c.emitter = b
 						append_emitter_to_code_defs(&c, fn_em)
 						emitted_top_funcs[q] = true
-						drain_pending_lambdas_to_defs(&c, &emitted_lambdas)
+						drain_pending_lambdas_to_defs(&c)
 					}
 				}
 			}
@@ -391,7 +388,7 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 							c.emitter = b
 							append_emitter_to_code_defs(&c, fn_em)
 							emitted_top_funcs[q] = true
-							drain_pending_lambdas_to_defs(&c, &emitted_lambdas)
+							drain_pending_lambdas_to_defs(&c)
 						}
 					}
 				}
@@ -399,13 +396,10 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 		}
 	}
 
-	// Stage 5: Assemble final bytecode (`Jump __start_main`, definitions, `__start_main`)
-	st_emit_jump(&c, .Jump, "__start_main")
-	for def_inst in c.code_defs {
-		append(&b.code, def_inst)
-	}
-
-	st_emit_label(&c, "__start_main")
+	// Stage 5: Emit program bootstrap (`__start_main`), prune unreachable definitions,
+	// compact unused constant pool entries, and assemble final bytecode.
+	main_em := make_sub_emitter(&c)
+	c.emitter = main_em
 
 	// 5a. Materialize or initialize singleton `object` structs
 	for item in object_order {
@@ -526,8 +520,7 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 							st_emit(&c, .Store, nil)
 						}
 					case ast.StTopExpr:
-						emit_st_expr(&c, &fs, d.Expr)
-						st_emit(&c, .Pop, nil)
+						emit_st_void_expr(&c, &fs, d.Expr)
 					}
 				}
 			}
@@ -548,16 +541,13 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 	}
 	st_emit(&c, .Halt, nil)
 
-	emit_remaining_lambdas(&c, emitted_lambdas)
+	c.emitter = b
+	drain_pending_lambdas_to_defs(&c)
+	b.code, b.consts = prune_and_peephole_bundle(&c, c.code_defs[:], main_em.code[:])
+
 	out_c := new(StCompiler, arena)
 	out_c^ = c
 	return b, out_c
-}
-
-emit_remaining_lambdas :: proc(c: ^StCompiler, start_idx: int) {
-	for idx := start_idx; idx < len(c.pending_lambdas); idx += 1 {
-		emit_deferred_lambda(c, c.pending_lambdas[idx])
-	}
 }
 
 

@@ -131,27 +131,6 @@ emit_trait_inheritance_for_owner :: proc(
 // Classes, Case Classes, Objects, Enums, Methods, and Lambdas
 // ============================================================================
 
-ctor_body_delegates_to_this :: proc(body: ^ast.StExpr) -> bool {
-	if body == nil do return false
-	#partial switch e in body^ {
-	case ast.StCall:
-		if id, is_id := e.Callee^.(ast.StIdent); is_id && id.Name == "this" {
-			return true
-		}
-	case ast.StBlock:
-		if len(e.Stmts) > 0 {
-			if es, is_es := e.Stmts[0].(ast.StExprStmt); is_es && es.Expr != nil {
-				if call, is_call := es.Expr^.(ast.StCall); is_call {
-					if id, is_id := call.Callee^.(ast.StIdent); is_id && id.Name == "this" {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
 emit_ctor_allocator_stub :: proc(c: ^StCompiler, qclass: string, arity: int) {
 	ctor_lbl := fmt.aprintf("ctor$%s:%d", qclass, arity, allocator = c.arena)
 	init_lbl := fmt.aprintf("init$%s:%d", qclass, arity, allocator = c.arena)
@@ -298,8 +277,7 @@ emit_class :: proc(
 			emit_class_field_inits(c, cls, &aux_fs, this_slot, inherited_fields)
 		}
 
-		emit_st_expr(c, &aux_fs, aux.Body)
-		st_emit(c, .Pop, nil)
+		emit_st_void_expr(c, &aux_fs, aux.Body)
 		st_emit(c, .LoadLocal, types.data(i64(this_slot), nil))
 		st_emit(c, .Return, nil)
 	}
@@ -577,16 +555,16 @@ emit_deferred_lambda :: proc(c: ^StCompiler, dl: DeferredLambda) {
 	st_emit(c, .Return, nil)
 }
 
-drain_pending_lambdas_to_defs :: proc(c: ^StCompiler, emitted_so_far: ^int) {
-	if len(c.pending_lambdas) <= emitted_so_far^ {
+drain_pending_lambdas_to_defs :: proc(c: ^StCompiler) {
+	if len(c.pending_lambdas) <= c.emitted_lambdas {
 		return
 	}
 	def_em := make_sub_emitter(c)
 	saved := c.emitter
 	c.emitter = def_em
-	for emitted_so_far^ < len(c.pending_lambdas) {
-		idx := emitted_so_far^
-		emitted_so_far^ += 1
+	for c.emitted_lambdas < len(c.pending_lambdas) {
+		idx := c.emitted_lambdas
+		c.emitted_lambdas += 1
 		emit_deferred_lambda(c, c.pending_lambdas[idx])
 	}
 	c.emitter = saved
