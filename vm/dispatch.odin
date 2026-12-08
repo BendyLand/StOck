@@ -1,0 +1,949 @@
+package vm
+
+import "core:fmt"
+import "core:mem"
+import "core:strconv"
+import "core:strings"
+import "core:unicode/utf8"
+
+import "../heap"
+import "../types"
+import "../utils"
+
+// ============================================================================
+// Centralized Built-in `#Module` Singleton Dispatch, Member & Method Routing
+// ============================================================================
+
+variant_short_tag :: proc(tag: string) -> string {
+	if hash := strings.last_index_byte(tag, '#'); hash >= 0 {
+		return tag[hash + 1:]
+	}
+	return tag
+}
+
+variant_enum_owner :: proc(tag: string) -> (string, bool) {
+	if hash := strings.last_index_byte(tag, '#'); hash > 0 {
+		return tag[:hash], true
+	}
+	return "", false
+}
+
+short_type_name :: proc(tname: string) -> string {
+	s := tname
+	if strings.has_prefix(s, "object$") {
+		s = s[7:]
+	} else if strings.has_prefix(s, "enum$") {
+		s = s[5:]
+	}
+	if slash := strings.last_index_byte(s, '/'); slash >= 0 {
+		return s[slash + 1:]
+	}
+	return s
+}
+
+
+match_variant_tag :: #force_inline proc(actual_tag: string, expected: string, expected_has_sharp: bool) -> bool {
+	if expected_has_sharp {
+		if actual_tag == expected {
+			return true
+		}
+		if strings.has_prefix(expected, "Option#") || strings.has_prefix(expected, "Result#") {
+			return variant_short_tag(actual_tag) == variant_short_tag(expected)
+		}
+		return false
+	}
+	return variant_short_tag(actual_tag) == expected
+}
+
+dispatch_builtin_module_call_value :: proc(
+	vm: ^VM,
+	tag: string,
+	arity: int,
+	allocator: mem.Allocator,
+) -> (jumped: bool, handled: bool) {
+	switch tag {
+	case "Bytes#Module":
+		return handle_bytes_module_invoke(vm, "of", arity, allocator), true
+	case "List#Module", "Array#Module", "Map#Module", "MutableMap#Module", "Set#Module", "MutableSet#Module", "ArrayBuffer#Module":
+		return handle_collection_module_invoke(vm, tag, "apply", arity, allocator), true
+	case "Deque#Module", "PriorityQueue#Module":
+		return handle_queues_module_invoke(vm, tag, "apply", arity, allocator), true
+	case "StringBuilder#Module":
+		return handle_string_builder_module_invoke(vm, "apply", arity, allocator), true
+	case "Regex#Module":
+		return handle_regex_module_invoke(vm, "apply", arity, allocator), true
+	case "DateTime#Module":
+		return handle_time_or_datetime_invoke(vm, tag, "apply", arity, allocator), true
+	}
+	return false, false
+}
+
+dispatch_builtin_module_get_member :: proc(
+	vm: ^VM,
+	tag: string,
+	member: string,
+	allocator: mem.Allocator,
+) -> (jumped: bool, handled: bool) {
+	switch tag {
+	case "Math#Module":
+		return handle_math_get_member(vm, member, allocator), true
+	case "Bytes#Module":
+		return handle_bytes_module_get_member(vm, member, allocator), true
+	case "List#Module", "Array#Module", "Map#Module", "MutableMap#Module", "Set#Module", "MutableSet#Module", "ArrayBuffer#Module":
+		return handle_collection_module_get_member(vm, tag, member), true
+	case "Deque#Module", "PriorityQueue#Module":
+		return handle_queues_module_get_member(vm, tag, member), true
+	case "StringBuilder#Module":
+		return handle_string_builder_module_get_member(vm, member), true
+	case "Regex#Module":
+		return handle_regex_module_get_member(vm, member), true
+	case "Path#Module", "Fs#Module", "SeekFrom#Module":
+		return handle_path_or_fs_module_get_member(vm, tag, member, allocator), true
+	case "Sys#Module":
+		if sval, ok_sys := eval_sys_property(vm, member, allocator); ok_sys {
+			if vm.comptime_aborted do return false, true
+			push(vm, sval)
+			return false, true
+		}
+		fmt.eprintfln("Unknown Sys member '%s'", member)
+		vm_fatal_exit(vm)
+	case "Process#Module":
+		if member == "toString" {
+			push(vm, types.Data{kind = string, value = "Process"})
+			return false, true
+		}
+		fmt.eprintfln("Unknown Process member '%s'", member)
+		vm_fatal_exit(vm)
+	case "Time#Module", "DateTime#Module":
+		return handle_time_or_datetime_get_member(vm, tag, member, allocator), true
+	case "Assert#Module":
+		return handle_assert_module_get_member(vm, member), true
+	case "IoError#Module", "NetError#Module":
+		err_prefix := tag[:strings.index_byte(tag, '#')]
+		if member == "toString" {
+			push(vm, types.Data{kind = string, value = err_prefix})
+			return false, true
+		}
+		push(vm, alloc_std_error_case(vm, err_prefix, member, nil, allocator))
+		return false, true
+	}
+	return false, false
+}
+
+dispatch_builtin_module_invoke :: proc(
+	vm: ^VM,
+	tag: string,
+	method_name: string,
+	arity: int,
+	allocator: mem.Allocator,
+) -> (jumped: bool, handled: bool) {
+	switch tag {
+	case "Math#Module":
+		return handle_math_invoke_method(vm, method_name, arity, allocator), true
+	case "Bytes#Module":
+		return handle_bytes_module_invoke(vm, method_name, arity, allocator), true
+	case "List#Module", "Array#Module", "Map#Module", "MutableMap#Module", "Set#Module", "MutableSet#Module", "ArrayBuffer#Module":
+		return handle_collection_module_invoke(vm, tag, method_name, arity, allocator), true
+	case "Deque#Module", "PriorityQueue#Module":
+		return handle_queues_module_invoke(vm, tag, method_name, arity, allocator), true
+	case "StringBuilder#Module":
+		return handle_string_builder_module_invoke(vm, method_name, arity, allocator), true
+	case "Regex#Module":
+		return handle_regex_module_invoke(vm, method_name, arity, allocator), true
+	case "Path#Module":
+		return handle_path_module_invoke(vm, method_name, arity, allocator), true
+	case "Fs#Module":
+		return handle_fs_module_invoke(vm, method_name, arity, allocator), true
+	case "Sys#Module":
+		return handle_sys_module_invoke(vm, method_name, arity, allocator), true
+	case "Process#Module":
+		return handle_process_module_invoke(vm, method_name, arity, allocator), true
+	case "Time#Module", "DateTime#Module":
+		return handle_time_or_datetime_invoke(vm, tag, method_name, arity, allocator), true
+	case "Assert#Module":
+		return handle_assert_module_invoke(vm, method_name, arity, allocator), true
+	case "IoError#Module", "NetError#Module":
+		err_prefix := tag[:strings.index_byte(tag, '#')]
+		args_buf: [8]types.Data
+		_, args := pop_call_args(vm, arity, &args_buf, allocator)
+		if arity == 0 && method_name == "toString" {
+			push(vm, types.Data{kind = string, value = err_prefix})
+			return false, true
+		}
+		push(vm, alloc_std_error_case(vm, err_prefix, method_name, args, allocator))
+		return false, true
+	}
+	return false, false
+}
+
+dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bool {
+	assert_msg(vm.sp >= arity + 1, "CallValue stack underflow", vm, allocator)
+	base := vm.sp - 1 - arity
+	callee := vm.stack[base]
+	ref, ok := utils.to_ref(callee.value)
+	assert_msg(ok, "CallValue target is not callable/indexable", vm, allocator)
+	obj, exists := heap_lookup(vm, ref)
+	assert_msg(exists, "CallValue invalid heap reference", vm, allocator)
+	#partial switch x in obj {
+	case ^heap.Closure:
+		for j in 0 ..< arity {
+			vm.stack[base + j] = vm.stack[base + j + 1]
+		}
+		vm.sp -= 1
+		append(&vm.frames, CallFrame{
+			return_pc = vm.pc + 1,
+			ret_sp    = -1,
+			slots     = acquire_frame_slots(vm),
+			env       = x,
+			env_ref   = ref,
+		})
+		vm.pc = int(x.func_pc)
+		return true
+	case ^heap.Struct:
+		// Support `obj(args...)` -> `obj.apply(args...)`!
+		if pc_addr, has_apply := lookup_method_pc(vm, x.type_name, ".apply", ""); has_apply {
+			append(&vm.frames, CallFrame{
+				return_pc = vm.pc + 1,
+				ret_sp    = -1,
+				slots     = acquire_frame_slots(vm),
+			})
+			vm.pc = pc_addr
+			return true
+		}
+		fmt.eprintfln("Struct %s does not define 'apply'", x.type_name)
+		vm_fatal_exit(vm)
+	case ^heap.Array:
+		assert_msg(arity == 1, "Array indexing expects 1 argument", vm, allocator)
+		idx := int(utils.to_int(pop(vm, allocator).value))
+		_ = pop(vm, allocator)
+		if idx < 0 || idx >= len(x) {
+			fmt.eprintfln("Array index out of bounds: %d", idx)
+			vm_fatal_exit(vm)
+		}
+		push(vm, x[idx])
+		return false
+	case ^heap.List:
+		assert_msg(arity == 1, "List indexing expects 1 argument", vm, allocator)
+		idx := int(utils.to_int(pop(vm, allocator).value))
+		_ = pop(vm, allocator)
+		if idx < 0 || idx >= len(x) {
+			fmt.eprintfln("List index out of bounds: %d", idx)
+			vm_fatal_exit(vm)
+		}
+		push(vm, x[idx])
+		return false
+	case ^heap.Bytes:
+		assert_msg(arity == 1, "Bytes indexing expects 1 argument", vm, allocator)
+		idx := int(utils.to_int(pop(vm, allocator).value))
+		_ = pop(vm, allocator)
+		if idx < 0 || idx >= len(x) {
+			fmt.eprintfln("Bytes index out of bounds: %d", idx)
+			vm_fatal_exit(vm)
+		}
+		push(vm, types.data(i64(x[idx]), nil))
+		return false
+	case ^heap.ArrayBuffer:
+		assert_msg(arity == 1, "ArrayBuffer indexing expects 1 argument", vm, allocator)
+		idx := int(utils.to_int(pop(vm, allocator).value))
+		_ = pop(vm, allocator)
+		if idx < 0 || idx >= len(x.elems) {
+			fmt.eprintfln("ArrayBuffer index out of bounds: %d", idx)
+			vm_fatal_exit(vm)
+		}
+		push(vm, x.elems[idx])
+		return false
+	case ^heap.Map:
+		assert_msg(arity == 1, "Map lookup expects 1 key argument", vm, allocator)
+		k := pop(vm, allocator)
+		_ = pop(vm, allocator)
+		val, found := map_get_opt(vm, x, k)
+		assert_msg(found, "Map key not found", vm, allocator)
+		push(vm, val)
+		return false
+	case ^heap.Set:
+		assert_msg(arity == 1, "Set lookup expects 1 element argument", vm, allocator)
+		el := pop(vm, allocator)
+		_ = pop(vm, allocator)
+		push(vm, types.data(set_contains(vm, x, el), nil))
+		return false
+	case ^heap.Deque:
+		assert_msg(arity == 1, "Deque indexing expects 1 argument", vm, allocator)
+		idx := int(utils.to_int(pop(vm, allocator).value))
+		_ = pop(vm, allocator)
+		if idx < 0 || idx >= x.count {
+			fmt.eprintfln("Deque index out of bounds: %d", idx)
+			vm_fatal_exit(vm)
+		}
+		push(vm, deque_get(x, idx))
+		return false
+	case ^heap.Variant:
+		if jumped, handled := dispatch_builtin_module_call_value(vm, x.tag, arity, allocator); handled {
+			return jumped
+		}
+		fmt.eprintln("CallValue unsupported variant object")
+		vm_fatal_exit(vm)
+	case:
+		fmt.eprintln("CallValue unsupported heap object")
+		vm_fatal_exit(vm)
+	}
+	return false
+}
+
+check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, allocator: mem.Allocator) -> bool {
+	if expected == "Any" {
+		return true
+	}
+	switch v in target.value {
+	case nil:
+		return expected == "Unit" || expected == "Null"
+	case i64:
+		return expected == "Int" || expected == "Long" || expected == "Byte" || expected == "UInt"
+	case f64:
+		return expected == "Double"
+	case bool:
+		return expected == "Boolean"
+	case rune:
+		return expected == "Char"
+	case string:
+		return expected == "String"
+	case types.ref:
+		obj, exists := heap_lookup(vm, i64(v))
+		if !exists do return false
+		#partial switch x in obj {
+		case ^heap.List:
+			return expected == "List"
+		case ^heap.Array:
+			return expected == "Array"
+		case ^heap.Bytes:
+			return expected == "Bytes"
+		case ^heap.ArrayBuffer:
+			return expected == "ArrayBuffer"
+		case ^heap.Deque:
+			return expected == "Deque"
+		case ^heap.PriorityQueue:
+			return expected == "PriorityQueue"
+		case ^heap.StringBuilder:
+			return expected == "StringBuilder"
+		case ^heap.Regex:
+			return expected == "Regex"
+		case ^heap.FileHandle:
+			return expected == "File" || expected == "FileHandle"
+		case ^heap.ChildProcess:
+			return expected == "ChildProcess"
+		case ^heap.Map:
+			if expected == "MutableMap" do return x.is_mutable
+			return expected == "Map"
+		case ^heap.Set:
+			if expected == "MutableSet" do return x.is_mutable
+			return expected == "Set"
+		case ^heap.Struct:
+			if x.type_name == expected || short_type_name(x.type_name) == expected {
+				return true
+			}
+			impl_key := fmt.aprintf("$impl$%s$%s", x.type_name, expected, allocator = allocator)
+			if _, ok := vm.methods[impl_key]; ok {
+				return true
+			}
+			impl_short := fmt.aprintf("$impl$%s$%s", x.type_name, short_type_name(expected), allocator = allocator)
+			_, ok_s := vm.methods[impl_short]
+			return ok_s
+		case ^heap.Variant:
+			if x.tag == "$Tuple" {
+				return expected == "Tuple"
+			}
+			if x.tag == "IO#StdErr" && expected == "StdOut" {
+				return true
+			}
+			if x.tag == "Math#Module" {
+				return expected == "Math"
+			}
+			if x.tag == "Bytes#Module" {
+				return expected == "Bytes"
+			}
+			if is_res, _ := is_result_variant(x.tag); is_res && expected == "Result" {
+				return true
+			}
+			if (variant_short_tag(x.tag) == "Some" || variant_short_tag(x.tag) == "None") && expected == "Option" {
+				return true
+			}
+			if enum_owner, ok := variant_enum_owner(x.tag); ok {
+				if enum_owner == expected || short_type_name(enum_owner) == expected {
+					return true
+				}
+				impl_key := fmt.aprintf("$impl$enum$%s$%s", enum_owner, expected, allocator = allocator)
+				if _, ok_i := vm.methods[impl_key]; ok_i {
+					return true
+				}
+				impl_short := fmt.aprintf("$impl$enum$%s$%s", enum_owner, short_type_name(expected), allocator = allocator)
+				if _, ok_s := vm.methods[impl_short]; ok_s {
+					return true
+				}
+			}
+			return variant_short_tag(x.tag) == expected
+		}
+	}
+	return false
+}
+
+convert_primitive_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocator: mem.Allocator) -> (types.Data, bool) {
+	switch member {
+	case "toInt", "toLong":
+		switch v in receiver.value {
+		case i64:    return types.data(v, nil), true
+		case f64:    return types.data(i64(v), nil), true
+		case rune:   return types.data(i64(v), nil), true
+		case bool:   return types.data(i64(1 if v else 0), nil), true
+		case string:
+			parsed, ok := strconv.parse_i64(strings.trim_space(v))
+			assert_msg(ok, "Invalid integer in toInt/toLong", vm, allocator)
+			return types.data(parsed, nil), true
+		case nil, types.ref:
+			return types.Data{}, false
+		}
+	case "toByte":
+		switch v in receiver.value {
+		case i64:  return types.data(i64(i8(v)), nil), true
+		case f64:  return types.data(i64(i8(i64(v))), nil), true
+		case rune: return types.data(i64(i8(v)), nil), true
+		case nil, bool, string, types.ref:
+			return types.Data{}, false
+		}
+	case "toUInt":
+		switch v in receiver.value {
+		case i64:  return types.data(i64(u32(transmute(u64)v)), nil), true
+		case f64:  return types.data(i64(u32(v)), nil), true
+		case rune: return types.data(i64(u32(v)), nil), true
+		case nil, bool, string, types.ref:
+			return types.Data{}, false
+		}
+	case "toDouble":
+		switch v in receiver.value {
+		case i64:    return types.data(f64(v), nil), true
+		case f64:    return types.data(v, nil), true
+		case rune:   return types.data(f64(v), nil), true
+		case string:
+			parsed, ok := strconv.parse_f64(strings.trim_space(v))
+			assert_msg(ok, "Invalid float in toDouble", vm, allocator)
+			return types.data(parsed, nil), true
+		case nil, bool, types.ref:
+			return types.Data{}, false
+		}
+	case "toChar":
+		switch v in receiver.value {
+		case i64:  return types.data(rune(v), nil), true
+		case rune: return types.data(v, nil), true
+		case nil, f64, bool, string, types.ref:
+			return types.Data{}, false
+		}
+	}
+	return types.Data{}, false
+}
+
+handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocator: mem.Allocator) -> bool {
+	if conv, ok := convert_primitive_member(vm, receiver, member, allocator); ok {
+		push(vm, conv)
+		return false
+	}
+	if receiver.kind == rune {
+		if cprop, ok_cp := eval_char_property(vm, receiver.value.(rune), member); ok_cp {
+			push(vm, cprop)
+			return false
+		}
+		if member == "toString" {
+			push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+			return false
+		}
+		fmt.eprintfln("Unknown Char member: %s", member)
+		vm_fatal_exit(vm)
+	}
+	if receiver.kind == string {
+		s := utils.to_string(receiver.value)
+		switch member {
+		case "length", "size", "byteLength":
+			push(vm, types.data(i64(len(s)), nil))
+			return false
+		case "isEmpty":
+			push(vm, types.data(len(s) == 0, nil))
+			return false
+		case "nonEmpty":
+			push(vm, types.data(len(s) > 0, nil))
+			return false
+		case "trim":
+			push(vm, types.data(strings.trim_space(s), allocator))
+			return false
+		case "toString":
+			push(vm, receiver)
+			return false
+		}
+		if sprop, ok_sp := eval_string_extra_property(vm, s, member, allocator); ok_sp {
+			push(vm, sprop)
+			return false
+		}
+		fmt.eprintfln("Unknown String member: %s", member)
+		vm_fatal_exit(vm)
+	}
+	if receiver.kind == types.ref {
+		ref := i64(receiver.value.(types.ref))
+		obj, exists := heap_lookup(vm, ref)
+		assert_msg(exists, "GetMember invalid heap reference", vm, allocator)
+		#partial switch x in obj {
+		case ^heap.List:
+			if member == "toString" {
+				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+				return false
+			}
+			if val, ok_s := invoke_seq_method(vm, x[:], .List, member, 0, nil, allocator); ok_s {
+				push(vm, val)
+				return false
+			}
+			fmt.eprintfln("Unknown List member: %s", member)
+			vm_fatal_exit(vm)
+		case ^heap.Array:
+			if member == "toString" {
+				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+				return false
+			}
+			if val, ok_s := invoke_seq_method(vm, x[:], .Array, member, 0, nil, allocator); ok_s {
+				push(vm, val)
+				return false
+			}
+			fmt.eprintfln("Unknown Array member: %s", member)
+			vm_fatal_exit(vm)
+		case ^heap.Bytes:
+			if val_b, ok_b := eval_bytes_property(vm, receiver, x, member, allocator); ok_b {
+				push(vm, val_b)
+				return false
+			}
+			fmt.eprintfln("Unknown Bytes member: %s", member)
+			vm_fatal_exit(vm)
+		case ^heap.ArrayBuffer:
+			if member == "toString" {
+				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+				return false
+			}
+			if val, ok_s := invoke_seq_method(vm, x.elems[:], .ArrayBuffer, member, 0, nil, allocator); ok_s {
+				push(vm, val)
+				return false
+			}
+			fmt.eprintfln("Unknown ArrayBuffer member: %s", member)
+			vm_fatal_exit(vm)
+		case ^heap.Map:
+			if val_m, ok_m := eval_map_property(vm, receiver, x, member, allocator); ok_m {
+				push(vm, val_m)
+				return false
+			}
+			k := types.Data{kind = string, value = member}
+			val, found := map_get_opt(vm, x, k)
+			push(vm, val if found else types.data(nil, nil))
+			return false
+		case ^heap.Set:
+			if val_s, ok_s := eval_set_property(vm, receiver, x, member, allocator); ok_s {
+				push(vm, val_s)
+				return false
+			}
+			fmt.eprintfln("Unknown Set member: %s", member)
+			vm_fatal_exit(vm)
+		case ^heap.Deque:
+			if val_dq, ok_dq := eval_deque_property(vm, receiver, x, member, allocator); ok_dq {
+				push(vm, val_dq)
+				return false
+			}
+			snap := deque_to_slice(x, allocator)
+			if val_s, ok_s := invoke_seq_method(vm, snap, .List, member, 0, nil, allocator); ok_s {
+				push(vm, val_s)
+				return false
+			}
+			fmt.eprintfln("Unknown Deque member: %s", member)
+			vm_fatal_exit(vm)
+		case ^heap.PriorityQueue:
+			if val_pq, ok_pq := eval_priority_queue_property(vm, receiver, x, member, allocator); ok_pq {
+				if vm.comptime_aborted do return false
+				push(vm, val_pq)
+				return false
+			}
+			fmt.eprintfln("Unknown PriorityQueue member: %s", member)
+			vm_fatal_exit(vm)
+		case ^heap.StringBuilder:
+			if val_sb, ok_sb := eval_string_builder_property(vm, x, member, allocator); ok_sb {
+				push(vm, val_sb)
+				return false
+			}
+			fmt.eprintfln("Unknown StringBuilder member: %s", member)
+			vm_fatal_exit(vm)
+		case ^heap.Regex:
+			if val_re, ok_re := eval_regex_property(vm, receiver, x, member, allocator); ok_re {
+				push(vm, val_re)
+				return false
+			}
+			fmt.eprintfln("Unknown Regex member: %s", member)
+			vm_fatal_exit(vm)
+		case ^heap.FileHandle:
+			if val_fh, ok_fh := eval_file_property(vm, receiver, x, member, allocator); ok_fh {
+				push(vm, val_fh)
+				return false
+			}
+			fmt.eprintfln("Unknown File member: %s", member)
+			vm_fatal_exit(vm)
+		case ^heap.ChildProcess:
+			if val_cp, ok_cp := eval_child_process_property(vm, receiver, x, member, allocator); ok_cp {
+				push(vm, val_cp)
+				return false
+			}
+			fmt.eprintfln("Unknown ChildProcess member: %s", member)
+			vm_fatal_exit(vm)
+		case ^heap.Struct:
+			if val, has_field := x.fields[member]; has_field {
+				push(vm, val)
+				return false
+			}
+			if pc_addr, has_prop := lookup_method_pc(vm, x.type_name, ".$get$", member); has_prop {
+				push(vm, receiver)
+				append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+				vm.pc = pc_addr
+				return true
+			}
+			if member == "toString" {
+				if pc_addr, has_m := lookup_method_pc(vm, x.type_name, ".toString", ""); has_m {
+					push(vm, receiver)
+					append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+					vm.pc = pc_addr
+					return true
+				}
+				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+				return false
+			}
+			fmt.eprintfln("Unknown member '%s' on %s", member, x.type_name)
+			vm_fatal_exit(vm)
+		case ^heap.Variant:
+			if len(x.tag) > 7 && x.tag[len(x.tag) - 1] == 'e' && strings.has_suffix(x.tag, "#Module") {
+				if jumped, handled := dispatch_builtin_module_get_member(vm, x.tag, member, allocator); handled {
+					return jumped
+				}
+			}
+			if len(x.tag) > 3 && x.tag[0] == 'I' && is_io_variant_tag(x.tag) {
+				return handle_io_get_member(vm, receiver, x, member, allocator)
+			}
+			if is_std_error_variant(x.tag) {
+				if ev, ok_ev := handle_error_variant_member(vm, receiver, x, member, allocator); ok_ev {
+					push(vm, ev)
+					return false
+				}
+			}
+			if is_res, is_ok := is_result_variant(x.tag); is_res {
+				if rval, ok_r := eval_result_property(vm, receiver, x, is_ok, member, allocator); ok_r {
+					push(vm, rval)
+					return false
+				}
+				fmt.eprintfln("Unknown Result member '%s'", member)
+				vm_fatal_exit(vm)
+			}
+			// 1. Tuple `._1`, `._2`, ...
+			if x.tag == "$Tuple" {
+				if len(member) >= 2 && member[0] == '_' {
+					if idx_1based, ok_i := strconv.parse_int(member[1:]); ok_i {
+						idx := idx_1based - 1
+						assert_msg(idx >= 0 && idx < len(x.fields), "Tuple element index out of bounds", vm, allocator)
+						push(vm, x.fields[idx])
+						return false
+					}
+				}
+				if member == "size" || member == "length" {
+					push(vm, types.data(i64(len(x.fields)), nil))
+					return false
+				}
+				if member == "toString" {
+					push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+					return false
+				}
+			}
+			// 2. User-defined enum property `def prop: T = ...`
+			if enum_owner, has_enum := variant_enum_owner(x.tag); has_enum && enum_owner != "Option" {
+				if pc_addr, has_prop := lookup_method_pc4(vm, "enum$", enum_owner, ".$get$", member); has_prop {
+					push(vm, receiver)
+					append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+					vm.pc = pc_addr
+					return true
+				}
+				if member == "toString" {
+					if pc_addr, has_m := lookup_method_pc(vm, "enum$", enum_owner, ".toString"); has_m {
+						push(vm, receiver)
+						append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+						vm.pc = pc_addr
+						return true
+					}
+				}
+			}
+			// 3. Built-in `Option` properties (`Some` / `None`)
+			if oval, ok_o := eval_option_property(vm, x, member, allocator); ok_o {
+				push(vm, oval)
+				return false
+			}
+			if member == "toString" {
+				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+				return false
+			}
+			fmt.eprintfln("Unknown Variant member '%s' on %s", member, x.tag)
+			vm_fatal_exit(vm)
+		case:
+			if member == "toString" {
+				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+				return false
+			}
+			fmt.eprintfln("Unsupported GetMember '%s'", member)
+			vm_fatal_exit(vm)
+		}
+	}
+	if member == "toString" {
+		push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+		return false
+	}
+	fmt.eprintfln("Cannot access member '%s' on '%v'", member, receiver.kind)
+	vm_fatal_exit(vm)
+}
+
+handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator: mem.Allocator) -> bool {
+	rec_idx := vm.sp - 1 - arity
+	receiver := vm.stack[rec_idx]
+
+	// 1. Struct / Object / Enum user methods take priority (including custom `override def toString`)
+	if receiver.kind == types.ref {
+		ref := i64(receiver.value.(types.ref))
+		obj, exists := heap_lookup(vm, ref)
+		assert_msg(exists, "InvokeMethod invalid heap reference", vm, allocator)
+		#partial switch x in obj {
+		case ^heap.Struct:
+			if pc_addr, has_m := lookup_method_pc(vm, x.type_name, ".", method_name); has_m {
+				append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+				vm.pc = pc_addr
+				return true
+			}
+			if arity == 0 {
+				if pc_addr, has_p := lookup_method_pc(vm, x.type_name, ".$get$", method_name); has_p {
+					append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+					vm.pc = pc_addr
+					return true
+				}
+				if method_name == "toString" {
+					_ = pop(vm, allocator)
+					push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+					return false
+				}
+				if x.type_name == "DateTime" || x.type_name == "ProcessResult" || x.type_name == "FileStat" || x.type_name == "DirEntry" || x.type_name == "RegexMatch" {
+					if fval, has_f := x.fields[method_name]; has_f {
+						_ = pop(vm, allocator)
+						push(vm, fval)
+						return false
+					}
+				}
+			}
+			if fn_val, has_field := x.fields[method_name]; has_field {
+				vm.stack[rec_idx] = fn_val
+				return dispatch_call_value(vm, arity, allocator)
+			}
+			fmt.eprintfln("Unknown method '%s' on %s", method_name, x.type_name)
+			vm_fatal_exit(vm)
+
+		case ^heap.Variant:
+			// Fast-path `#Module` / `IO#` singletons with a 1-byte suffix/prefix check
+			if len(x.tag) > 7 && x.tag[len(x.tag) - 1] == 'e' && strings.has_suffix(x.tag, "#Module") {
+				if jumped, handled := dispatch_builtin_module_invoke(vm, x.tag, method_name, arity, allocator); handled {
+					return jumped
+				}
+			}
+			if len(x.tag) > 3 && x.tag[0] == 'I' && is_io_variant_tag(x.tag) {
+				return handle_io_invoke_method(vm, x, method_name, arity, allocator)
+			}
+			if is_res, is_ok := is_result_variant(x.tag); is_res {
+				return handle_result_invoke_method(vm, receiver, x, is_ok, method_name, arity, allocator)
+			}
+			if is_opt, is_some := is_option_variant(x.tag); is_opt {
+				return handle_option_invoke_method(vm, receiver, x, is_some, method_name, arity, allocator)
+			}
+			if is_std_error_variant(x.tag) && arity == 0 {
+				if ev, ok_ev := handle_error_variant_member(vm, receiver, x, method_name, allocator); ok_ev {
+					_ = pop(vm, allocator)
+					push(vm, ev)
+					return false
+				}
+			}
+			if enum_owner, has_enum := variant_enum_owner(x.tag); has_enum {
+				if pc_addr, has_m := lookup_method_pc4(vm, "enum$", enum_owner, ".", method_name); has_m {
+					append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+					vm.pc = pc_addr
+					return true
+				}
+				if arity == 0 {
+					if pc_addr, has_p := lookup_method_pc4(vm, "enum$", enum_owner, ".$get$", method_name); has_p {
+						append(&vm.frames, CallFrame{return_pc = vm.pc + 1, ret_sp = -1, slots = acquire_frame_slots(vm)})
+						vm.pc = pc_addr
+						return true
+					}
+				}
+			}
+			if arity == 0 && method_name == "toString" {
+				_ = pop(vm, allocator)
+				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+				return false
+			}
+			fmt.eprintfln("Unknown Variant method '%s' on %s", method_name, x.tag)
+			vm_fatal_exit(vm)
+
+		case ^heap.List:
+			args_buf: [8]types.Data
+			_, args := pop_call_args(vm, arity, &args_buf, allocator)
+			if arity == 0 && method_name == "toString" {
+				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+				return false
+			}
+			if res, ok_s := invoke_seq_method(vm, x[:], .List, method_name, arity, args, allocator); ok_s {
+				push(vm, res)
+				return false
+			}
+			if vm.comptime_aborted || vm.test_failed do return false
+			fmt.eprintfln("Unknown List method: %s/%d", method_name, arity)
+			vm_fatal_exit(vm)
+
+		case ^heap.Array:
+			args_buf: [8]types.Data
+			_, args := pop_call_args(vm, arity, &args_buf, allocator)
+			if arity == 0 && method_name == "toString" {
+				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+				return false
+			}
+			if res, ok_s := invoke_seq_method(vm, x[:], .Array, method_name, arity, args, allocator); ok_s {
+				push(vm, res)
+				return false
+			}
+			if vm.comptime_aborted || vm.test_failed do return false
+			fmt.eprintfln("Unknown Array method: %s/%d", method_name, arity)
+			vm_fatal_exit(vm)
+
+		case ^heap.Bytes:
+			return handle_bytes_invoke_method(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.ArrayBuffer:
+			return handle_array_buffer_invoke(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.Map:
+			return handle_map_invoke_method(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.Set:
+			return handle_set_invoke_method(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.Deque:
+			return handle_deque_invoke_method(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.PriorityQueue:
+			return handle_priority_queue_invoke(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.StringBuilder:
+			return handle_string_builder_invoke(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.Regex:
+			return handle_regex_invoke_method(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.FileHandle:
+			return handle_file_invoke_method(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.ChildProcess:
+			return handle_child_process_invoke(vm, receiver, x, method_name, arity, allocator)
+		}
+	}
+
+	// 2. Primitive / String / Char methods
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
+	for i := arity - 1; i >= 0; i -= 1 {
+		args[i] = pop(vm, allocator)
+	}
+	rec := pop(vm, allocator)
+
+	if arity == 0 {
+		if method_name == "toString" {
+			push(vm, types.Data{kind = string, value = format_data(vm, rec, allocator)})
+			return false
+		}
+		if conv, ok_c := convert_primitive_member(vm, rec, method_name, allocator); ok_c {
+			push(vm, conv)
+			return false
+		}
+		if rec.kind == rune {
+			if cprop, ok_cp := eval_char_property(vm, rec.value.(rune), method_name); ok_cp {
+				push(vm, cprop)
+				return false
+			}
+		}
+	}
+
+	if rec.kind == string {
+		s := utils.to_string(rec.value)
+		if method_name == "charAt" && arity == 1 {
+			idx := int(utils.to_int(args[0].value))
+			if idx < 0 || idx >= len(s) {
+				fmt.eprintfln("String.charAt out of bounds: %d", idx)
+				vm_fatal_exit(vm)
+			}
+			push(vm, types.data(rune(s[idx]), nil))
+			return false
+		} else if method_name == "substring" && arity == 2 {
+			start_idx := int(utils.to_int(args[0].value))
+			end_idx := int(utils.to_int(args[1].value))
+			if start_idx < 0 || end_idx < start_idx || end_idx > len(s) {
+				fmt.eprintfln("String.substring out of bounds: [%d:%d]", start_idx, end_idx)
+				vm_fatal_exit(vm)
+			}
+			push(vm, types.data(s[start_idx:end_idx], allocator))
+			return false
+		} else if (method_name == "length" || method_name == "size" || method_name == "byteLength") && arity == 0 {
+			push(vm, types.data(i64(len(s)), nil))
+			return false
+		} else if method_name == "isEmpty" && arity == 0 {
+			push(vm, types.data(len(s) == 0, nil))
+			return false
+		} else if method_name == "nonEmpty" && arity == 0 {
+			push(vm, types.data(len(s) > 0, nil))
+			return false
+		} else if method_name == "trim" && arity == 0 {
+			push(vm, types.data(strings.trim_space(s), allocator))
+			return false
+		} else if method_name == "contains" && arity == 1 {
+			sub := utils.to_string(args[0].value)
+			push(vm, types.data(strings.contains(s, sub), nil))
+			return false
+		} else if method_name == "startsWith" && arity == 1 {
+			prefix := utils.to_string(args[0].value)
+			push(vm, types.data(strings.has_prefix(s, prefix), nil))
+			return false
+		} else if method_name == "endsWith" && arity == 1 {
+			suffix := utils.to_string(args[0].value)
+			push(vm, types.data(strings.has_suffix(s, suffix), nil))
+			return false
+		}
+		if sres, ok_sr := invoke_string_extra_method(vm, s, method_name, arity, args, allocator); ok_sr {
+			push(vm, sres)
+			return false
+		}
+		fmt.eprintfln("Unknown String method: %s/%d", method_name, arity)
+		vm_fatal_exit(vm)
+	}
+
+	if rec.kind == i64 && arity == 1 && (method_name == "until" || method_name == "to") {
+		start_v := utils.to_int(rec.value)
+		end_v := utils.to_int(args[0].value)
+		limit := end_v + 1 if method_name == "to" else end_v
+		cnt := limit - start_v
+		if cnt < 0 do cnt = 0
+		lst := new(heap.List)
+		lst^ = make(heap.List, int(cnt))
+		for idx in 0 ..< int(cnt) {
+			lst[idx] = types.data(start_v + i64(idx), nil)
+		}
+		id := alloc_heap_obj(vm, lst)
+		push(vm, types.data(types.ref(id), nil))
+		return false
+	}
+
+	fmt.eprintfln("Cannot invoke method '%s'/%d on '%v'", method_name, arity, rec.kind)
+	vm_fatal_exit(vm)
+}
+

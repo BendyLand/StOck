@@ -1,10 +1,11 @@
 package tokens
 
-import "base:builtin"
 import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
+
+import "../utils"
 
 DiagnosticSeverity :: enum {
 	Error   = 1,
@@ -26,7 +27,6 @@ CapturedDiagnostic :: struct {
 @(thread_local) diagnostic_capture_enabled: bool
 @(thread_local) diagnostic_arena: mem.Allocator
 @(thread_local) captured_diagnostics: [dynamic]CapturedDiagnostic
-@(thread_local) lex_aborted: bool
 
 // Persistent editor overlay: canonical filepath -> unsaved UTF-8 buffer contents.
 // Managed with `context.allocator` by the LSP server across requests.
@@ -42,22 +42,11 @@ normalize_overlay_path :: proc(p: string, alloc: mem.Allocator) -> string {
 	if len(p) == 0 {
 		return ""
 	}
-	norm := p
-	if strings.index_byte(norm, '\\') >= 0 {
-		b := strings.builder_make(alloc)
-		for i in 0 ..< len(norm) {
-			ch := norm[i]
-			strings.write_byte(&b, '/' if ch == '\\' else ch)
-		}
-		norm = strings.to_string(b)
+	if p == "<input>" {
+		return "<input>"
 	}
-
-	has_drive := len(norm) >= 2 && norm[1] == ':' &&
-		((norm[0] >= 'a' && norm[0] <= 'z') || (norm[0] >= 'A' && norm[0] <= 'Z'))
-	is_abs := (len(norm) > 0 && norm[0] == '/') || has_drive
-
-	full := norm
-	if !is_abs && norm != "<input>" {
+	norm := utils.path_normalize_slashes(p, alloc)
+	if !utils.is_abs_path(norm) {
 		base := workspace_root_override
 		if base == "" {
 			if cwd, err := os.get_working_directory(alloc); err == nil {
@@ -65,55 +54,10 @@ normalize_overlay_path :: proc(p: string, alloc: mem.Allocator) -> string {
 			}
 		}
 		if base != "" {
-			full = fmt.aprintf("%s/%s", base, norm, allocator = alloc)
-			is_abs = (len(full) > 0 && full[0] == '/') ||
-				(len(full) >= 2 && full[1] == ':')
+			return utils.path_join(base, norm, alloc)
 		}
 	}
-
-	drive := ""
-	rest := full
-	if len(rest) >= 2 && rest[1] == ':' {
-		drive = rest[:2]
-		rest = rest[2:]
-	}
-	parts := strings.split(rest, "/", alloc)
-	stack := make([dynamic]string, 0, len(parts), alloc)
-	for seg in parts {
-		if seg == "" || seg == "." {
-			continue
-		}
-		if seg == ".." {
-			if len(stack) > 0 && stack[len(stack) - 1] != ".." {
-				_ = builtin.pop(&stack)
-			} else if !is_abs {
-				append(&stack, "..")
-			}
-		} else {
-			append(&stack, seg)
-		}
-	}
-
-	if len(stack) == 0 {
-		if drive != "" {
-			return fmt.aprintf("%s/", drive, allocator = alloc) if is_abs else drive
-		}
-		return "/" if is_abs else "."
-	}
-	out := strings.builder_make(alloc)
-	if drive != "" {
-		strings.write_string(&out, drive)
-	}
-	if is_abs {
-		strings.write_byte(&out, '/')
-	}
-	for seg, idx in stack {
-		if idx > 0 {
-			strings.write_byte(&out, '/')
-		}
-		strings.write_string(&out, seg)
-	}
-	return strings.to_string(out)
+	return utils.path_clean(norm, alloc)
 }
 
 set_workspace_root_override :: proc(root_path: string) {
@@ -231,12 +175,10 @@ begin_diagnostic_capture :: proc(arena: mem.Allocator) {
 	diagnostic_arena = arena
 	captured_diagnostics = make([dynamic]CapturedDiagnostic, 0, arena)
 	captured_sources = make(map[string]string, allocator = arena)
-	lex_aborted = false
 }
 
 end_diagnostic_capture :: proc() {
 	diagnostic_capture_enabled = false
-	lex_aborted = false
 	captured_diagnostics = nil
 	captured_sources = nil
 }

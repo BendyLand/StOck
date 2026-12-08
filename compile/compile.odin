@@ -7,7 +7,6 @@ import "core:strconv"
 import "core:strings"
 
 import "../ast"
-import "../heap"
 import inst "../instructions"
 import "../ops"
 import "../types"
@@ -15,16 +14,11 @@ import "../types"
 @(thread_local) allocated_str_arrs: [dynamic]^[dynamic]string
 @(thread_local) allocated_labeled_inst_arrs: [dynamic]^[dynamic]^inst.LabeledInstruction
 
-BytecodeEmitter :: struct {
-	code:   [dynamic]^inst.LabeledInstruction,
-	consts: [dynamic]heap.ConstEntry,
-}
-
-@(thread_local) label_counter: int
+@(thread_local) legacy_label_counter: int
 new_label :: proc(arena: mem.Allocator) -> string {
 	builder := strings.builder_make(arena)
-	label := fmt.sbprintf(&builder, "L%d", label_counter)
-	label_counter += 1
+	label := fmt.sbprintf(&builder, "L%d", legacy_label_counter)
+	legacy_label_counter += 1
 	return label
 }
 
@@ -54,11 +48,6 @@ emit_jump :: proc(
 ) -> int {
 	operand := types.data(label, arena)
 	return emit(b, opcode, operand, arena)
-}
-
-emit_push_i64 :: proc(b: ^BytecodeEmitter, val: i64, arena: mem.Allocator) {
-	data := types.data(val, nil)
-	emit(b, .Push, data, arena)
 }
 
 emit_expr :: proc(b: ^BytecodeEmitter, e: ^ast.Expr, arena: mem.Allocator) {
@@ -129,10 +118,6 @@ emit_expr :: proc(b: ^BytecodeEmitter, e: ^ast.Expr, arena: mem.Allocator) {
 			panic("continue outside loop")
 		}
 		emit_jump(b, .Jump, loop_stack[len(loop_stack) - 1].ContinueLabel, arena)
-	case ast.BlockExpr:
-		for expr in t.Body {
-			emit_expr(b, expr, arena)
-		}
 	case:
 		panic("Unsupported expression in emit_expr")
 	}

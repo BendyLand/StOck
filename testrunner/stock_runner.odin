@@ -1,4 +1,4 @@
-package tests
+package testrunner
 
 import "core:fmt"
 import "core:mem"
@@ -12,8 +12,6 @@ import "core:time"
 import "../ast"
 import "../compile"
 import inst "../instructions"
-import "../parser"
-import "../tokens"
 import "../utils"
 import "../vm"
 
@@ -58,7 +56,7 @@ collect_test_files_rec :: proc(dir_path: string, out: ^[dynamic]string, alloc: m
 		if len(name) == 0 || name[0] == '.' || name == "fixtures" {
 			continue
 		}
-		full := compile.path_join(dir_path, name, alloc)
+		full := utils.path_join(dir_path, name, alloc)
 		if os.is_dir(full) {
 			collect_test_files_rec(full, out, alloc)
 		} else if is_discoverable_test_file(name) {
@@ -76,7 +74,7 @@ resolve_stock_test_targets :: proc(raw_targets: []string, alloc: mem.Allocator) 
 	}
 
 	for t in effective {
-		cleaned := compile.path_clean(t, alloc)
+		cleaned := utils.path_clean(t, alloc)
 		if os.is_dir(cleaned) {
 			collect_test_files_rec(cleaned, &files, alloc)
 		} else if os.exists(cleaned) {
@@ -97,15 +95,8 @@ run_single_suite_file :: proc(
 	arena := utils.make_arena()
 	alloc := virtual.arena_allocator(arena)
 	defer {
-		ast.free_allocated_dyn_arrs()
-		compile.free_allocated_dyn_arrs()
-		inst.free_allocated_dyn_arrs()
-		vm.free_allocated_dyn_arrs()
-		parser.free_allocated_dyn_arrs()
-		tokens.free_allocated_dyn_arrs()
-		virtual.arena_free_all(arena)
-		virtual.arena_destroy(arena)
-		free(arena)
+		ast.free_node_positions()
+		utils.destroy_arena(arena)
 	}
 
 	target_to_load := suite_path
@@ -154,11 +145,7 @@ run_stock_test_suites :: proc(opts: StockTestOptions) -> (StockRunnerSummary, bo
 
 	list_arena := utils.make_arena()
 	list_alloc := virtual.arena_allocator(list_arena)
-	defer {
-		virtual.arena_free_all(list_arena)
-		virtual.arena_destroy(list_arena)
-		free(list_arena)
-	}
+	defer utils.destroy_arena(list_arena)
 
 	suite_files := resolve_stock_test_targets(opts.targets, list_alloc)
 	if len(suite_files) == 0 {
@@ -208,36 +195,4 @@ run_stock_test_suites :: proc(opts: StockTestOptions) -> (StockRunnerSummary, bo
 
 	ok := summary.tests_failed == 0 && total > 0
 	return summary, ok
-}
-
-run_stock_test_cli :: proc(args: []string) -> bool {
-	targets := make([dynamic]string, 0, len(args))
-	defer delete(targets)
-
-	opts := StockTestOptions{}
-	i := 0
-	for i < len(args) {
-		a := args[i]
-		if a == "--star" {
-			opts.via_star = true
-		} else if a == "-q" || a == "--quiet" {
-			opts.quiet = true
-		} else if a == "--filter" || a == "-f" {
-			if i + 1 >= len(args) {
-				fmt.eprintln("Missing pattern after '--filter'")
-				return false
-			}
-			i += 1
-			opts.filter = args[i]
-		} else if a == "-h" || a == "--help" {
-			fmt.println("Usage: stock test [--star] [--quiet] [--filter <substr>] [file_or_dir...]")
-			return true
-		} else {
-			append(&targets, a)
-		}
-		i += 1
-	}
-	opts.targets = targets[:]
-	_, ok := run_stock_test_suites(opts)
-	return ok
 }

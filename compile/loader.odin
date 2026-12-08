@@ -10,6 +10,7 @@ import "core:strings"
 import "../ast"
 import "../parser"
 import tok "../tokens"
+import "../utils"
 
 SelectiveSym :: struct {
 	pkg_id:    string,
@@ -64,116 +65,14 @@ PackageLoader :: struct {
 }
 
 // ============================================================================
-// Pure Arena-Allocated Path Helpers (Zero Leak Risk)
+// Pure Arena-Allocated Path Helpers (Delegated to `utils`)
 // ============================================================================
 
-path_normalize_slashes :: proc(p: string, arena: mem.Allocator) -> string {
-	if strings.index_byte(p, '\\') < 0 {
-		return p
-	}
-	b := strings.builder_make(arena)
-	for i in 0 ..< len(p) {
-		ch := p[i]
-		strings.write_byte(&b, '/' if ch == '\\' else ch)
-	}
-	return strings.to_string(b)
-}
-
-has_windows_drive :: proc(p: string) -> bool {
-	if len(p) < 2 || p[1] != ':' {
-		return false
-	}
-	c := p[0]
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-
-path_clean :: proc(p: string, arena: mem.Allocator) -> string {
-	if len(p) == 0 {
-		return "."
-	}
-	norm := path_normalize_slashes(p, arena)
-	drive := ""
-	rest := norm
-	if has_windows_drive(norm) {
-		drive = norm[:2]
-		rest = norm[2:]
-	}
-	is_abs := len(rest) > 0 && rest[0] == '/'
-	raw_parts := strings.split(rest, "/", arena)
-	stack := make([dynamic]string, 0, len(raw_parts), arena)
-
-	for seg in raw_parts {
-		if seg == "" || seg == "." {
-			continue
-		}
-		if seg == ".." {
-			if len(stack) > 0 && stack[len(stack) - 1] != ".." {
-				_ = builtin.pop(&stack)
-			} else if !is_abs {
-				append(&stack, "..")
-			}
-		} else {
-			append(&stack, seg)
-		}
-	}
-
-	if len(stack) == 0 {
-		if drive != "" {
-			return fmt.aprintf("%s/", drive, allocator = arena) if is_abs else drive
-		}
-		return "/" if is_abs else "."
-	}
-	b := strings.builder_make(arena)
-	if drive != "" {
-		strings.write_string(&b, drive)
-	}
-	if is_abs {
-		strings.write_byte(&b, '/')
-	}
-	for seg, idx in stack {
-		if idx > 0 {
-			strings.write_byte(&b, '/')
-		}
-		strings.write_string(&b, seg)
-	}
-	return strings.to_string(b)
-}
-
-path_dir :: proc(p: string, arena: mem.Allocator) -> string {
-	cleaned := path_clean(p, arena)
-	slash := strings.last_index_byte(cleaned, '/')
-	if slash < 0 {
-		return "."
-	}
-	if slash == 0 {
-		return "/"
-	}
-	if slash == 2 && has_windows_drive(cleaned) {
-		return cleaned[:3]
-	}
-	return cleaned[:slash]
-}
-
-path_base :: proc(p: string, arena: mem.Allocator) -> string {
-	cleaned := path_clean(p, arena)
-	slash := strings.last_index_byte(cleaned, '/')
-	base := cleaned if slash < 0 else cleaned[slash + 1:]
-	if strings.has_suffix(base, ".st") {
-		return base[:len(base) - 3]
-	}
-	return base
-}
-
-path_join :: proc(a, b: string, arena: mem.Allocator) -> string {
-	if a == "" || a == "." {
-		return path_clean(b, arena)
-	}
-	if len(b) > 0 && (b[0] == '/' || b[0] == '\\' || has_windows_drive(b)) {
-		return path_clean(b, arena)
-	}
-	joined := fmt.aprintf("%s/%s", a, b, allocator = arena)
-	return path_clean(joined, arena)
-}
+path_clean :: utils.path_clean
+path_dir :: utils.path_dir
+path_base :: utils.path_base
+path_join :: utils.path_join
+has_windows_drive :: utils.has_windows_drive
 
 list_st_files_in_dir :: proc(dir_path: string, arena: mem.Allocator) -> []string {
 	fd, open_err := os.open(dir_path)

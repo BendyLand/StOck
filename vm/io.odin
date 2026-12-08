@@ -803,23 +803,6 @@ handle_io_get_member :: proc(vm: ^VM, receiver: types.Data, v: ^heap.Variant, me
 	return false
 }
 
-extract_seq_slice :: proc(vm: ^VM, d: types.Data, allocator: mem.Allocator) -> []types.Data {
-	assert_msg(d.kind == types.ref, "Expected List or Array", vm, allocator)
-	obj, exists := heap_lookup(vm, i64(d.value.(types.ref)))
-	assert_msg(exists, "Invalid sequence heap reference", vm, allocator)
-	#partial switch x in obj {
-	case ^heap.List:
-		return x[:]
-	case ^heap.Array:
-		return x[:]
-	case ^heap.ArrayBuffer:
-		return x.elems[:]
-	case ^heap.Deque:
-		return deque_to_slice(x, allocator)
-	}
-	assert_msg(false, "Expected List or Array argument", vm, allocator)
-	return nil
-}
 
 invoke_stdin_method :: proc(
 	vm: ^VM,

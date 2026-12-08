@@ -8,7 +8,6 @@ import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
-@(thread_local) allocated_dyn_arrs: [dynamic][dynamic]Token
 @(thread_local) current_lex_filepath: string
 
 // Prints `file:line:col: msg` followed by the offending source line and a caret, then exits
@@ -16,7 +15,6 @@ import "core:unicode/utf8"
 lex_error :: proc(filepath: string, line, col: int, msg: string, byte_offset: int = -1, byte_len: int = 0) {
 	if diagnostic_capture_enabled {
 		record_diagnostic(filepath, line, col, msg, byte_offset, byte_len, .Error)
-		lex_aborted = true
 		return
 	}
 	if col > 0 {
@@ -194,9 +192,8 @@ Token :: struct {
 
 // Caller must free returned slice pointer with free(toks)
 lex :: proc(source: string, arena: mem.Allocator, filepath: string = "<input>") -> ^[]Token {
-	tokens := make([dynamic]Token, 0)
+	tokens := make([dynamic]Token, 0, arena)
 	lex_into(source, arena, &tokens, true, filepath)
-	append(&allocated_dyn_arrs, tokens)
 	result := new([]Token)
 	result^ = tokens[:]
 	return result
@@ -1378,21 +1375,4 @@ match_char :: proc(expected: u8, source: string, i_ptr: ^int, col_ptr: ^int) -> 
 		return true
 	}
 	return false
-}
-
-token_is_one_of :: proc(kind: TokenKind, kinds: []TokenKind) -> bool {
-	for k in kinds {
-		if k == kind {
-			return true
-		}
-	}
-	return false
-}
-
-free_allocated_dyn_arrs :: proc() {
-	for arr in allocated_dyn_arrs {
-		delete(arr)
-	}
-	delete(allocated_dyn_arrs)
-	allocated_dyn_arrs = {}
 }

@@ -11,6 +11,7 @@ import "../ast"
 import "../compile"
 import inst "../instructions"
 import "../parser"
+import "../testrunner"
 import "../tokens"
 import "../types"
 import "../utils"
@@ -42,15 +43,8 @@ destroy_test_harness :: proc(h: ^TestHarness) {
 	if h.tmp_dir != "" {
 		_ = os.remove_all(h.tmp_dir)
 	}
-	ast.free_allocated_dyn_arrs()
-	compile.free_allocated_dyn_arrs()
-	inst.free_allocated_dyn_arrs()
-	vm.free_allocated_dyn_arrs()
-	parser.free_allocated_dyn_arrs()
-	tokens.free_allocated_dyn_arrs()
-	virtual.arena_free_all(h.arena)
-	virtual.arena_destroy(h.arena)
-	free(h.arena)
+	ast.free_node_positions()
+	utils.destroy_arena(h.arena)
 }
 
 run_stock_snippet :: proc(
@@ -747,7 +741,7 @@ def testPassAfterFailure(): Unit =
 		"tests/stock/08_collections_and_math_test.st",
 		"tests/stock/11_gc_reentrancy_and_edge_cases_test.st",
 	}
-	summary, all_ok := run_stock_test_suites(StockTestOptions{
+	summary, all_ok := testrunner.run_stock_test_suites(testrunner.StockTestOptions{
 		targets = core_suites,
 		quiet   = true,
 	})

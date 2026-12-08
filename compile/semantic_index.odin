@@ -5,10 +5,7 @@ import "core:mem"
 import "core:strings"
 
 import "../ast"
-import inst "../instructions"
-import "../parser"
 import tok "../tokens"
-import "../vm"
 
 // ============================================================================
 // Semantic Index & Check-Only Analysis Snapshot for LSP
@@ -167,11 +164,6 @@ analyze_entry_for_lsp :: proc(entry_filepath: string, arena: mem.Allocator) -> ^
 	defer {
 		tok.end_diagnostic_capture()
 		ast.free_node_positions()
-		tok.free_allocated_dyn_arrs()
-		parser.free_allocated_dyn_arrs()
-		inst.free_allocated_dyn_arrs()
-		vm.free_allocated_dyn_arrs()
-		free_allocated_dyn_arrs()
 	}
 
 	units := load_package_graph_for_lsp(canon_entry, arena)
@@ -328,58 +320,13 @@ scan_token_end_for_diag :: proc(src: string, start_b: int) -> int {
 
 clean_qkey_display :: proc(raw: string) -> string {
 	if strings.has_prefix(raw, "pkg$") {
-		if slash := strings.index_byte(raw, '/'); slash >= 0 && slash + 1 < len(raw) {
-			return raw[slash + 1:]
-		}
+		return short_qkey_display(raw)
 	}
 	return raw
 }
 
 format_clean_type :: proc(t: ^ast.StType, arena: mem.Allocator) -> string {
-	if t == nil {
-		return "Any"
-	}
-	switch x in t^ {
-	case ast.StNamedType:
-		base := clean_qkey_display(x.Name)
-		if len(x.TypeArgs) == 0 {
-			return base
-		}
-		b := strings.builder_make(arena)
-		strings.write_string(&b, base)
-		strings.write_byte(&b, '[')
-		for ta, idx in x.TypeArgs {
-			if idx > 0 do strings.write_string(&b, ", ")
-			strings.write_string(&b, format_clean_type(ta, arena))
-		}
-		strings.write_byte(&b, ']')
-		return strings.to_string(b)
-	case ast.StTupleType:
-		b := strings.builder_make(arena)
-		strings.write_byte(&b, '(')
-		for el, idx in x.ElemTypes {
-			if idx > 0 do strings.write_string(&b, ", ")
-			strings.write_string(&b, format_clean_type(el, arena))
-		}
-		strings.write_byte(&b, ')')
-		return strings.to_string(b)
-	case ast.StFuncType:
-		b := strings.builder_make(arena)
-		if len(x.ParamTypes) == 1 {
-			strings.write_string(&b, format_clean_type(x.ParamTypes[0], arena))
-		} else {
-			strings.write_byte(&b, '(')
-			for pt, idx in x.ParamTypes {
-				if idx > 0 do strings.write_string(&b, ", ")
-				strings.write_string(&b, format_clean_type(pt, arena))
-			}
-			strings.write_byte(&b, ')')
-		}
-		strings.write_string(&b, " => ")
-		strings.write_string(&b, format_clean_type(x.ReturnType, arena))
-		return strings.to_string(b)
-	}
-	return "Any"
+	return format_st_type(t, arena, "Any", true)
 }
 
 format_type_params_list :: proc(tparams: []string, b: ^strings.Builder) {
@@ -1256,7 +1203,7 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 		}
 	}
 
-	return infer_concrete_expr_type(c, fs, expr)
+	return infer_concrete_expr_type(c, fs, expr, false)
 }
 
 // ============================================================================

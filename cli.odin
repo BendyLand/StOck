@@ -5,9 +5,10 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 
-import "tests"
+import "testrunner"
+import "utils"
 
-STOCK_VERSION :: "0.1.0"
+STOCK_VERSION :: utils.STOCK_VERSION
 
 CliMode :: enum {
 	Run,
@@ -33,7 +34,7 @@ ParsedCli :: struct {
 	targets:    [dynamic]string,
 	prog_args:  [dynamic]string,
 	// `stock test` options
-	test_opts:  tests.StockTestOptions,
+	test_opts:  testrunner.StockTestOptions,
 	// `stock lsp` options
 	lsp_stdio:  bool,
 }
@@ -108,6 +109,31 @@ consume_flag_value :: proc(
 	}
 	if i^ + 1 >= len(args) {
 		return "", fmt.aprintf("Missing value after '%s'", flag_display, allocator = err_alloc), false
+	}
+	i^ += 1
+	return args[i^], "", true
+}
+
+// Consumes a value attached to or immediately following a bundled short flag (e.g. `-sqf=pat` or `-do out.star`).
+consume_bundled_short_value :: proc(
+	args: []string,
+	i: ^int,
+	arg: string,
+	ci: int,
+	short_flag: string,
+	value_noun: string,
+	err_alloc: mem.Allocator,
+) -> (val: string, err_msg: string, ok: bool) {
+	if ci + 1 < len(arg) {
+		rest := arg[ci + 1:]
+		if len(rest) > 0 && rest[0] == '=' do rest = rest[1:]
+		if len(rest) == 0 {
+			return "", fmt.aprintf("Missing %s after '%s='", value_noun, short_flag, allocator = err_alloc), false
+		}
+		return rest, "", true
+	}
+	if i^ + 1 >= len(args) {
+		return "", fmt.aprintf("Missing %s after '%s'", value_noun, short_flag, allocator = err_alloc), false
 	}
 	i^ += 1
 	return args[i^], "", true
@@ -330,20 +356,9 @@ parse_cli_args :: proc(
 						cli.help_topic = .Test
 						return cli, "", true
 					case 'f':
-						if ci + 1 < len(a) {
-							rest := a[ci + 1:]
-							if len(rest) > 0 && rest[0] == '=' do rest = rest[1:]
-							if len(rest) == 0 {
-								return cli, "Missing pattern after '-f='", false
-							}
-							cli.test_opts.filter = rest
-						} else {
-							if i + 1 >= len(raw_args) {
-								return cli, "Missing pattern after '-f'", false
-							}
-							i += 1
-							cli.test_opts.filter = raw_args[i]
-						}
+						val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-f", "pattern", err_alloc)
+						if !vok do return cli, emsg, false
+						cli.test_opts.filter = val
 						break
 					case:
 						return cli, fmt.aprintf("Unknown short option '-%c' in '%s' for 'stock test'", a[ci], a, allocator = err_alloc), false
@@ -406,20 +421,9 @@ parse_cli_args :: proc(
 						cli.mode = .Version
 						return cli, "", true
 					case 'o':
-						if ci + 1 < len(a) {
-							rest := a[ci + 1:]
-							if len(rest) > 0 && rest[0] == '=' do rest = rest[1:]
-							if len(rest) == 0 {
-								return cli, "Missing output path after '-o='", false
-							}
-							cli.out_path = rest
-						} else {
-							if i + 1 >= len(raw_args) {
-								return cli, "Missing output path after '-o'", false
-							}
-							i += 1
-							cli.out_path = raw_args[i]
-						}
+						val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-o", "output path", err_alloc)
+						if !vok do return cli, emsg, false
+						cli.out_path = val
 					case:
 						return cli, fmt.aprintf("Unknown short option '-%c' in '%s'", a[ci], a, allocator = err_alloc), false
 					}

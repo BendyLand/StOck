@@ -2,7 +2,6 @@ package heap
 
 import "core:os"
 import "core:text/regex"
-import regex_vm "core:text/regex/virtual_machine"
 
 import "../types"
 

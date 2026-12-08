@@ -9,8 +9,6 @@ import "core:strings"
 import "../ast"
 import tok "../tokens"
 
-@(thread_local) allocated_dyn_arrs: [dynamic]^[dynamic]^ast.Expr
-
 Parser :: struct {
 	tokens:           ^[]tok.Token,
 	current:          int,
@@ -601,6 +599,32 @@ parse_member_item :: proc(
 	}
 }
 
+parse_member_items_until :: proc(
+	p: ^Parser,
+	closer: tok.TokenKind,
+	close_err: string,
+	fields: ^[dynamic]ast.StFieldDecl,
+	aux_ctors: ^[dynamic]ast.StMethodDecl,
+	methods: ^[dynamic]ast.StMethodDecl,
+	in_class: bool,
+	allow_abstract: bool,
+) {
+	skip_newlines(p)
+	for !check(p, closer) && !is_at_end(p) {
+		iter_before := p.current
+		p.panic_mode = false
+		parse_member_item(p, fields, aux_ctors, methods, in_class, allow_abstract)
+		if p.panic_mode {
+			synchronize_stmt(p)
+		}
+		skip_newlines(p)
+		if p.current == iter_before && !check(p, closer) && !is_at_end(p) {
+			_ = advance(p)
+		}
+	}
+	consume(p, closer, close_err)
+}
+
 parse_member_suite :: proc(
 	p: ^Parser,
 	fields: ^[dynamic]ast.StFieldDecl,
@@ -614,20 +638,7 @@ parse_member_suite :: proc(
 		return
 	}
 	advance(p)
-	skip_newlines(p)
-	for !check(p, .Dedent) && !is_at_end(p) {
-		iter_before := p.current
-		p.panic_mode = false
-		parse_member_item(p, fields, aux_ctors, methods, in_class, allow_abstract)
-		if p.panic_mode {
-			synchronize_stmt(p)
-		}
-		skip_newlines(p)
-		if p.current == iter_before && !check(p, .Dedent) && !is_at_end(p) {
-			_ = advance(p)
-		}
-	}
-	consume(p, .Dedent, "Expected dedent to close body")
+	parse_member_items_until(p, .Dedent, "Expected dedent to close body", fields, aux_ctors, methods, in_class, allow_abstract)
 }
 
 parse_member_brace_suite :: proc(
@@ -638,20 +649,7 @@ parse_member_brace_suite :: proc(
 	in_class: bool,
 	allow_abstract: bool,
 ) {
-	skip_newlines(p)
-	for !check(p, .RBrace) && !is_at_end(p) {
-		iter_before := p.current
-		p.panic_mode = false
-		parse_member_item(p, fields, aux_ctors, methods, in_class, allow_abstract)
-		if p.panic_mode {
-			synchronize_stmt(p)
-		}
-		skip_newlines(p)
-		if p.current == iter_before && !check(p, .RBrace) && !is_at_end(p) {
-			_ = advance(p)
-		}
-	}
-	consume(p, .RBrace, "Expected '}' to close body")
+	parse_member_items_until(p, .RBrace, "Expected '}' to close body", fields, aux_ctors, methods, in_class, allow_abstract)
 }
 
 parse_enum_decl :: proc(p: ^Parser) -> ast.StEnumDecl {
@@ -1065,42 +1063,31 @@ parse_expr_with_placeholders :: proc(p: ^Parser) -> ^ast.StExpr {
 // Statements, Blocks, and Expressions
 // ============================================================================
 
+parse_stmt_block_until :: proc(p: ^Parser, closer: tok.TokenKind, close_err: string) -> ^ast.StExpr {
+	stmts := make([dynamic]ast.StStmt, 0, p.arena)
+	skip_newlines(p)
+	for !check(p, closer) && !is_at_end(p) {
+		iter_before := p.current
+		p.panic_mode = false
+		append(&stmts, parse_st_stmt(p))
+		if p.panic_mode {
+			synchronize_stmt(p)
+		}
+		skip_newlines(p)
+		if p.current == iter_before && !check(p, closer) && !is_at_end(p) {
+			_ = advance(p)
+		}
+	}
+	consume(p, closer, close_err)
+	return ast.box_st_expr(ast.StBlock{Stmts = stmts[:]}, p.arena)
+}
+
 parse_suite_or_expr :: proc(p: ^Parser) -> ^ast.StExpr {
 	if match(p, .Indent) {
-		stmts := make([dynamic]ast.StStmt, 0, p.arena)
-		skip_newlines(p)
-		for !check(p, .Dedent) && !is_at_end(p) {
-			iter_before := p.current
-			p.panic_mode = false
-			append(&stmts, parse_st_stmt(p))
-			if p.panic_mode {
-				synchronize_stmt(p)
-			}
-			skip_newlines(p)
-			if p.current == iter_before && !check(p, .Dedent) && !is_at_end(p) {
-				_ = advance(p)
-			}
-		}
-		consume(p, .Dedent, "Expected dedent to close block")
-		return ast.box_st_expr(ast.StBlock{Stmts = stmts[:]}, p.arena)
+		return parse_stmt_block_until(p, .Dedent, "Expected dedent to close block")
 	}
 	if match(p, .LBrace) {
-		stmts := make([dynamic]ast.StStmt, 0, p.arena)
-		skip_newlines(p)
-		for !check(p, .RBrace) && !is_at_end(p) {
-			iter_before := p.current
-			p.panic_mode = false
-			append(&stmts, parse_st_stmt(p))
-			if p.panic_mode {
-				synchronize_stmt(p)
-			}
-			skip_newlines(p)
-			if p.current == iter_before && !check(p, .RBrace) && !is_at_end(p) {
-				_ = advance(p)
-			}
-		}
-		consume(p, .RBrace, "Expected '}' to close block")
-		return ast.box_st_expr(ast.StBlock{Stmts = stmts[:]}, p.arena)
+		return parse_stmt_block_until(p, .RBrace, "Expected '}' to close block")
 	}
 	return parse_expr_with_placeholders(p)
 }
@@ -1918,22 +1905,7 @@ parse_st_primary :: proc(p: ^Parser) -> ^ast.StExpr {
 		}
 		return ast.box_st_expr(ast.StIdent{Name = tok_cur.lexeme}, p.arena)
 	case .LBrace:
-		stmts := make([dynamic]ast.StStmt, 0, p.arena)
-		skip_newlines(p)
-		for !check(p, .RBrace) && !is_at_end(p) {
-			iter_before := p.current
-			p.panic_mode = false
-			append(&stmts, parse_st_stmt(p))
-			if p.panic_mode {
-				synchronize_stmt(p)
-			}
-			skip_newlines(p)
-			if p.current == iter_before && !check(p, .RBrace) && !is_at_end(p) {
-				_ = advance(p)
-			}
-		}
-		consume(p, .RBrace, "Expected '}' to close block expression")
-		return ast.box_st_expr(ast.StBlock{Stmts = stmts[:]}, p.arena)
+		return parse_stmt_block_until(p, .RBrace, "Expected '}' to close block expression")
 	case .LParen:
 		if match(p, .RParen) {
 			return ast.box_st_expr(ast.StBlock{Stmts = nil}, p.arena)
@@ -2180,7 +2152,7 @@ describe_token :: proc(t: tok.Token) -> string {
 	case .Ident:
 		return fmt.tprintf("identifier '%s'", t.lexeme)
 	}
-	if strings.has_prefix(fmt.tprintf("%v", t.kind), "Kw") {
+	if t.kind >= .KwPackage && t.kind <= .KeywordEnd {
 		return fmt.tprintf("keyword '%s'", t.lexeme)
 	}
 	return fmt.tprintf("'%s'", t.lexeme)
@@ -2204,13 +2176,4 @@ previous :: proc(p: ^Parser) -> tok.Token {
 
 is_at_end :: proc(p: ^Parser) -> bool {
 	return peek(p).kind == .Eof
-}
-
-free_allocated_dyn_arrs :: proc() {
-	for arr in allocated_dyn_arrs {
-		delete(arr^)
-		free(arr)
-	}
-	delete(allocated_dyn_arrs)
-	allocated_dyn_arrs = {}
 }

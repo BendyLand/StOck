@@ -1,17 +1,46 @@
 package vm
 
+import "core:fmt"
 import "core:mem"
 import "core:strconv"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
 
+import "../heap"
 import "../types"
 import "../utils"
 
 // ============================================================================
-// Rich String & Char Properties, Methods, and Non-Panicking Parsers
+// `String`, `Char`, & `StringBuilder` Operations
 // ============================================================================
+
+split_text_lines :: proc(content: string, allocator: mem.Allocator) -> []types.Data {
+	if len(content) == 0 {
+		return nil
+	}
+	lines := make([dynamic]types.Data, 0, allocator)
+	start := 0
+	for i in 0 ..< len(content) {
+		if content[i] == '\n' {
+			end := i
+			if end > start && content[end - 1] == '\r' {
+				end -= 1
+			}
+			append(&lines, types.Data{kind = string, value = strings.clone(content[start:end], allocator)})
+			start = i + 1
+		}
+	}
+	if start < len(content) {
+		end := len(content)
+		if end > start && content[end - 1] == '\r' {
+			end -= 1
+		}
+		append(&lines, types.Data{kind = string, value = strings.clone(content[start:end], allocator)})
+	}
+	return lines[:]
+}
+
 
 eval_string_extra_property :: proc(
 	vm: ^VM,
@@ -76,29 +105,7 @@ eval_string_extra_property :: proc(
 		}
 		return re_ref, true
 	case "lines":
-		if len(s) == 0 {
-			return make_list_from_slice(vm, nil), true
-		}
-		out := make([dynamic]types.Data, 0, allocator)
-		start := 0
-		for idx := 0; idx < len(s); idx += 1 {
-			if s[idx] == '\n' {
-				end := idx
-				if end > start && s[end - 1] == '\r' {
-					end -= 1
-				}
-				append(&out, types.Data{kind = string, value = strings.clone(s[start:end], allocator)})
-				start = idx + 1
-			}
-		}
-		if start < len(s) {
-			end := len(s)
-			if end > start && s[end - 1] == '\r' {
-				end -= 1
-			}
-			append(&out, types.Data{kind = string, value = strings.clone(s[start:end], allocator)})
-		}
-		return make_list_from_slice(vm, out[:]), true
+		return make_list_from_slice(vm, split_text_lines(s, allocator)), true
 	}
 	return types.Data{}, false
 }
@@ -287,3 +294,175 @@ eval_char_property :: proc(vm: ^VM, r: rune, member: string) -> (types.Data, boo
 	}
 	return types.Data{}, false
 }
+
+
+handle_string_builder_module_get_member :: proc(vm: ^VM, member: string) -> bool {
+	if member == "toString" {
+		push(vm, types.Data{kind = string, value = "StringBuilder"})
+		return false
+	}
+	if member == "empty" {
+		_, r := alloc_string_builder_obj(vm, 64)
+		push(vm, r)
+		return false
+	}
+	fmt.eprintfln("Unknown StringBuilder#Module member '%s'", member)
+	vm_fatal_exit(vm)
+}
+
+handle_string_builder_module_invoke :: proc(
+	vm: ^VM,
+	method_name: string,
+	arity: int,
+	allocator: mem.Allocator,
+) -> bool {
+	args_buf: [8]types.Data
+	_, args := pop_call_args(vm, arity, &args_buf, allocator)
+
+	if arity == 0 && method_name == "toString" {
+		push(vm, types.Data{kind = string, value = "StringBuilder"})
+		return false
+	}
+
+	switch method_name {
+		case "empty":
+			assert_msg(arity == 0, "StringBuilder.empty takes 0 arguments", vm, allocator)
+			_, r := alloc_string_builder_obj(vm, 64)
+			push(vm, r)
+			return false
+		case "of", "apply", "new":
+			if arity == 0 {
+				_, r := alloc_string_builder_obj(vm, 64)
+				push(vm, r)
+				return false
+			}
+			assert_msg(arity == 1, "StringBuilder expects 0 or 1 initial argument", vm, allocator)
+			s := format_data(vm, args[0], allocator)
+			sb, r := alloc_string_builder_obj(vm, max(64, len(s)))
+			append(&sb.buf, ..transmute([]u8)s)
+			push(vm, r)
+			return false
+		case "withCapacity":
+			assert_msg(arity == 1, "StringBuilder.withCapacity expects 1 Int argument", vm, allocator)
+			cap_n := max(0, int(utils.to_int(args[0].value)))
+			_, r := alloc_string_builder_obj(vm, cap_n)
+			push(vm, r)
+			return false
+		}
+
+	fmt.eprintfln("Unknown StringBuilder#Module method: %s/%d", method_name, arity)
+	vm_fatal_exit(vm)
+}
+
+// ============================================================================
+// 3. StringBuilder — Mutable UTF-8 Builder
+// ============================================================================
+
+alloc_string_builder_obj :: proc(vm: ^VM, cap_hint: int) -> (^heap.StringBuilder, types.Data) {
+	sb := new(heap.StringBuilder)
+	sb.buf = make([dynamic]u8, 0, max(16, cap_hint))
+	id := alloc_heap_obj(vm, sb)
+	return sb, types.data(types.ref(id), nil)
+}
+
+eval_string_builder_property :: proc(
+	vm: ^VM,
+	sb: ^heap.StringBuilder,
+	member: string,
+	allocator: mem.Allocator,
+) -> (types.Data, bool) {
+	switch member {
+	case "length", "size", "byteLength":
+		return types.data(i64(len(sb.buf)), nil), true
+	case "runeCount":
+		return types.data(i64(utf8.rune_count_in_bytes(sb.buf[:])), nil), true
+	case "isEmpty":
+		return types.data(len(sb.buf) == 0, nil), true
+	case "nonEmpty":
+		return types.data(len(sb.buf) > 0, nil), true
+	case "toBytes", "bytes":
+		return make_bytes_from_slice(vm, sb.buf[:]), true
+	case "toString", "result":
+		return types.Data{kind = string, value = strings.clone_from_bytes(sb.buf[:], allocator)}, true
+	}
+	return types.Data{}, false
+}
+
+handle_string_builder_invoke :: proc(
+	vm: ^VM,
+	receiver: types.Data,
+	sb: ^heap.StringBuilder,
+	method_name: string,
+	arity: int,
+	allocator: mem.Allocator,
+) -> bool {
+	args_buf: [8]types.Data
+	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
+	for i := arity - 1; i >= 0; i -= 1 {
+		args[i] = pop(vm, allocator)
+	}
+	_ = pop(vm, allocator)
+
+	if arity == 0 {
+		if prop, ok_p := eval_string_builder_property(vm, sb, method_name, allocator); ok_p {
+			push(vm, prop)
+			return false
+		}
+		switch method_name {
+		case "appendLine":
+			append(&sb.buf, '\n')
+			push(vm, receiver)
+			return false
+		case "clear":
+			clear(&sb.buf)
+			push(vm, types.data(nil, nil))
+			return false
+		case "reverse":
+			runes := utf8.string_to_runes(string(sb.buf[:]), allocator)
+			clear(&sb.buf)
+			for i := len(runes) - 1; i >= 0; i -= 1 {
+				enc, w := utf8.encode_rune(runes[i])
+				append(&sb.buf, ..enc[:w])
+			}
+			push(vm, receiver)
+			return false
+		}
+	}
+
+	if arity == 1 {
+		switch method_name {
+		case "append":
+			s := format_data(vm, args[0], allocator)
+			append(&sb.buf, ..transmute([]u8)s)
+			push(vm, receiver)
+			return false
+		case "appendLine":
+			s := format_data(vm, args[0], allocator)
+			append(&sb.buf, ..transmute([]u8)s)
+			append(&sb.buf, '\n')
+			push(vm, receiver)
+			return false
+		case "appendChar":
+			r := utils.to_char(args[0].value)
+			enc, w := utf8.encode_rune(r)
+			append(&sb.buf, ..enc[:w])
+			push(vm, receiver)
+			return false
+		case "appendByte":
+			append(&sb.buf, coerce_byte_val(args[0]))
+			push(vm, receiver)
+			return false
+		case "appendBytes":
+			assert_msg(args[0].kind == types.ref, "StringBuilder.appendBytes expects Bytes", vm, allocator)
+			bobj, is_b := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Bytes)
+			assert_msg(is_b, "StringBuilder.appendBytes expects Bytes", vm, allocator)
+			append(&sb.buf, ..bobj[:])
+			push(vm, receiver)
+			return false
+		}
+	}
+
+	fmt.eprintfln("Unknown StringBuilder method: %s/%d", method_name, arity)
+	vm_fatal_exit(vm)
+}
+

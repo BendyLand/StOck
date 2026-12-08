@@ -16,7 +16,6 @@ Expr :: union {
 	AssignExpr,
 	IfExpr,
 	LoopExpr,
-	BlockExpr,
 	BreakExpr,
 	ContinueExpr,
 	FuncDefExpr,
@@ -61,10 +60,6 @@ LoopExpr :: struct {
 	Body: [dynamic]^Expr,
 }
 
-BlockExpr :: struct {
-	Body: [dynamic]^Expr,
-}
-
 LoopContext :: struct {
 	ContinueLabel: string,
 	BreakLabel:    string,
@@ -80,13 +75,6 @@ CallExpr :: struct {
 
 ReturnExpr :: struct {
 	Value: ^Expr,
-}
-
-make_expr_array :: proc(args: []^Expr) -> [dynamic]^Expr {
-	result := new([dynamic]^Expr)
-	result^ = slice.clone_to_dynamic(args)
-	append(&allocated_expr_arrs, result)
-	return result^
 }
 
 make_continue :: proc(arena: mem.Allocator) -> ^Expr {
@@ -225,17 +213,6 @@ make_loop :: proc(cond: ^Expr, body: []^Expr, arena: mem.Allocator) -> ^Expr {
 	return expr
 }
 
-make_block :: proc(body: []^Expr, arena: mem.Allocator) -> ^Expr {
-	expr: ^Expr = new(Expr, arena)
-	b := new([dynamic]^Expr)
-	b^ = slice.clone_to_dynamic(body, arena)
-	append(&allocated_expr_arrs, b)
-	expr^ = BlockExpr {
-		Body = b^,
-	}
-	return expr
-}
-
 free_allocated_dyn_arrs :: proc() {
 	for arr in allocated_expr_arrs {
 		delete(arr^)
@@ -249,6 +226,5 @@ free_allocated_dyn_arrs :: proc() {
 	delete(allocated_str_arrs)
 	allocated_expr_arrs = {}
 	allocated_str_arrs = {}
-	free_node_positions()
 }
 

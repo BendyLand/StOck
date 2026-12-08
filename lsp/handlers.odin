@@ -8,6 +8,7 @@ import "core:strings"
 
 import "../ast"
 import "../compile"
+import "../utils"
 
 // ============================================================================
 // LSP SymbolKind & CompletionItemKind Constants (LSP 3.17)
@@ -326,20 +327,30 @@ handle_document_symbol :: proc(s: ^LspServer, id: RpcId, params: json.Object, al
 // 2. `textDocument/hover`
 // ============================================================================
 
+// Scores how tightly `span` encloses `byte_off` (smaller score = tighter innermost match).
+// Prefers exact interior hits (`< span.end`) over trailing boundary hits (`== span.end`).
+span_containment_score :: #force_inline proc(span: ast.ByteSpan, byte_off: int, allow_end: bool = true) -> (int, bool) {
+	if span.end <= span.start || byte_off < span.start {
+		return 0, false
+	}
+	if byte_off < span.end {
+		return (span.end - span.start) * 2, true
+	}
+	if allow_end && byte_off == span.end {
+		return (span.end - span.start) * 2 + 1, true
+	}
+	return 0, false
+}
+
 find_best_ref_at_byte :: proc(ifile: ^compile.IndexedFile, byte_off: int) -> (compile.SymRef, bool) {
 	best: compile.SymRef
-	best_len := max(int)
+	best_score := max(int)
 	found := false
 	for r in ifile.refs {
-		if r.span.end <= r.span.start do continue
-		if byte_off >= r.span.start && byte_off <= r.span.end {
-			// Prefer exact interior hit (`< end`) over trailing boundary hit (`== end`)
-			eff_len := (r.span.end - r.span.start) * 2 + (1 if byte_off == r.span.end else 0)
-			if eff_len < best_len {
-				best = r
-				best_len = eff_len
-				found = true
-			}
+		if score, ok := span_containment_score(r.span, byte_off, true); ok && score < best_score {
+			best = r
+			best_score = score
+			found = true
 		}
 	}
 	return best, found
@@ -347,18 +358,15 @@ find_best_ref_at_byte :: proc(ifile: ^compile.IndexedFile, byte_off: int) -> (co
 
 find_def_at_name_byte :: proc(snap: ^compile.AnalysisSnapshot, ifile: ^compile.IndexedFile, byte_off: int) -> (compile.SymDef, bool) {
 	best: compile.SymDef
-	best_len := max(int)
+	best_score := max(int)
 	found := false
 	for did in ifile.file_defs {
 		d, ok := snap.defs[did]
-		if !ok || d.name_span.end <= d.name_span.start do continue
-		if byte_off >= d.name_span.start && byte_off <= d.name_span.end {
-			eff_len := (d.name_span.end - d.name_span.start) * 2 + (1 if byte_off == d.name_span.end else 0)
-			if eff_len < best_len {
-				best = d
-				best_len = eff_len
-				found = true
-			}
+		if !ok do continue
+		if score, hit := span_containment_score(d.name_span, byte_off, true); hit && score < best_score {
+			best = d
+			best_score = score
+			found = true
 		}
 	}
 	return best, found
@@ -421,17 +429,14 @@ handle_hover :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: mem.A
 	src := ifile.line_index.source
 	if byte_off < len(src) && src[byte_off] != ' ' && src[byte_off] != '\t' && src[byte_off] != '\n' && src[byte_off] != '\r' {
 		best_et: compile.ExprTypeSpan
-		best_len := max(int)
+		best_score := max(int)
 		found_et := false
 		for et in ifile.expr_types {
 			if et.type_str == "" || et.type_str == "Any" || et.type_str == "Unit" do continue
-			if byte_off >= et.span.start && byte_off < et.span.end {
-				elen := et.span.end - et.span.start
-				if elen < best_len {
-					best_et = et
-					best_len = elen
-					found_et = true
-				}
+			if score, hit := span_containment_score(et.span, byte_off, false); hit && score < best_score {
+				best_et = et
+				best_score = score
+				found_et = true
 			}
 		}
 		if found_et {
@@ -503,7 +508,7 @@ handle_definition :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: 
 	if ifile.prog != nil {
 		for imp in ifile.prog.Imports {
 			if byte_off >= imp.PathSpan.start && byte_off <= imp.PathSpan.end {
-				dir := compile.path_dir(ifile.filepath, alloc)
+				dir := utils.path_dir(ifile.filepath, alloc)
 				if ck, rkind, sibs, found := compile.try_resolve_import_location(ifile.filepath, dir, imp.Path, imp.Line, alloc); found {
 					target_file := ""
 					switch rkind {
@@ -638,14 +643,11 @@ write_completion_list_json :: proc(b: ^strings.Builder, items: []CompEntry) {
 
 find_enclosing_owner_at_byte :: proc(ifile: ^compile.IndexedFile, byte_off: int) -> string {
 	best_owner := ""
-	best_len := max(int)
+	best_score := max(int)
 	for os_entry in ifile.owner_spans {
-		if byte_off >= os_entry.span.start && byte_off <= os_entry.span.end {
-			l := os_entry.span.end - os_entry.span.start
-			if l < best_len {
-				best_len = l
-				best_owner = os_entry.owner_qkey
-			}
+		if score, hit := span_containment_score(os_entry.span, byte_off, true); hit && score < best_score {
+			best_score = score
+			best_owner = os_entry.owner_qkey
 		}
 	}
 	return best_owner
@@ -697,8 +699,8 @@ collect_import_completions :: proc(
 	}
 
 	// Discover sibling `.st` files and package directories in file's directory and workspace root
-	search_dirs := [2]string{compile.path_dir(ifile.filepath, alloc), s.root_path}
-	self_base := compile.path_base(ifile.filepath, alloc)
+	search_dirs := [2]string{utils.path_dir(ifile.filepath, alloc), s.root_path}
+	self_base := utils.path_base(ifile.filepath, alloc)
 	for sdir in search_dirs {
 		if sdir == "" || !os.is_dir(sdir) do continue
 		fd, err := os.open(sdir)
@@ -711,7 +713,7 @@ collect_import_completions :: proc(
 			cand := ""
 			detail := ""
 			if e.type == .Directory {
-				sub_st := compile.list_st_files_in_dir(compile.path_join(sdir, e.name, alloc), alloc)
+				sub_st := compile.list_st_files_in_dir(utils.path_join(sdir, e.name, alloc), alloc)
 				if len(sub_st) > 0 {
 					cand = e.name
 					detail = fmt.aprintf("package %s", e.name, allocator = alloc)
@@ -719,7 +721,7 @@ collect_import_completions :: proc(
 			} else if strings.has_suffix(e.name, ".st") {
 				stem := e.name[:len(e.name) - 3]
 				if stem != self_base {
-					pkg := compile.peek_file_package_name(compile.path_join(sdir, e.name, alloc), alloc)
+					pkg := compile.peek_file_package_name(utils.path_join(sdir, e.name, alloc), alloc)
 					cand = pkg if pkg != "" else stem
 					detail = fmt.aprintf("package %s (%s)", cand, e.name, allocator = alloc)
 				}
@@ -782,7 +784,7 @@ populate_dot_site_completions :: proc(
 	}
 }
 
-try_Synthesize_fallback_dot_site :: proc(
+try_synthesize_fallback_dot_site :: proc(
 	snap: ^compile.AnalysisSnapshot,
 	ifile: ^compile.IndexedFile,
 	recv_ident: string,
@@ -913,7 +915,7 @@ handle_completion :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: 
 				r_start -= 1
 			}
 			if r_end > r_start {
-				matched_ds, found_ds = try_Synthesize_fallback_dot_site(snap, ifile, line_prefix[r_start:r_end], byte_off)
+				matched_ds, found_ds = try_synthesize_fallback_dot_site(snap, ifile, line_prefix[r_start:r_end], byte_off)
 			}
 		}
 

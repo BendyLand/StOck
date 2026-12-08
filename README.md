@@ -217,7 +217,9 @@ For contributors or anyone curious about how StOck works internally:
 ├── ops/               # Stack VM opcode definitions
 ├── instructions/      # Bytecode label resolver, disassembler & .star serializer/reader
 ├── types/ & heap/     # Tagged runtime values & heap/constant-pool object schemas
-├── vm/                # Stack VM execution loop, mark-and-sweep GC & built-in stdlib modules
+├── utils/             # Arena helpers & pure cross-platform lexical path utilities
+├── vm/                # Stack VM execution, mark-and-sweep GC & domain-split stdlib modules
+├── testrunner/        # Discovery & execution runner for `stock test` (@test suites)
 ├── lsp/               # Native JSON-RPC 2.0 Language Server
 ├── editors/           # First-party Tree-sitter grammar & Helix editor queries
 ├── examples/          # Example programs, multi-file packages & logscope.st

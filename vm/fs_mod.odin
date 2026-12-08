@@ -756,31 +756,6 @@ walk_dir_recursive :: proc(dir_path: string, out: ^[dynamic]types.Data, allocato
 	return nil
 }
 
-split_text_lines :: proc(content: string, allocator: mem.Allocator) -> []types.Data {
-	if len(content) == 0 {
-		return nil
-	}
-	lines := make([dynamic]types.Data, 0, allocator)
-	start := 0
-	for i in 0 ..< len(content) {
-		if content[i] == '\n' {
-			end := i
-			if end > start && content[end - 1] == '\r' {
-				end -= 1
-			}
-			append(&lines, types.Data{kind = string, value = strings.clone(content[start:end], allocator)})
-			start = i + 1
-		}
-	}
-	if start < len(content) {
-		end := len(content)
-		if end > start && content[end - 1] == '\r' {
-			end -= 1
-		}
-		append(&lines, types.Data{kind = string, value = strings.clone(content[start:end], allocator)})
-	}
-	return lines[:]
-}
 
 handle_fs_module_invoke :: proc(
 	vm: ^VM,

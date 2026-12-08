@@ -19,10 +19,7 @@ test_star_binary_roundtrip :: proc(t: ^testing.T) {
 		if tmp_dir != "" {
 			_ = os.remove_all(tmp_dir)
 		}
-		free_allocated_dyn_arrs()
-		virtual.arena_free_all(arena)
-		virtual.arena_destroy(arena)
-		free(arena)
+		utils.destroy_arena(arena)
 	}
 
 	star_path, _ := filepath.join({tmp_dir, "roundtrip.star"}, alloc)

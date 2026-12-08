@@ -226,13 +226,6 @@ validate_variant_pattern :: proc(c: ^StCompiler, fs: ^FuncScope, pat: ast.StVari
 	}
 }
 
-is_unconditional_wildcard :: proc(pat: ast.StPattern) -> bool {
-	if wp, is_wp := pat.(ast.StWildcardPattern); is_wp {
-		return wp.TypeFilter == nil
-	}
-	return false
-}
-
 short_named_type :: proc(t: ^ast.StType) -> string {
 	if t == nil do return ""
 	if nt, ok := t^.(ast.StNamedType); ok {
@@ -377,19 +370,25 @@ make_named_type :: proc(name: string, targs: []^ast.StType, arena := context.all
 	return t
 }
 
-format_st_type :: proc(t: ^ast.StType, arena := context.allocator) -> string {
-	if t == nil do return "<unknown>"
+format_st_type :: proc(
+	t: ^ast.StType,
+	arena := context.allocator,
+	nil_label: string = "<unknown>",
+	expand_func: bool = false,
+) -> string {
+	if t == nil do return nil_label
 	switch x in t^ {
 	case ast.StNamedType:
+		base := short_qkey_display(x.Name)
 		if len(x.TypeArgs) == 0 {
-			return short_qkey_display(x.Name)
+			return base
 		}
 		b := strings.builder_make(arena)
-		strings.write_string(&b, short_qkey_display(x.Name))
+		strings.write_string(&b, base)
 		strings.write_byte(&b, '[')
 		for ta, idx in x.TypeArgs {
 			if idx > 0 do strings.write_string(&b, ", ")
-			strings.write_string(&b, format_st_type(ta, arena))
+			strings.write_string(&b, format_st_type(ta, arena, nil_label, expand_func))
 		}
 		strings.write_byte(&b, ']')
 		return strings.to_string(b)
@@ -398,14 +397,30 @@ format_st_type :: proc(t: ^ast.StType, arena := context.allocator) -> string {
 		strings.write_byte(&b, '(')
 		for el, idx in x.ElemTypes {
 			if idx > 0 do strings.write_string(&b, ", ")
-			strings.write_string(&b, format_st_type(el, arena))
+			strings.write_string(&b, format_st_type(el, arena, nil_label, expand_func))
 		}
 		strings.write_byte(&b, ')')
 		return strings.to_string(b)
 	case ast.StFuncType:
-		return "<fn>"
+		if !expand_func {
+			return "<fn>"
+		}
+		b := strings.builder_make(arena)
+		if len(x.ParamTypes) == 1 {
+			strings.write_string(&b, format_st_type(x.ParamTypes[0], arena, nil_label, true))
+		} else {
+			strings.write_byte(&b, '(')
+			for pt, idx in x.ParamTypes {
+				if idx > 0 do strings.write_string(&b, ", ")
+				strings.write_string(&b, format_st_type(pt, arena, nil_label, true))
+			}
+			strings.write_byte(&b, ')')
+		}
+		strings.write_string(&b, " => ")
+		strings.write_string(&b, format_st_type(x.ReturnType, arena, nil_label, true))
+		return strings.to_string(b)
 	}
-	return "<unknown>"
+	return nil_label
 }
 
 is_active_type_param :: proc(fs: ^FuncScope, name: string) -> bool {
@@ -509,7 +524,7 @@ unify_param_type :: proc(
 	}
 }
 
-infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) -> ^ast.StType {
+infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr, emit_diagnostics: bool = true) -> ^ast.StType {
 	if expr == nil do return nil
 	#partial switch e in expr^ {
 	case ast.StIntLit:
@@ -578,7 +593,7 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 					return make_named_type(id.Name, e.TypeArgs, c.arena)
 				}
 				if len(e.Args) > 0 {
-					first_t := infer_concrete_expr_type(c, fs, e.Args[0])
+					first_t := infer_concrete_expr_type(c, fs, e.Args[0], emit_diagnostics)
 					if first_t != nil {
 						for i in 1 ..< len(e.Args) {
 							other_t := infer_concrete_expr_type(c, fs, e.Args[i])
@@ -594,7 +609,7 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 				return nil
 			}
 			if id.Name == "Some" && len(e.Args) == 1 {
-				inner := infer_concrete_expr_type(c, fs, e.Args[0])
+				inner := infer_concrete_expr_type(c, fs, e.Args[0], emit_diagnostics)
 				if inner != nil {
 					targs := make([]^ast.StType, 1, c.arena)
 					targs[0] = inner
@@ -615,12 +630,12 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 					}
 				} else if cls.HasPrimaryCtor && e.ArgNames == nil && len(e.Args) == len(cls.Params) {
 					for p, idx in cls.Params {
-						at := infer_concrete_expr_type(c, fs, e.Args[idx])
+						at := infer_concrete_expr_type(c, fs, e.Args[idx], emit_diagnostics)
 						unify_param_type(c, fs, p.Type, at, tparam_set, &bindings)
 					}
 				}
 				// Verify constructor arguments against bound parameter types when explicit TypeArgs or multiple params share T
-				if cls.HasPrimaryCtor && e.ArgNames == nil && len(e.Args) == len(cls.Params) {
+				if emit_diagnostics && cls.HasPrimaryCtor && e.ArgNames == nil && len(e.Args) == len(cls.Params) {
 					for p, idx in cls.Params {
 						if p.Type != nil {
 							inst_pt := substitute_type_params(p.Type, bindings, c.arena)
@@ -654,7 +669,7 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 							for tp, idx in en.TypeParams do bindings[tp] = e.TypeArgs[idx]
 						} else if e.ArgNames == nil && len(e.Args) == len(ec.Params) {
 							for p, idx in ec.Params {
-								at := infer_concrete_expr_type(c, fs, e.Args[idx])
+								at := infer_concrete_expr_type(c, fs, e.Args[idx], emit_diagnostics)
 								unify_param_type(c, fs, p.Type, at, tparam_set, &bindings)
 							}
 						}
@@ -1074,102 +1089,4 @@ check_resolved_call_arg_types :: proc(
 		desc := fmt.aprintf("argument '%s' in call to '%s'", params[target_pi].Name, callee_name, allocator = c.arena)
 		check_type_assignable(c, caller_fs, inst_pt, call.Args[idx], desc)
 	}
-}
-
-// ============================================================================
-// Named Argument Resolution for Built-in `Process.run` / `spawn` / `shell`
-// ============================================================================
-
-try_emit_process_named_call :: proc(
-	c: ^StCompiler,
-	fs: ^FuncScope,
-	mem_callee: ast.StMember,
-	call: ast.StCall,
-) -> bool {
-	if call.ArgNames == nil do return false
-	obj_id, is_id := mem_callee.Object^.(ast.StIdent)
-	if !is_id || is_shadowed(c, fs, obj_id.Name) do return false
-	btag, is_bh := resolve_builtin_io_handle(fs, obj_id.Name)
-	if !is_bh || btag != "Process#Module" do return false
-
-	method := mem_callee.Member
-	param_names: []string
-	switch method {
-	case "run":
-		param_names = []string{"cmd", "cwd", "env", "stdin"}
-	case "spawn":
-		param_names = []string{"cmd", "cwd", "env"}
-	case "shell":
-		param_names = []string{"cmd", "cwd"}
-	case:
-		return false
-	}
-
-	slots := make([]^ast.StExpr, len(param_names), c.arena)
-	seen_named := false
-	max_filled := -1
-
-	for arg, idx in call.Args {
-		aname := call.ArgNames[idx] if idx < len(call.ArgNames) else ""
-		if aname == "" {
-			if seen_named {
-				compile_error(fs.filepath, "Compile error: positional argument cannot follow named argument in Process.%s", method)
-				st_emit(c, .Push, types.data(nil, nil))
-				return true
-			}
-			if idx >= len(param_names) {
-				compile_error(fs.filepath, "Compile error: too many arguments to Process.%s", method)
-				st_emit(c, .Push, types.data(nil, nil))
-				return true
-			}
-			slots[idx] = arg
-			if idx > max_filled do max_filled = idx
-		} else {
-			seen_named = true
-			found := -1
-			for pn, pi in param_names {
-				if pn == aname {
-					found = pi
-					break
-				}
-			}
-			if found < 0 {
-				compile_error(fs.filepath, "Compile error: unknown named parameter '%s' in Process.%s", aname, method)
-				st_emit(c, .Push, types.data(nil, nil))
-				return true
-			}
-			if slots[found] != nil {
-				compile_error(fs.filepath, "Compile error: duplicate argument for parameter '%s' in Process.%s", aname, method)
-				st_emit(c, .Push, types.data(nil, nil))
-				return true
-			}
-			slots[found] = arg
-			if found > max_filled do max_filled = found
-		}
-	}
-
-	if slots[0] == nil {
-		compile_error(fs.filepath, "Compile error: missing required 'cmd' argument in Process.%s", method)
-		st_emit(c, .Push, types.data(nil, nil))
-		return true
-	}
-
-	emit_st_expr(c, fs, mem_callee.Object)
-	arity := max_filled + 1
-	for pi in 0 ..< arity {
-		if slots[pi] != nil {
-			emit_st_expr(c, fs, slots[pi])
-		} else {
-			// Default values: cwd = "", env = None, stdin = ""
-			if param_names[pi] == "env" {
-				st_emit(c, .Push, types.data(i64(0), nil))
-				st_emit(c, .MakeVariant, types.data("Option#None", c.arena))
-			} else {
-				st_emit(c, .Push, types.data("", c.arena))
-			}
-		}
-	}
-	spec := fmt.aprintf("%s:%d", method, arity, allocator = c.arena)
-	st_emit(c, .InvokeMethod, types.data(spec, c.arena))
-	return true
 }

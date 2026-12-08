@@ -370,9 +370,8 @@ read_star_file :: proc(
 
 	// 3. Resolved Instructions
 	inst_count := read_count(&r)
-	resolved := new([dynamic]^Instruction)
-	resolved^ = make([dynamic]^Instruction, 0, inst_count)
-	append(&allocated_instr_arrs, resolved)
+	resolved := new([dynamic]^Instruction, arena)
+	resolved^ = make([dynamic]^Instruction, 0, inst_count, arena)
 
 	for _ in 0 ..< inst_count {
 		raw_op := read_u8(&r)

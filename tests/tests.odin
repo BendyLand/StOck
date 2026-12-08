@@ -15,17 +15,14 @@ import "../utils"
 import "../vm"
 
 run_tests :: proc() {
-	arena := utils.make_arena() 
-	defer free(arena)
+	arena := utils.make_arena()
 	allocator := virtual.arena_allocator(arena)
-	defer virtual.arena_free_all(arena)
-	defer virtual.arena_destroy(arena)	
-	defer ast.free_allocated_dyn_arrs()
-	defer compile.free_allocated_dyn_arrs()
-	defer inst.free_allocated_dyn_arrs()
-	defer vm.free_allocated_dyn_arrs()
-	defer parser.free_allocated_dyn_arrs()
-	defer tokens.free_allocated_dyn_arrs()
+	defer {
+		ast.free_node_positions()
+		ast.free_allocated_dyn_arrs()
+		compile.free_allocated_dyn_arrs()
+		utils.destroy_arena(arena)
+	}
 
 	fmt.println("Test 1:")
 	test1(allocator)
@@ -1208,14 +1205,16 @@ write_temp_file :: proc(path: string, content: string) {
 }
 
 test_package_imports :: proc(arena: mem.Allocator) {
-	base := "/tmp/stock_pkg_test"
-	_ = os.make_directory(base)
-	_ = os.make_directory("/tmp/stock_pkg_test/core")
-	_ = os.make_directory("/tmp/stock_pkg_test/graph")
-	_ = os.make_directory("/tmp/stock_pkg_test/app")
+	base, tmp_err := os.make_directory_temp("", "stock-pkg-test-", arena)
+	utils.my_assert(tmp_err == nil, "Failed to create isolated temp dir for package tests")
+	defer _ = os.remove_all(base)
+
+	_ = os.make_directory(utils.path_join(base, "core", arena))
+	_ = os.make_directory(utils.path_join(base, "graph", arena))
+	_ = os.make_directory(utils.path_join(base, "app", arena))
 
 	// 1. Shared diamond dependency `package core`
-	write_temp_file("/tmp/stock_pkg_test/core/core.st", `package core
+	write_temp_file(utils.path_join(base, "core/core.st", arena), `package core
 
 var initCount: Int = 0
 initCount += 1
@@ -1231,7 +1230,7 @@ def unwrap(k: Kind): Int =
 `)
 
 	// 2. Multi-file package `package graph` (two files sharing private helpers, importing `../core`)
-	write_temp_file("/tmp/stock_pkg_test/graph/nodes.st", `package graph
+	write_temp_file(utils.path_join(base, "graph/nodes.st", arena), `package graph
 
 import "../core"
 
@@ -1253,7 +1252,7 @@ class GraphNode(val id: Int, var weight: Int):
 		acc
 `)
 
-	write_temp_file("/tmp/stock_pkg_test/graph/shadow.st", `package graph
+	write_temp_file(utils.path_join(base, "graph/shadow.st", arena), `package graph
 
 class ShadowBox(val x: Int):
 	def compute(x: Int): Int =
@@ -1277,7 +1276,7 @@ object BlockArgs:
 `)
 
 	// 3. Entry app testing Go/Odin qualified imports (`import "../core"`, `import g "../graph"`)
-	write_temp_file("/tmp/stock_pkg_test/app/main.st", `package main
+	write_temp_file(utils.path_join(base, "app/main.st", arena), `package main
 
 import "../core"
 import g "../graph"
@@ -1300,7 +1299,9 @@ import g "../graph"
 `)
 
 	// Test compiling both by file path AND by package directory path
-	for target in ([]string{"/tmp/stock_pkg_test/app/main.st", "/tmp/stock_pkg_test/app"}) {
+	app_main := utils.path_join(base, "app/main.st", arena)
+	app_dir := utils.path_join(base, "app", arena)
+	for target in ([]string{app_main, app_dir}) {
 		emitter := compile.compile_file(target, arena)
 		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena, emitter.consts[:])
 		defer delete(label_map)
@@ -1313,7 +1314,8 @@ import g "../graph"
 	}
 
 	// 4. Test unquoted `import graph` + `using import` syntax
-	write_temp_file("/tmp/stock_pkg_test/unquoted_main.st", `package main
+	unquoted_main := utils.path_join(base, "unquoted_main.st", arena)
+	write_temp_file(unquoted_main, `package main
 
 import core
 using import graph
@@ -1323,7 +1325,7 @@ using import graph
 	println(s"using=${sb.compute(5)} coreInits=${core.initCount}")
 `)
 	{
-		emitter := compile.compile_file("/tmp/stock_pkg_test/unquoted_main.st", arena)
+		emitter := compile.compile_file(unquoted_main, arena)
 		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena, emitter.consts[:])
 		defer delete(label_map)
 		state := vm.VM {
@@ -1338,27 +1340,27 @@ using import graph
 	test_comptime_semantics(arena)
 
 	// 6. Test `.star` bytecode archive emission & standalone execution
-	test_star_archive_roundtrip(arena)
+	test_star_archive_roundtrip(base, arena)
 
 	// 7. Test language parity features across all 5 buckets + `.star` round-trip
-	test_language_parity_features(arena)
+	test_language_parity_features(base, arena)
 
 	// 8. Test concrete StdIn / StdOut / StdErr / Console handles
-	test_stdio_handles(arena)
+	test_stdio_handles(base, arena)
 
 	// 9. Test built-in Math / std.math module primitives & comptime folding
-	test_math_module(arena)
+	test_math_module(base, arena)
 
 	// 10. Test Result, IoError/NetError, Bytes, Map/Set/ArrayBuffer, String/Char/Seq ops, & VM GC
-	test_stdlib_foundations_and_collections(arena)
+	test_stdlib_foundations_and_collections(base, arena)
 
 	// 11. Test defer, Deque, PriorityQueue, StringBuilder, Regex, Path, Fs/File, Sys, Process, & Time
-	test_stdlib_utils_fs_sys_time(arena)
+	test_stdlib_utils_fs_sys_time(base, arena)
 }
 
-test_star_archive_roundtrip :: proc(arena: mem.Allocator) {
-	star_path := "/tmp/stock_pkg_test/standalone_app.star"
-	written := compile.compile_to_star("/tmp/stock_pkg_test/app", star_path, arena)
+test_star_archive_roundtrip :: proc(base: string, arena: mem.Allocator) {
+	star_path := utils.path_join(base, "standalone_app.star", arena)
+	written := compile.compile_to_star(utils.path_join(base, "app", arena), star_path, arena)
 	utils.my_assert(written == star_path, "compile_to_star output path mismatch")
 
 	raw_star, rerr := os.read_entire_file(star_path, arena)
@@ -1372,17 +1374,17 @@ test_star_archive_roundtrip :: proc(arena: mem.Allocator) {
 
 	// Verify cross-platform path normalization (Windows '\' vs POSIX '/')
 	utils.my_assert(
-		compile.path_clean("examples\\shadowgraph\\..\\example21.st", arena) == "examples/example21.st",
+		utils.path_clean("examples\\shadowgraph\\..\\example21.st", arena) == "examples/example21.st",
 		"Windows backslash path normalization failed",
 	)
 
 	// Verify CRLF (Windows) vs LF (Unix) source produces byte-for-byte identical .star archives
 	lf_src := "val BANNER: String = \"line1\nline2\"\n@main def run(): Unit =\n\tprintln(BANNER)\n"
 	crlf_src := "val BANNER: String = \"line1\r\nline2\"\r\n@main def run(): Unit =\r\n\tprintln(BANNER)\r\n"
-	lf_st := "/tmp/stock_pkg_test/lf_prog.st"
-	crlf_st := "/tmp/stock_pkg_test/crlf_prog.st"
-	lf_star := "/tmp/stock_pkg_test/lf_prog.star"
-	crlf_star := "/tmp/stock_pkg_test/crlf_prog.star"
+	lf_st := utils.path_join(base, "lf_prog.st", arena)
+	crlf_st := utils.path_join(base, "crlf_prog.st", arena)
+	lf_star := utils.path_join(base, "lf_prog.star", arena)
+	crlf_star := utils.path_join(base, "crlf_prog.star", arena)
 	_ = os.write_entire_file(lf_st, transmute([]u8)lf_src)
 	_ = os.write_entire_file(crlf_st, transmute([]u8)crlf_src)
 	_ = compile.compile_to_star(lf_st, lf_star, arena)
@@ -1468,9 +1470,9 @@ def scaleRuntime(factor: Int): Int =
 	vm.run_vm(&state, arena)
 }
 
-test_language_parity_features :: proc(arena: mem.Allocator) {
+test_language_parity_features :: proc(base: string, arena: mem.Allocator) {
 	// Write a multi-package library exercising selective & member imports (`import lib.{...}`, `import lib.Signal.*`)
-	_ = os.make_directory("/tmp/stock_pkg_test/lib")
+	_ = os.make_directory(utils.path_join(base, "lib", arena))
 	lib_src := `
 package lib
 
@@ -1496,7 +1498,7 @@ def clampVal(v: Int, lo: Int = 0, hi: Int = 100): Int =
 	else if v > hi then hi
 	else v
 `
-	_ = os.write_entire_file("/tmp/stock_pkg_test/lib/lib.st", transmute([]u8)lib_src)
+	_ = os.write_entire_file(utils.path_join(base, "lib/lib.st", arena), transmute([]u8)lib_src)
 
 	parity_main := `
 package main
@@ -1665,8 +1667,8 @@ val COMPTIME_HEADER: (Int, Vec2) = (0xFF & 0b1010_1111, Vec2(3.0, 4.0).copy(y = 
 
 	println("parity: all 5 buckets verified")
 `
-	main_path := "/tmp/stock_pkg_test/parity_main.st"
-	star_path := "/tmp/stock_pkg_test/parity_main.star"
+	main_path := utils.path_join(base, "parity_main.st", arena)
+	star_path := utils.path_join(base, "parity_main.star", arena)
 	_ = os.write_entire_file(main_path, transmute([]u8)parity_main)
 
 	// Compile to portable `.star` archive AND execute directly from the `.star` bundle!
@@ -1684,7 +1686,7 @@ val COMPTIME_HEADER: (Int, Vec2) = (0xFF & 0b1010_1111, Vec2(3.0, 4.0).copy(y = 
 	vm.run_vm(&state, arena)
 }
 
-test_stdio_handles :: proc(arena: mem.Allocator) {
+test_stdio_handles :: proc(base: string, arena: mem.Allocator) {
 	stdio_src := `
 import std.io.StdIn.{readInt, readDouble, readBoolean}
 
@@ -1743,8 +1745,8 @@ def pipeSummary(in: StdIn, out: StdOut): Unit =
 
 	printf("stdio: verified (%s)\n", StdOut.format("%03d", 7))
 `
-	io_path := "/tmp/stock_pkg_test/stdio_test.st"
-	io_star := "/tmp/stock_pkg_test/stdio_test.star"
+	io_path := utils.path_join(base, "stdio_test.st", arena)
+	io_star := utils.path_join(base, "stdio_test.star", arena)
 	_ = os.write_entire_file(io_path, transmute([]u8)stdio_src)
 
 	_ = compile.compile_to_star(io_path, io_star, arena)
@@ -1771,7 +1773,7 @@ def pipeSummary(in: StdIn, out: StdOut): Unit =
 	fmt.println("stdio: handles verified")
 }
 
-test_math_module :: proc(arena: mem.Allocator) {
+test_math_module :: proc(base: string, arena: mem.Allocator) {
 	math_src := `
 import std.math.*
 import std.math as m
@@ -1826,8 +1828,8 @@ val CT_SIN90 = comptime sin(Pi / 2.0)
 
 	println("math: module verified")
 `
-	m_path := "/tmp/stock_pkg_test/math_test.st"
-	m_star := "/tmp/stock_pkg_test/math_test.star"
+	m_path := utils.path_join(base, "math_test.st", arena)
+	m_star := utils.path_join(base, "math_test.star", arena)
 	_ = os.write_entire_file(m_path, transmute([]u8)math_src)
 
 	_ = compile.compile_to_star(m_path, m_star, arena)
@@ -1842,7 +1844,7 @@ val CT_SIN90 = comptime sin(Pi / 2.0)
 	vm.run_vm(&state, arena)
 }
 
-test_stdlib_foundations_and_collections :: proc(arena: mem.Allocator) {
+test_stdlib_foundations_and_collections :: proc(base: string, arena: mem.Allocator) {
 	p1_src := `
 import std.bytes as bytesMod
 import std.collections.{Map, MutableMap, Set, MutableSet, ArrayBuffer}
@@ -1947,8 +1949,8 @@ def parsePort(raw: String): Result[Int, IoError] =
 
 	println("phase1: foundations & collections verified")
 `
-	p1_path := "/tmp/stock_pkg_test/phase1_test.st"
-	p1_star := "/tmp/stock_pkg_test/phase1_test.star"
+	p1_path := utils.path_join(base, "phase1_test.st", arena)
+	p1_star := utils.path_join(base, "phase1_test.star", arena)
 	_ = os.write_entire_file(p1_path, transmute([]u8)p1_src)
 
 	_ = compile.compile_to_star(p1_path, p1_star, arena)
@@ -1963,7 +1965,7 @@ def parsePort(raw: String): Result[Int, IoError] =
 	vm.run_vm(&state, arena)
 }
 
-test_stdlib_utils_fs_sys_time :: proc(arena: mem.Allocator) {
+test_stdlib_utils_fs_sys_time :: proc(base: string, arena: mem.Allocator) {
 	p2_src := `
 import std.collections.{Deque, PriorityQueue, Map, ArrayBuffer}
 import std.text.{StringBuilder}
@@ -2121,8 +2123,8 @@ def testDeferEarlyReturn(log: ArrayBuffer[String], triggerEarly: Boolean): Int =
 
 	println("phase2: utils, defer, fs, sys, process, & time verified")
 `
-	p2_path := "/tmp/stock_pkg_test/phase2_test.st"
-	p2_star := "/tmp/stock_pkg_test/phase2_test.star"
+	p2_path := utils.path_join(base, "phase2_test.st", arena)
+	p2_star := utils.path_join(base, "phase2_test.star", arena)
 	_ = os.write_entire_file(p2_path, transmute([]u8)p2_src)
 
 	_ = compile.compile_to_star(p2_path, p2_star, arena)

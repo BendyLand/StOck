@@ -63,19 +63,7 @@ destroy_server :: proc(s: ^LspServer) {
 }
 
 // Entrypoint invoked by `./stock lsp [--stdio]`.
-run_stdio_cli :: proc(args: []string) -> int {
-	for arg in args {
-		if arg == "--stdio" {
-			continue
-		}
-		if arg == "-h" || arg == "--help" {
-			fmt.eprintln("Usage: stock lsp [--stdio]")
-			return 0
-		}
-		fmt.eprintfln("Unknown 'stock lsp' option: %s (expected '--stdio')", arg)
-		return 1
-	}
-
+run_stdio_cli :: proc() -> int {
 	server := init_server_with_transport(make_stdio_transport())
 	defer destroy_server(&server)
 	run_server_loop(&server)
@@ -201,7 +189,7 @@ handle_initialize :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: 
 	strings.write_string(&res, "\"documentSymbolProvider\":true,")
 	strings.write_string(&res, "\"completionProvider\":{\"triggerCharacters\":[\".\",\"/\",\"\\\"\"]},")
 	strings.write_string(&res, "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}")
-	strings.write_string(&res, "},\"serverInfo\":{\"name\":\"stock-lsp\",\"version\":\"0.1.0\"}}")
+	strings.write_string(&res, "},\"serverInfo\":{\"name\":\"stock-lsp\",\"version\":\"" + utils.STOCK_VERSION + "\"}}")
 	send_rpc_result(&s.transport, id, strings.to_string(res), alloc)
 }
 

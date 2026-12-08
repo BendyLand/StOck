@@ -318,10 +318,10 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		   name == "Regex" || name == "Path" || name == "DateTime" || name == "Time" || name == "Sys" || name == "SeekFrom" {
 			continue
 		}
-		if btag, is_bh := resolve_builtin_io_handle(fs, name); is_bh && !strings.has_prefix(btag, "IO#") {
+		if btag, is_bh := resolve_stdlib_module_handle(fs, name); is_bh && !strings.has_prefix(btag, "IO#") {
 			continue
 		}
-		if bowner, bmem, is_bm := resolve_imported_io_member(fs, name); is_bm && !strings.has_prefix(bowner, "IO#") {
+		if bowner, bmem, is_bm := resolve_imported_stdlib_member(fs, name); is_bm && !strings.has_prefix(bowner, "IO#") {
 			if bowner == "Math#Module" && (bmem == "random" || bmem == "randomInt" || bmem == "randomBetween" || bmem == "setSeed") {
 				return nil, fmt.aprintf("performs non-deterministic PRNG ('%s')", name, allocator = c.arena), false
 			}
@@ -438,19 +438,8 @@ try_eval_comptime_expr :: proc(
 
 	// Emit any new lambdas discovered in `expr` permanently into `c.code_defs` so
 	// both this comptime VM run and the final runtime binary can invoke them!
-	if len(c.pending_lambdas) > pending_before {
-		def_emitter := new(BytecodeEmitter, c.arena)
-		def_emitter.code = make([dynamic]^inst.LabeledInstruction, 0, c.arena)
-		prev_em := c.emitter
-		c.emitter = def_emitter
-		for idx := pending_before; idx < len(c.pending_lambdas); idx += 1 {
-			emit_deferred_lambda(c, c.pending_lambdas[idx])
-		}
-		c.emitter = prev_em
-		for item in def_emitter.code {
-			append(&c.code_defs, item)
-		}
-	}
+	drain_cursor := pending_before
+	drain_pending_lambdas_to_defs(c, &drain_cursor)
 
 	chunk := make([dynamic]^inst.LabeledInstruction, 0, len(c.code_defs) + len(temp_emitter.code) + 16, c.arena)
 	append(&chunk, inst.instruction(.Jump, types.data("__comptime_entry", c.arena), c.arena))

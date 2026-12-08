@@ -9,12 +9,7 @@ import "../utils"
 test_keywords_and_operators :: proc(t: ^testing.T) {
 	arena := utils.make_arena()
 	alloc := virtual.arena_allocator(arena)
-	defer {
-		free_allocated_dyn_arrs()
-		virtual.arena_free_all(arena)
-		virtual.arena_destroy(arena)
-		free(arena)
-	}
+	defer utils.destroy_arena(arena)
 
 	src := `val x = 0x10 + 0b11
 var y = x << 2
@@ -44,12 +39,7 @@ defer cleanup()
 test_string_escapes_and_raw_literals :: proc(t: ^testing.T) {
 	arena := utils.make_arena()
 	alloc := virtual.arena_allocator(arena)
-	defer {
-		free_allocated_dyn_arrs()
-		virtual.arena_free_all(arena)
-		virtual.arena_destroy(arena)
-		free(arena)
-	}
+	defer utils.destroy_arena(arena)
 
 	src := "\"a\\nb\\t\\u03bb\" \"\"\"raw\\nline\"\"\""
 	toks := lex(src, alloc, "str_tok.st")
@@ -73,12 +63,7 @@ test_string_escapes_and_raw_literals :: proc(t: ^testing.T) {
 test_shebang_and_utf8_bom_at_file_start :: proc(t: ^testing.T) {
 	arena := utils.make_arena()
 	alloc := virtual.arena_allocator(arena)
-	defer {
-		free_allocated_dyn_arrs()
-		virtual.arena_free_all(arena)
-		virtual.arena_destroy(arena)
-		free(arena)
-	}
+	defer utils.destroy_arena(arena)
 
 	// Standard LF shebang preserves 1-based line numbers on subsequent lines
 	src_lf := "#!/usr/bin/env stock\nval answer = 42\n"

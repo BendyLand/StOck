@@ -4,7 +4,6 @@ import "base:builtin"
 import "core:fmt"
 import "core:math"
 import "core:mem"
-import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:time"
@@ -28,7 +27,7 @@ record_user_assertion_failure :: proc(vm: ^VM, msg: string, allocator: mem.Alloc
 	}
 	flush_all_vm_outputs(vm)
 	fmt.eprintfln("Assertion failed: %s", msg)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 test_values_equal :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
@@ -88,7 +87,7 @@ handle_assert_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		return false
 	}
 	fmt.eprintfln("Unknown Assert member '%s'", member)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 handle_assert_module_invoke :: proc(
@@ -247,7 +246,7 @@ handle_assert_module_invoke :: proc(
 	}
 
 	fmt.eprintfln("Unknown Assert method: %s/%d", method_name, arity)
-	os.exit(1)
+	vm_fatal_exit(vm)
 }
 
 // ============================================================================

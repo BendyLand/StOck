@@ -22,10 +22,7 @@ math_next_u64 :: proc(vm: ^VM) -> u64 {
 		vm.rng_seeded = true
 	}
 	vm.rng_state += 0x9E3779B97F4A7C15
-	z := vm.rng_state
-	z = (z ~ (z >> 30)) * 0xBF58476D1CE4E5B9
-	z = (z ~ (z >> 27)) * 0x94D049BB133111EB
-	return z ~ (z >> 31)
+	return mix_u64(vm.rng_state)
 }
 
 to_math_f64 :: proc(d: types.Data) -> f64 {

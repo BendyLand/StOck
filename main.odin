@@ -9,9 +9,8 @@ import "compile"
 import "heap"
 import "instructions"
 import "lsp"
-import "parser"
+import "testrunner"
 import "tests"
-import "tokens"
 import "utils"
 import "vm"
 
@@ -48,9 +47,8 @@ show_const_pool :: proc(consts: []heap.ConstEntry) {
 
 emit_star_target :: proc(filepath: string, out_path: string, disasm: bool) {
 	arena := utils.make_arena()
-	defer free(arena)
 	alloc := virtual.arena_allocator(arena)
-	defer free_all_dyn_arrs(arena)
+	defer cleanup_compilation_arena(arena)
 
 	written := compile.compile_to_star(filepath, out_path, alloc)
 	if disasm {
@@ -63,9 +61,8 @@ emit_star_target :: proc(filepath: string, out_path: string, disasm: bool) {
 
 run_target :: proc(filepath: string, disasm: bool, program_args: []string = nil) {
 	arena := utils.make_arena()
-	defer free(arena)
 	alloc := virtual.arena_allocator(arena)
-	defer free_all_dyn_arrs(arena)
+	defer cleanup_compilation_arena(arena)
 
 	bundle := compile.load_or_compile_target(filepath, alloc)
 	defer delete(bundle.methods)
@@ -115,7 +112,7 @@ main :: proc() {
 		}
 		code := 0
 		vm.run_on_large_stack(LspJob{code = &code}, proc(job: LspJob) {
-			job.code^ = lsp.run_stdio_cli(nil)
+			job.code^ = lsp.run_stdio_cli()
 		})
 		if code != 0 {
 			os.exit(code)
@@ -125,11 +122,11 @@ main :: proc() {
 	case .Test:
 		suite_ok := true
 		TestJob :: struct {
-			opts: tests.StockTestOptions,
+			opts: testrunner.StockTestOptions,
 			ok:   ^bool,
 		}
 		vm.run_on_large_stack(TestJob{opts = cli.test_opts, ok = &suite_ok}, proc(job: TestJob) {
-			_, job.ok^ = tests.run_stock_test_suites(job.opts)
+			_, job.ok^ = testrunner.run_stock_test_suites(job.opts)
 		})
 		if !suite_ok {
 			os.exit(1)
@@ -167,13 +164,7 @@ main :: proc() {
 	}
 }
 
-free_all_dyn_arrs :: proc(arena: ^virtual.Arena) {
-	virtual.arena_free_all(arena)
-	virtual.arena_destroy(arena)
-	ast.free_allocated_dyn_arrs()
-	compile.free_allocated_dyn_arrs()
-	instructions.free_allocated_dyn_arrs()
-	vm.free_allocated_dyn_arrs()
-	parser.free_allocated_dyn_arrs()
-	tokens.free_allocated_dyn_arrs()
+cleanup_compilation_arena :: proc(arena: ^virtual.Arena) {
+	ast.free_node_positions()
+	utils.destroy_arena(arena)
 }
