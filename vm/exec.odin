@@ -1121,6 +1121,8 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				push(vm, types.data(-utils.to_int(val.value), nil))
 			} else if val.kind == f64 {
 				push(vm, types.data(-utils.to_float(val.value), nil))
+			} else if neg_d, ok_n := try_eval_time_neg_op(vm, val); ok_n {
+				push(vm, neg_d)
 			} else {
 				fmt.eprintfln("Unsupported Neg on type '%v'", val.kind)
 				vm_fatal_exit(vm)
@@ -1251,6 +1253,15 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 		case .Add, .Sub, .Mult, .Div, .Mod:
 			rhs := pop(vm, allocator)
 			lhs := pop(vm, allocator)
+			if (lhs.kind == types.ref || rhs.kind == types.ref) && lhs.kind != string && rhs.kind != string {
+				if t_res, ok_t := try_eval_time_binary_op(vm, lhs, rhs, op, allocator); ok_t {
+					if vm.comptime_aborted || vm.test_failed {
+						return true
+					}
+					push(vm, t_res)
+					break
+				}
+			}
 			res, ok := handle_values(lhs, rhs, op, allocator, vm.comptime_mode)
 			if !ok {
 				if vm.comptime_mode {

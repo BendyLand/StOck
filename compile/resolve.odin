@@ -343,7 +343,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Bytes#Module":
 		switch name {
-		case "empty", "alloc", "of", "fromString", "fromSeq", "fromList", "fromArray", "fromHex":
+		case "empty", "alloc", "of", "fromString", "fromSeq", "fromList", "fromArray", "fromHex", "fromBase64":
 			return true
 		}
 	case "Map#Module", "MutableMap#Module", "Set#Module", "MutableSet#Module", "ArrayBuffer#Module", "Deque#Module":
@@ -414,7 +414,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Time#Module":
 		switch name {
-		case "monoNanos", "monoMillis", "measure",
+		case "monoNanos", "monoMillis", "measure", "measureDuration",
 		     "unixSeconds", "unixMillis", "unixNanos",
 		     "nowUtc", "nowLocal", "fromUnixMillis", "fromUnixSeconds", "parseIso8601",
 		     "sleepMs", "sleep", "sleepNanos":
@@ -422,7 +422,78 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "DateTime#Module":
 		switch name {
-		case "of", "apply", "fromUnixMillis", "fromUnixSeconds", "parseIso8601":
+		case "of", "apply", "fromUnixMillis", "fromUnixSeconds", "parseIso8601", "parseFormat", "between":
+			return true
+		}
+	case "Duration#Module":
+		switch name {
+		case "zero", "Zero", "ZERO", "ofNanos", "nanos", "ofMicros", "micros", "ofMillis", "millis",
+		     "apply", "of", "ofSeconds", "seconds", "ofMinutes", "minutes", "ofHours", "hours",
+		     "ofDays", "days", "between", "parse":
+			return true
+		}
+	case "ULong#Module":
+		switch name {
+		case "MaxValue", "MAX_VALUE", "MinValue", "MIN_VALUE", "ordering",
+		     "of", "apply", "fromBits", "toString", "toHex", "toHexString", "toDouble",
+		     "parse", "parseOpt", "compare", "lt", "le", "gt", "ge",
+		     "divide", "div", "remainder", "rem", "mod":
+			return true
+		}
+	case "Crypto#Module":
+		switch name {
+		case "randomBytes", "randomHex", "randomInt", "randomUuid", "uuid4",
+		     "crc32", "crc32Hex", "adler32",
+		     "sha256", "sha256Bytes", "sha384", "sha384Bytes", "sha512", "sha512Bytes",
+		     "sha3_256", "sha3_256Bytes", "blake2b", "blake2bBytes",
+		     "blake3", "blake3Bytes", "blake3Keyed", "blake3KeyedBytes",
+		     "hmacSha256", "hmacSha256Bytes", "hmacSha512", "hmacSha512Bytes", "hmac", "hmacBytes",
+		     "constantTimeEquals", "secureEquals":
+			return true
+		}
+	case "Base64#Module":
+		switch name {
+		case "encode", "encodeUrl", "decode", "decodeString", "decodeUrl", "decodeUrlString":
+			return true
+		}
+	case "Url#Module":
+		switch name {
+		case "encode", "encodeComponent", "encodeForm", "decode", "decodeComponent", "decodeForm",
+		     "encodeQuery", "decodeQuery", "parse":
+			return true
+		}
+	case "Json#Module":
+		switch name {
+		case "Null", "null", "emptyObj", "emptyArr",
+		     "Bool", "bool", "Num", "num", "Str", "str", "Arr", "Obj", "arr", "obj",
+		     "from", "toJson", "parse", "stringify", "encode", "pretty", "decode":
+			return true
+		}
+	case "Csv#Module":
+		switch name {
+		case "parse", "parseWithHeaders", "format", "stringify", "formatWithHeaders":
+			return true
+		}
+	case "Toml#Module":
+		switch name {
+		case "parse", "parseMap", "stringify", "encode":
+			return true
+		}
+	case "Args#Module", "Cli#Module":
+		switch name {
+		case "parseSys", "parse", "spec", "app":
+			return true
+		}
+	case "Net#Module":
+		switch name {
+		case "resolve", "resolveIp4", "resolveIp6",
+		     "connect", "dialTcp", "connectTls", "dialTls",
+		     "listen", "listenTcp", "bindUdp":
+			return true
+		}
+	case "Http#Module":
+		switch name {
+		case "get", "delete", "head", "post", "put", "patch", "postJson", "putJson", "request":
 			return true
 		}
 	case "List#Module", "Array#Module":
@@ -481,6 +552,18 @@ resolve_stdlib_module_handle :: proc(fs: ^FuncScope, name: string) -> (string, b
 	case "Process":       return "Process#Module", true
 	case "Time":          return "Time#Module", true
 	case "DateTime":      return "DateTime#Module", true
+	case "Duration":      return "Duration#Module", true
+	case "ULong":         return "ULong#Module", true
+	case "Crypto":        return "Crypto#Module", true
+	case "Base64":        return "Base64#Module", true
+	case "Url":           return "Url#Module", true
+	case "Json":          return "Json#Module", true
+	case "Csv":           return "Csv#Module", true
+	case "Toml":          return "Toml#Module", true
+	case "Args":          return "Args#Module", true
+	case "Cli":           return "Cli#Module", true
+	case "Net":           return "Net#Module", true
+	case "Http":          return "Http#Module", true
 	case "Assert":        return "Assert#Module", true
 	case "IoError":       return "IoError#Module", true
 	case "NetError":      return "NetError#Module", true
@@ -678,10 +761,11 @@ resolve_is_type_descriptor :: proc(c: ^StCompiler, fs: ^FuncScope, t: ^ast.StTyp
 		return "Tuple"
 	case ast.StNamedType:
 		switch x.Name {
-		case "Int", "Long", "Byte", "UInt", "Double", "Boolean", "Char", "String", "Unit", "Null", "Any", "List", "Array",
+		case "Int", "Long", "Byte", "UInt", "ULong", "Double", "Boolean", "Char", "String", "Unit", "Null", "Any", "List", "Array",
 		     "Option", "Some", "None", "Result", "Ok", "Err", "IoError", "NetError",
 		     "Bytes", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet",
-		     "Iterator", "Range", "StringBuilder", "Regex", "RegexMatch", "DateTime", "File",
+		     "Iterator", "Range", "StringBuilder", "Regex", "RegexMatch", "DateTime", "Duration", "File",
+		     "ParsedUrl", "Json", "CliSpec", "ParsedArgs", "TcpStream", "TcpListener", "UdpSocket", "HttpResponse",
 		     "StdIn", "StdOut", "StdErr", "Console", "IO", "Math":
 			return x.Name
 		case "View":
@@ -930,7 +1014,8 @@ is_const_deeply_immutable_rec :: proc(c: ^StCompiler, const_idx: int, seen: ^map
 				for f in cls_decl.Fields {
 					if f.IsVar || f.Init == nil do return false
 				}
-			} else if tname != "DateTime" && tname != "RegexMatch" {
+			} else if tname != "DateTime" && tname != "Duration" && tname != "RegexMatch" &&
+			          tname != "ParsedUrl" && tname != "ParsedArgs" && tname != "CliSpec" {
 				return false
 			}
 		}
@@ -1057,8 +1142,13 @@ resolve_variant_pattern_target :: proc(
 		if pat.EnumName == "Result" && (pat.TagName == "Ok" || pat.TagName == "Err") {
 			return fmt.aprintf("Result#%s", pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
 		}
-		if pat.EnumName == "IoError" || pat.EnumName == "NetError" || pat.EnumName == "SeekFrom" {
+		if pat.EnumName == "IoError" || pat.EnumName == "NetError" || pat.EnumName == "SeekFrom" || pat.EnumName == "Json" {
 			return fmt.aprintf("%s#%s", pat.EnumName, pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
+		}
+		if btag, is_bh := resolve_stdlib_module_handle(fs, pat.EnumName); is_bh &&
+		   (btag == "IoError#Module" || btag == "NetError#Module" || btag == "SeekFrom#Module" || btag == "Json#Module") {
+			prefix := btag[:strings.index_byte(btag, '#')]
+			return fmt.aprintf("%s#%s", prefix, pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false
 		}
 		if !pat.HasParens {
 			if _, is_obj := resolve_pkg_object(c, fs, pat.EnumName); is_obj {
@@ -1077,6 +1167,14 @@ resolve_variant_pattern_target :: proc(
 	}
 	if pat.TagName == "Some" || pat.TagName == "None" || pat.TagName == "Ok" || pat.TagName == "Err" {
 		return pat.TagName, ast.StClassDecl{}, false, false
+	}
+	if bowner, bmem, is_bm := resolve_imported_stdlib_member(fs, pat.TagName); is_bm {
+		if bowner == "Json#Module" && (bmem == "Null" || bmem == "Bool" || bmem == "Num" || bmem == "Str" || bmem == "Arr" || bmem == "Obj") {
+			return fmt.aprintf("Json#%s", bmem, allocator = c.arena), ast.StClassDecl{}, false, false
+		}
+		if bowner == "SeekFrom#Module" && (bmem == "Start" || bmem == "Current" || bmem == "End") {
+			return fmt.aprintf("SeekFrom#%s", bmem, allocator = c.arena), ast.StClassDecl{}, false, false
+		}
 	}
 	if !pat.HasParens {
 		any_enum_case := false
@@ -1227,10 +1325,12 @@ canonical_extension_head :: proc(
 			return "Boolean"
 		case "View", "Iterator":
 			return "Iterator"
-		case "Char", "String", "Unit", "List", "Seq", "Array", "Range", "Option", "Result",
+		case "Char", "String", "Unit", "ULong", "List", "Seq", "Array", "Range", "Option", "Result",
 		     "IoError", "NetError", "Bytes", "ArrayBuffer", "Deque", "PriorityQueue",
 		     "Map", "MutableMap", "Set", "MutableSet", "StringBuilder", "Regex", "RegexMatch",
-		     "File", "SeekFrom", "FileStat", "DirEntry", "ProcessResult", "ChildProcess", "DateTime":
+		     "File", "SeekFrom", "FileStat", "DirEntry", "ProcessResult", "ChildProcess",
+		     "DateTime", "Duration", "ParsedUrl", "Json", "CliSpec", "ParsedArgs",
+		     "TcpStream", "TcpListener", "UdpSocket", "HttpResponse":
 			return x.Name
 		}
 		tmp_fs := FuncScope{pkg_id = pkg_id, file_imports = file_imports}

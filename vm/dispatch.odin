@@ -33,8 +33,12 @@ dispatch_builtin_module_call_value :: proc(
 		return handle_string_builder_module_invoke(vm, "apply", arity, allocator), true
 	case "Regex#Module":
 		return handle_regex_module_invoke(vm, "apply", arity, allocator), true
-	case "DateTime#Module":
+	case "DateTime#Module", "Duration#Module":
 		return handle_time_or_datetime_invoke(vm, tag, "apply", arity, allocator), true
+	case "ULong#Module":
+		return handle_ulong_module_invoke(vm, "apply", arity, allocator), true
+	case "Json#Module":
+		return handle_json_module_invoke(vm, "from", arity, allocator), true
 	}
 	return false, false
 }
@@ -79,8 +83,28 @@ dispatch_builtin_module_get_member :: proc(
 		}
 		fmt.eprintfln("Unknown Process member '%s'", member)
 		vm_fatal_exit(vm)
-	case "Time#Module", "DateTime#Module":
+	case "Time#Module", "DateTime#Module", "Duration#Module":
 		return handle_time_or_datetime_get_member(vm, tag, member, allocator), true
+	case "ULong#Module":
+		return handle_ulong_module_get_member(vm, member), true
+	case "Crypto#Module":
+		return handle_crypto_module_get_member(vm, member, allocator), true
+	case "Base64#Module":
+		return handle_base64_module_get_member(vm, member), true
+	case "Url#Module":
+		return handle_url_module_get_member(vm, member), true
+	case "Json#Module":
+		return handle_json_module_get_member(vm, member), true
+	case "Csv#Module":
+		return handle_csv_module_get_member(vm, member), true
+	case "Toml#Module":
+		return handle_toml_module_get_member(vm, member), true
+	case "Args#Module", "Cli#Module":
+		return handle_cli_module_get_member(vm, tag, member, allocator), true
+	case "Net#Module":
+		return handle_net_module_get_member(vm, member), true
+	case "Http#Module":
+		return handle_http_module_get_member(vm, member), true
 	case "Assert#Module":
 		return handle_assert_module_get_member(vm, member), true
 	case "IoError#Module", "NetError#Module":
@@ -137,8 +161,28 @@ dispatch_builtin_module_invoke :: proc(
 		return handle_sys_module_invoke(vm, method_name, arity, allocator), true
 	case "Process#Module":
 		return handle_process_module_invoke(vm, method_name, arity, allocator), true
-	case "Time#Module", "DateTime#Module":
+	case "Time#Module", "DateTime#Module", "Duration#Module":
 		return handle_time_or_datetime_invoke(vm, tag, method_name, arity, allocator), true
+	case "ULong#Module":
+		return handle_ulong_module_invoke(vm, method_name, arity, allocator), true
+	case "Crypto#Module":
+		return handle_crypto_module_invoke(vm, method_name, arity, allocator), true
+	case "Base64#Module":
+		return handle_base64_module_invoke(vm, method_name, arity, allocator), true
+	case "Url#Module":
+		return handle_url_module_invoke(vm, method_name, arity, allocator), true
+	case "Json#Module":
+		return handle_json_module_invoke(vm, method_name, arity, allocator), true
+	case "Csv#Module":
+		return handle_csv_module_invoke(vm, method_name, arity, allocator), true
+	case "Toml#Module":
+		return handle_toml_module_invoke(vm, method_name, arity, allocator), true
+	case "Args#Module", "Cli#Module":
+		return handle_cli_module_invoke(vm, tag, method_name, arity, allocator), true
+	case "Net#Module":
+		return handle_net_module_invoke(vm, method_name, arity, allocator), true
+	case "Http#Module":
+		return handle_http_module_invoke(vm, method_name, arity, allocator), true
 	case "Assert#Module":
 		return handle_assert_module_invoke(vm, method_name, arity, allocator), true
 	case "IoError#Module", "NetError#Module":
@@ -249,6 +293,9 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		if is_ordering_instance_tag(x.tag) {
 			return handle_ordering_instance_invoke(vm, callee, "apply", arity, allocator)
 		}
+		if is_json_variant_tag(x.tag) {
+			return handle_json_variant_invoke(vm, callee, x, "apply", arity, allocator)
+		}
 		if jumped, handled := dispatch_builtin_module_call_value(vm, x.tag, arity, allocator); handled {
 			return jumped
 		}
@@ -278,7 +325,7 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 	case nil:
 		return expected == "Unit" || expected == "Null"
 	case i64:
-		return expected == "Int" || expected == "Long" || expected == "Byte" || expected == "UInt"
+		return expected == "Int" || expected == "Long" || expected == "Byte" || expected == "UInt" || expected == "ULong"
 	case f64:
 		return expected == "Double"
 	case bool:
@@ -311,6 +358,16 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 			return expected == "File" || expected == "FileHandle"
 		case ^heap.ChildProcess:
 			return expected == "ChildProcess"
+		case ^heap.NetSocket:
+			switch x.kind {
+			case .TcpStream, .TlsStream:
+				return expected == "TcpStream"
+			case .TcpListener:
+				return expected == "TcpListener"
+			case .UdpSocket:
+				return expected == "UdpSocket"
+			}
+			return false
 		case ^heap.Iterator:
 			return expected == "Iterator" || expected == "View"
 		case ^heap.Map:
@@ -333,6 +390,9 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 		case ^heap.Variant:
 			if is_ordering_instance_tag(x.tag) {
 				return expected == "Ordering"
+			}
+			if is_json_variant_tag(x.tag) {
+				return expected == "Json" || variant_short_tag(x.tag) == expected
 			}
 			if x.tag == "$Tuple" {
 				return expected == "Tuple"
@@ -405,6 +465,29 @@ convert_primitive_member :: proc(vm: ^VM, receiver: types.Data, member: string, 
 		case nil, bool, string, types.ref:
 			return types.Data{}, false
 		}
+	case "toULong":
+		if u, ok := coerce_to_u64(vm, receiver, allocator); ok {
+			return types.data(transmute(i64)u, nil), true
+		}
+		if receiver.kind == string || receiver.kind == f64 {
+			assert_msg(false, "Invalid or out-of-range value in toULong", vm, allocator)
+		}
+		return types.Data{}, false
+	case "toUnsignedString":
+		if v, is_i := receiver.value.(i64); is_i {
+			return types.Data{kind = string, value = format_u64_radix(transmute(u64)v, 10, allocator)}, true
+		}
+		return types.Data{}, false
+	case "toHexString":
+		if v, is_i := receiver.value.(i64); is_i {
+			return types.Data{kind = string, value = format_u64_radix(transmute(u64)v, 16, allocator)}, true
+		}
+		return types.Data{}, false
+	case "toBinaryString":
+		if v, is_i := receiver.value.(i64); is_i {
+			return types.Data{kind = string, value = format_u64_radix(transmute(u64)v, 2, allocator)}, true
+		}
+		return types.Data{}, false
 	case "toDouble":
 		switch v in receiver.value {
 		case i64:    return types.data(f64(v), nil), true
@@ -657,9 +740,44 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			}
 			fmt.eprintfln("Unknown ChildProcess member: %s", member)
 			vm_fatal_exit(vm)
+		case ^heap.NetSocket:
+			if val_ns, ok_ns := eval_net_socket_property(vm, receiver, x, member, allocator); ok_ns {
+				push(vm, val_ns)
+				return false
+			}
+			fmt.eprintfln("Unknown NetSocket member: %s", member)
+			vm_fatal_exit(vm)
 		case ^heap.Struct:
+			if x.type_name == "Duration" {
+				if dval, ok_d := eval_duration_property(vm, x, member, allocator); ok_d {
+					push(vm, dval)
+					return false
+				}
+			}
 			if val, has_field := heap.struct_get(x, member); has_field {
 				push(vm, val)
+				return false
+			}
+			if x.type_name == "DateTime" {
+				if dtval, ok_dt := eval_datetime_extra_property(vm, x, member, allocator); ok_dt {
+					push(vm, dtval)
+					return false
+				}
+			}
+			if x.type_name == "CliSpec" {
+				if csval, ok_cs := eval_cli_spec_property(vm, x, member, allocator); ok_cs {
+					push(vm, csval)
+					return false
+				}
+			}
+			if x.type_name == "HttpResponse" && member == "json" {
+				bd, _ := heap.struct_get(x, "body")
+				jval, err_m, ok_j := parse_json_document(vm, utils.to_string(bd.value), allocator)
+				if !ok_j {
+					push(vm, alloc_err_variant(vm, types.Data{kind = string, value = err_m}))
+				} else {
+					push(vm, alloc_ok_variant(vm, jval))
+				}
 				return false
 			}
 			if pc_addr, has_prop := lookup_method_pc(vm, x.type_name, ".$get$", member); has_prop {
@@ -683,6 +801,14 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 		case ^heap.Variant:
 			if is_ordering_instance_tag(x.tag) {
 				return handle_ordering_instance_get_member(vm, receiver, member)
+			}
+			if is_json_variant_tag(x.tag) {
+				if jval, ok_j := eval_json_variant_property(vm, receiver, x, member, allocator); ok_j {
+					push(vm, jval)
+					return false
+				}
+				fmt.eprintfln("Unknown Json member '%s' on %s", member, x.tag)
+				vm_fatal_exit(vm)
 			}
 			if len(x.tag) > 7 && x.tag[len(x.tag) - 1] == 'e' && strings.has_suffix(x.tag, "#Module") {
 				if jumped, handled := dispatch_builtin_module_get_member(vm, x.tag, member, allocator); handled {
@@ -811,6 +937,29 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				vm.pc = pc_addr
 				return true
 			}
+			if x.type_name == "Duration" {
+				return handle_duration_instance_invoke(vm, receiver, x, method_name, arity, allocator)
+			}
+			if x.type_name == "DateTime" {
+				if jumped_dt, handled_dt := handle_datetime_instance_invoke(vm, receiver, x, method_name, arity, allocator); handled_dt {
+					return jumped_dt
+				}
+			}
+			if x.type_name == "CliSpec" {
+				if jumped_cs, handled_cs := handle_cli_spec_invoke(vm, receiver, x, method_name, arity, allocator); handled_cs {
+					return jumped_cs
+				}
+			}
+			if x.type_name == "ParsedArgs" {
+				if jumped_pa, handled_pa := handle_parsed_args_invoke(vm, receiver, x, method_name, arity, allocator); handled_pa {
+					return jumped_pa
+				}
+			}
+			if x.type_name == "HttpResponse" {
+				if jumped_hr, handled_hr := handle_http_response_invoke(vm, receiver, x, method_name, arity, allocator); handled_hr {
+					return jumped_hr
+				}
+			}
 			if arity == 0 {
 				if pc_addr, has_p := lookup_method_pc(vm, x.type_name, ".$get$", method_name); has_p {
 					push_call_frame(vm, vm.pc + 1)
@@ -829,7 +978,9 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 					push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 					return false
 				}
-				if x.type_name == "DateTime" || x.type_name == "ProcessResult" || x.type_name == "FileStat" || x.type_name == "DirEntry" || x.type_name == "RegexMatch" {
+				if x.type_name == "DateTime" || x.type_name == "Duration" || x.type_name == "ParsedUrl" ||
+				   x.type_name == "ParsedArgs" || x.type_name == "CliSpec" || x.type_name == "HttpResponse" ||
+				   x.type_name == "ProcessResult" || x.type_name == "FileStat" || x.type_name == "DirEntry" || x.type_name == "RegexMatch" {
 					if fval, has_f := heap.struct_get(x, method_name); has_f {
 						_ = pop(vm, allocator)
 						push(vm, fval)
@@ -847,6 +998,9 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 		case ^heap.Variant:
 			if is_ordering_instance_tag(x.tag) {
 				return handle_ordering_instance_invoke(vm, receiver, method_name, arity, allocator)
+			}
+			if is_json_variant_tag(x.tag) {
+				return handle_json_variant_invoke(vm, receiver, x, method_name, arity, allocator)
 			}
 			// Fast-path `#Module` / `IO#` singletons with a 1-byte suffix/prefix check
 			if len(x.tag) > 7 && x.tag[len(x.tag) - 1] == 'e' && strings.has_suffix(x.tag, "#Module") {
@@ -999,6 +1153,9 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 
 		case ^heap.ChildProcess:
 			return handle_child_process_invoke(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.NetSocket:
+			return handle_net_socket_invoke(vm, receiver, x, method_name, arity, allocator)
 		}
 	}
 

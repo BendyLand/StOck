@@ -1669,13 +1669,15 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		   (btag == "Bytes#Module" || btag == "Map#Module" || btag == "MutableMap#Module" ||
 		    btag == "Set#Module" || btag == "MutableSet#Module" || btag == "ArrayBuffer#Module" ||
 		    btag == "Deque#Module" || btag == "PriorityQueue#Module" || btag == "Iterator#Module" ||
-		    btag == "StringBuilder#Module" || btag == "Regex#Module" || btag == "DateTime#Module") {
+		    btag == "StringBuilder#Module" || btag == "Regex#Module" || btag == "DateTime#Module" ||
+		    btag == "Duration#Module" || btag == "ULong#Module" || btag == "Json#Module") {
 			st_emit(c, .Push, types.data(i64(0), nil))
 			st_emit(c, .MakeVariant, types.data(btag, c.arena))
 			for arg in call.Args {
 				emit_st_expr(c, fs, arg)
 			}
-			spec := fmt.aprintf("of:%d", len(call.Args), allocator = c.arena)
+			mname := "from" if btag == "Json#Module" else "of"
+			spec := fmt.aprintf("%s:%d", mname, len(call.Args), allocator = c.arena)
 			st_emit(c, .InvokeMethod, types.data(spec, c.arena))
 			return
 		}
@@ -1973,8 +1975,14 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 			}
 		}
 
-		// 2f. General dynamic receiver method call (with built-in Process named-arg support)
+		// 2f. General dynamic receiver method call (with built-in Json.decode[T], Process, and Http support)
+		if try_emit_json_decode_call(c, fs, mem_callee, call) {
+			return
+		}
 		if try_emit_process_named_call(c, fs, mem_callee, call) {
+			return
+		}
+		if try_emit_http_named_call(c, fs, mem_callee, call) {
 			return
 		}
 		emit_st_expr(c, fs, mem_callee.Object)
@@ -2408,6 +2416,276 @@ try_emit_process_named_call :: proc(
 	return true
 }
 
+build_json_decode_schema :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	t: ^ast.StType,
+	ctors: ^[dynamic]string,
+	visiting: ^map[string]bool,
+) -> (string, bool) {
+	resolved := resolve_type_alias(c, fs.pkg_id, fs.file_imports, t)
+	if resolved == nil {
+		compile_error(fs.filepath, "Compile error: Json.decode requires a concrete target type")
+		return "Any", false
+	}
+	switch x in resolved^ {
+	case ast.StFuncType:
+		compile_error(fs.filepath, "Compile error: Json.decode cannot decode into function type '%s'", format_st_type(resolved, c.arena))
+		return "Any", false
+	case ast.StTupleType:
+		b := strings.builder_make(c.arena)
+		strings.write_string(&b, "Tuple(")
+		all_ok := true
+		for el, idx in x.ElemTypes {
+			if idx > 0 do strings.write_byte(&b, ',')
+			sub, ok := build_json_decode_schema(c, fs, el, ctors, visiting)
+			if !ok do all_ok = false
+			strings.write_string(&b, sub)
+		}
+		strings.write_byte(&b, ')')
+		return strings.to_string(b), all_ok
+	case ast.StNamedType:
+		head := canonicalize_type_head(c, fs, x.Name)
+		switch head {
+		case "Any", "Json", "String", "Char", "Boolean", "Double", "Float", "Int", "Long", "Byte", "UInt", "ULong", "DateTime", "Duration", "Bytes":
+			return head, true
+		case "Option":
+			if len(x.TypeArgs) != 1 {
+				compile_error(fs.filepath, "Compile error: Json.decode Option[...] requires 1 type argument")
+				return "Option[Any]", false
+			}
+			sub, ok := build_json_decode_schema(c, fs, x.TypeArgs[0], ctors, visiting)
+			return fmt.aprintf("Option[%s]", sub, allocator = c.arena), ok
+		case "List", "Seq", "Array", "Set":
+			if len(x.TypeArgs) != 1 {
+				compile_error(fs.filepath, "Compile error: Json.decode %s[...] requires 1 type argument", head)
+				return fmt.aprintf("%s[Any]", head, allocator = c.arena), false
+			}
+			sub, ok := build_json_decode_schema(c, fs, x.TypeArgs[0], ctors, visiting)
+			return fmt.aprintf("%s[%s]", head, sub, allocator = c.arena), ok
+		case "Map":
+			if len(x.TypeArgs) != 2 {
+				compile_error(fs.filepath, "Compile error: Json.decode Map[K, V] requires 2 type arguments")
+				return "Map[String,Any]", false
+			}
+			ks, ok1 := build_json_decode_schema(c, fs, x.TypeArgs[0], ctors, visiting)
+			vs, ok2 := build_json_decode_schema(c, fs, x.TypeArgs[1], ctors, visiting)
+			return fmt.aprintf("Map[%s,%s]", ks, vs, allocator = c.arena), ok1 && ok2
+		}
+
+		if cls, is_cls := c.classes[head]; is_cls {
+			if !cls.HasPrimaryCtor {
+				compile_error(fs.filepath, "Compile error: Json.decode requires '%s' to have a primary constructor", cls.Name)
+				return "Any", false
+			}
+			if visiting[head] {
+				compile_error(fs.filepath, "Compile error: Json.decode does not support recursive self-referential class '%s'", cls.Name)
+				return "Any", false
+			}
+			visiting[head] = true
+			defer delete_key(visiting, head)
+
+			bindings := make(map[string]^ast.StType, allocator = c.arena)
+			if len(cls.TypeParams) > 0 {
+				if len(x.TypeArgs) != len(cls.TypeParams) {
+					compile_error(fs.filepath, "Compile error: Json.decode '%s' requires %d type argument(s)", cls.Name, len(cls.TypeParams))
+					return "Any", false
+				}
+				for tp, idx in cls.TypeParams {
+					bindings[tp] = x.TypeArgs[idx]
+				}
+			}
+
+			site := c.decl_sites[head]
+			cls_fs := FuncScope{pkg_id = site.pkg_id, filepath = site.filepath, file_imports = site.file_imports}
+			ctor_lbl := fmt.aprintf("ctor$%s:%d", head, len(cls.Params), allocator = c.arena)
+			if !slice.contains(ctors[:], ctor_lbl) {
+				append(ctors, ctor_lbl)
+			}
+
+			fb := strings.builder_make(c.arena)
+			fmt.sbprintf(&fb, "Struct:%s(", ctor_lbl)
+			all_ok := true
+			for p, idx in cls.Params {
+				if idx > 0 do strings.write_byte(&fb, ',')
+				strings.write_string(&fb, p.Name)
+				strings.write_byte(&fb, ':')
+				if p.Type == nil {
+					strings.write_string(&fb, "Any")
+				} else {
+					q_pt := qualify_def_site_type(c, site, p.Type)
+					inst_pt := substitute_type_params(q_pt, bindings, c.arena)
+					use_fs := fs if len(bindings) > 0 else &cls_fs
+					sub, ok_f := build_json_decode_schema(c, use_fs, inst_pt, ctors, visiting)
+					if !ok_f do all_ok = false
+					strings.write_string(&fb, sub)
+				}
+			}
+			strings.write_byte(&fb, ')')
+			return strings.to_string(fb), all_ok
+		}
+
+		compile_error(fs.filepath, "Compile error: Json.decode does not support target type '%s'", format_st_type(resolved, c.arena))
+		return "Any", false
+	}
+	return "Any", false
+}
+
+try_emit_json_decode_call :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	mem_callee: ast.StMember,
+	call: ast.StCall,
+) -> bool {
+	if mem_callee.Member != "decode" do return false
+	obj_id, is_id := mem_callee.Object^.(ast.StIdent)
+	if !is_id || is_shadowed(c, fs, obj_id.Name) do return false
+	btag, is_bh := resolve_stdlib_module_handle(fs, obj_id.Name)
+	if !is_bh || btag != "Json#Module" do return false
+
+	if len(call.Args) != 1 {
+		compile_error(fs.filepath, "Compile error: Json.decode[T](input) expects 1 argument, got %d", len(call.Args))
+		for arg in call.Args {
+			emit_st_expr(c, fs, arg)
+			st_emit(c, .Pop, nil)
+		}
+		st_emit(c, .Push, types.data(nil, nil))
+		return true
+	}
+	if len(call.TypeArgs) != 1 {
+		compile_error(fs.filepath, "Compile error: Json.decode[T](input) requires 1 explicit type argument [T]")
+		emit_st_expr(c, fs, call.Args[0])
+		st_emit(c, .Pop, nil)
+		st_emit(c, .Push, types.data(nil, nil))
+		return true
+	}
+
+	ctors := make([dynamic]string, 0, 4, c.arena)
+	visiting := make(map[string]bool, allocator = c.arena)
+	schema, _ := build_json_decode_schema(c, fs, call.TypeArgs[0], &ctors, &visiting)
+
+	// Keep every referenced `case class` constructor reachable under Whole-Program RTA pruning!
+	if len(ctors) > 0 {
+		skip_lbl := st_new_label(c)
+		st_emit_jump(c, .Jump, skip_lbl)
+		for clbl in ctors {
+			st_emit_jump(c, .Call, clbl)
+		}
+		st_emit_label(c, skip_lbl)
+	}
+
+	emit_st_expr(c, fs, mem_callee.Object)
+	emit_st_expr(c, fs, call.Args[0])
+	st_emit(c, .Push, types.data(schema, c.arena))
+	st_emit(c, .InvokeMethod, types.data("decodeSchema:2", c.arena))
+	return true
+}
+
+try_emit_http_named_call :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	mem_callee: ast.StMember,
+	call: ast.StCall,
+) -> bool {
+	if call.ArgNames == nil do return false
+	obj_id, is_id := mem_callee.Object^.(ast.StIdent)
+	if !is_id || is_shadowed(c, fs, obj_id.Name) do return false
+	btag, is_bh := resolve_stdlib_module_handle(fs, obj_id.Name)
+	if !is_bh || btag != "Http#Module" do return false
+
+	method := mem_callee.Member
+	param_names: []string
+	req_count := 1
+	switch method {
+	case "get", "delete", "head":
+		param_names = []string{"url", "headers", "timeoutMs"}
+		req_count = 1
+	case "post", "put", "patch", "postJson", "putJson":
+		param_names = []string{"url", "body", "headers", "timeoutMs"}
+		req_count = 2
+	case "request":
+		param_names = []string{"method", "url", "headers", "body", "timeoutMs", "followRedirects", "verifyTls"}
+		req_count = 2
+	case:
+		return false
+	}
+
+	slots := make([]^ast.StExpr, len(param_names), c.arena)
+	seen_named := false
+	max_filled := -1
+
+	for arg, idx in call.Args {
+		aname := call.ArgNames[idx] if idx < len(call.ArgNames) else ""
+		if aname == "" {
+			if seen_named {
+				compile_error(fs.filepath, "Compile error: positional argument cannot follow named argument in Http.%s", method)
+				st_emit(c, .Push, types.data(nil, nil))
+				return true
+			}
+			if idx >= len(param_names) {
+				compile_error(fs.filepath, "Compile error: too many arguments to Http.%s", method)
+				st_emit(c, .Push, types.data(nil, nil))
+				return true
+			}
+			slots[idx] = arg
+			if idx > max_filled do max_filled = idx
+		} else {
+			seen_named = true
+			found := -1
+			for pn, pi in param_names {
+				if pn == aname {
+					found = pi
+					break
+				}
+			}
+			if found < 0 {
+				compile_error(fs.filepath, "Compile error: unknown named parameter '%s' in Http.%s", aname, method)
+				st_emit(c, .Push, types.data(nil, nil))
+				return true
+			}
+			if slots[found] != nil {
+				compile_error(fs.filepath, "Compile error: duplicate argument for parameter '%s' in Http.%s", aname, method)
+				st_emit(c, .Push, types.data(nil, nil))
+				return true
+			}
+			slots[found] = arg
+			if found > max_filled do max_filled = found
+		}
+	}
+
+	for ri in 0 ..< req_count {
+		if slots[ri] == nil {
+			compile_error(fs.filepath, "Compile error: missing required '%s' argument in Http.%s", param_names[ri], method)
+			st_emit(c, .Push, types.data(nil, nil))
+			return true
+		}
+	}
+
+	emit_st_expr(c, fs, mem_callee.Object)
+	arity := max_filled + 1
+	for pi in 0 ..< arity {
+		if slots[pi] != nil {
+			emit_st_expr(c, fs, slots[pi])
+		} else {
+			switch param_names[pi] {
+			case "headers":
+				st_emit(c, .Push, types.data(nil, nil))
+			case "body":
+				st_emit(c, .Push, types.data("", c.arena))
+			case "timeoutMs":
+				st_emit(c, .Push, types.data(i64(30_000), nil))
+			case "followRedirects", "verifyTls":
+				st_emit(c, .Push, types.data(true, nil))
+			case:
+				st_emit(c, .Push, types.data("", c.arena))
+			}
+		}
+	}
+	spec := fmt.aprintf("%s:%d", method, arity, allocator = c.arena)
+	st_emit(c, .InvokeMethod, types.data(spec, c.arena))
+	return true
+}
+
 // ============================================================================
 // Curried Built-in Fold Calls: `xs.foldLeft(z)(f)` -> `xs.foldLeft(z, f)`
 // ============================================================================
@@ -2565,7 +2843,7 @@ is_trivial_wildcard_pat :: proc(pat: ast.StPattern) -> bool {
 	return false
 }
 
-bind_pattern_var :: proc(c: ^StCompiler, fs: ^FuncScope, name: string, val_slot: int, is_var: bool, type_qkey: string = "") {
+bind_pattern_var :: proc(c: ^StCompiler, fs: ^FuncScope, name: string, val_slot: int, is_var: bool, type_qkey: string = "", static_t: ^ast.StType = nil) {
 	if name == "_" || name == "" do return
 	cur_scope := &fs.scopes[len(fs.scopes) - 1]
 	boxed := is_var && fs.captured_vars[name]
@@ -2577,7 +2855,7 @@ bind_pattern_var :: proc(c: ^StCompiler, fs: ^FuncScope, name: string, val_slot:
 		st_emit(c, .StoreLocal, types.data(i64(existing.slot), nil))
 		return
 	}
-	bslot := bind_local(fs, name, is_var, boxed, type_qkey)
+	bslot := bind_local(fs, name, is_var, boxed, type_qkey, static_t)
 	st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
 	if boxed {
 		st_emit(c, .MakeCell, nil)
@@ -2753,17 +3031,41 @@ emit_pattern_match :: proc(
 			if is_trivial_wildcard_pat(sub) do continue
 			f_slot := alloc_slot(fs)
 			st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
+			sub_t: ^ast.StType = nil
 			if is_case_cls && bidx < len(case_cls.Params) {
+				if case_cls.Params[bidx].Type != nil {
+					sub_t = qualify_def_site_type(c, c.decl_sites[mtag], case_cls.Params[bidx].Type)
+				}
 				if fslot, ok_s := lookup_static_struct_field_slot(c, mtag, case_cls.Params[bidx].Name); ok_s {
 					st_emit(c, .GetMember, types.data(i64(fslot), nil))
 				} else {
 					st_emit(c, .GetMember, types.data(case_cls.Params[bidx].Name, c.arena))
 				}
 			} else {
+				if bidx == 0 {
+					switch mtag {
+					case "Json#Bool": sub_t = make_named_type("Boolean", nil, c.arena)
+					case "Json#Num":  sub_t = make_named_type("Double", nil, c.arena)
+					case "Json#Str":  sub_t = make_named_type("String", nil, c.arena)
+					case "Json#Arr":
+						la := make([]^ast.StType, 1, c.arena)
+						la[0] = make_named_type("Json", nil, c.arena)
+						sub_t = make_named_type("List", la, c.arena)
+					case "Json#Obj":
+						ma := make([]^ast.StType, 2, c.arena)
+						ma[0] = make_named_type("String", nil, c.arena)
+						ma[1] = make_named_type("Json", nil, c.arena)
+						sub_t = make_named_type("Map", ma, c.arena)
+					}
+				}
 				st_emit(c, .GetVariantField, types.data(i64(bidx), nil))
 			}
 			st_emit(c, .StoreLocal, types.data(i64(f_slot), nil))
-			emit_pattern_match(c, fs, sub, f_slot, fail_lbl, bind_as_var)
+			if wp_sub, is_wp := sub.(ast.StWildcardPattern); is_wp && wp_sub.TypeFilter == nil && sub_t != nil {
+				bind_pattern_var(c, fs, wp_sub.Name, f_slot, bind_as_var, infer_static_type_qkey(c, fs, sub_t, nil), sub_t)
+			} else {
+				emit_pattern_match(c, fs, sub, f_slot, fail_lbl, bind_as_var)
+			}
 		}
 	}
 }

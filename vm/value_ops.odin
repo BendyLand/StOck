@@ -129,7 +129,7 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 			return mix_u64(transmute(u64)id)
 		case ^heap.Array, ^heap.ArrayBuffer, ^heap.Deque, ^heap.PriorityQueue,
 		     ^heap.StringBuilder, ^heap.Regex, ^heap.FileHandle, ^heap.ChildProcess,
-		     ^heap.Closure, ^heap.Cell, ^heap.Iterator:
+		     ^heap.Closure, ^heap.Cell, ^heap.Iterator, ^heap.NetSocket:
 			return mix_u64(transmute(u64)id)
 		}
 	}
@@ -193,8 +193,26 @@ compare_data_natural :: proc(vm: ^VM, a, b: types.Data, allocator: mem.Allocator
 				}
 			}
 			sa_st, is_sa := oa.(^heap.Struct)
-			_, is_sb := ob.(^heap.Struct)
+			sb_st, is_sb := ob.(^heap.Struct)
 			if is_sa && is_sb {
+				if sa_st.type_name == "Duration" && sb_st.type_name == "Duration" {
+					na_d, oka_n := heap.struct_get(sa_st, "nanos")
+					nb_d, okb_n := heap.struct_get(sb_st, "nanos")
+					if oka_n && okb_n {
+						na := utils.to_int(na_d.value)
+						nb := utils.to_int(nb_d.value)
+						return -1 if na < nb else (1 if na > nb else 0)
+					}
+				}
+				if sa_st.type_name == "DateTime" && sb_st.type_name == "DateTime" {
+					ta_d, oka_t := heap.struct_get(sa_st, "unixMillis")
+					tb_d, okb_t := heap.struct_get(sb_st, "unixMillis")
+					if oka_t && okb_t {
+						ta := utils.to_int(ta_d.value)
+						tb := utils.to_int(tb_d.value)
+						return -1 if ta < tb else (1 if ta > tb else 0)
+					}
+				}
 				if pc_cmp, has_c := lookup_method_pc(vm, sa_st.type_name, ".compareTo", ""); has_c {
 					pair := [2]types.Data{a, b}
 					if res, ok_c := invoke_pc_sync(vm, pc_cmp, nil, 0, pair[:], allocator); ok_c && res.kind == i64 {
@@ -223,6 +241,10 @@ eval_ordering_compare :: proc(vm: ^VM, ord: types.Data, a, b: types.Data, alloca
 				case "Ordering#Natural":
 					c := compare_data_natural(vm, a, b, allocator)
 					return c, !(vm.comptime_aborted || vm.test_failed)
+				case "Ordering#ULong":
+					ua := transmute(u64)utils.to_int(a.value)
+					ub := transmute(u64)utils.to_int(b.value)
+					return -1 if ua < ub else (1 if ua > ub else 0), true
 				case "Ordering#Reverse":
 					if len(v.fields) == 0 {
 						c := compare_data_natural(vm, a, b, allocator)
@@ -432,6 +454,69 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 	return false
 }
 
+format_duration_human_into :: proc(b: ^strings.Builder, nanos: i64) {
+	if nanos == 0 {
+		strings.write_string(b, "0s")
+		return
+	}
+	u: u64
+	if nanos < 0 {
+		strings.write_byte(b, '-')
+		u = ~transmute(u64)nanos + 1
+	} else {
+		u = transmute(u64)nanos
+	}
+	if u < 1_000 {
+		fmt.sbprintf(b, "%dns", u)
+		return
+	}
+	if u < 1_000_000 {
+		us := u / 1_000
+		rem := u % 1_000
+		if rem == 0 {
+			fmt.sbprintf(b, "%dus", us)
+		} else {
+			frac := fmt.tprintf("%03d", rem)
+			for len(frac) > 0 && frac[len(frac) - 1] == '0' do frac = frac[:len(frac) - 1]
+			fmt.sbprintf(b, "%d.%sus", us, frac)
+		}
+		return
+	}
+	if u < 1_000_000_000 {
+		ms := u / 1_000_000
+		rem := u % 1_000_000
+		if rem == 0 {
+			fmt.sbprintf(b, "%dms", ms)
+		} else {
+			frac := fmt.tprintf("%06d", rem)
+			for len(frac) > 0 && frac[len(frac) - 1] == '0' do frac = frac[:len(frac) - 1]
+			fmt.sbprintf(b, "%d.%sms", ms, frac)
+		}
+		return
+	}
+	days := u / 86_400_000_000_000
+	u %= 86_400_000_000_000
+	hours := u / 3_600_000_000_000
+	u %= 3_600_000_000_000
+	mins := u / 60_000_000_000
+	u %= 60_000_000_000
+	secs := u / 1_000_000_000
+	sub_ns := u % 1_000_000_000
+
+	if days > 0 do fmt.sbprintf(b, "%dd", days)
+	if hours > 0 do fmt.sbprintf(b, "%dh", hours)
+	if mins > 0 do fmt.sbprintf(b, "%dm", mins)
+	if secs > 0 || sub_ns > 0 || (days == 0 && hours == 0 && mins == 0) {
+		if sub_ns == 0 {
+			fmt.sbprintf(b, "%ds", secs)
+		} else {
+			frac := fmt.tprintf("%09d", sub_ns)
+			for len(frac) > 0 && frac[len(frac) - 1] == '0' do frac = frac[:len(frac) - 1]
+			fmt.sbprintf(b, "%d.%ss", secs, frac)
+		}
+	}
+}
+
 format_i64_into_buf :: #force_inline proc(buf: ^[24]u8, v: i64) -> string {
 	if v == 0 {
 		buf[23] = '0'
@@ -608,6 +693,12 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 			fmt.sbprint(b, ")")
 			return
 		case ^heap.Struct:
+			if x.type_name == "Duration" {
+				if nd, has_n := heap.struct_get(x, "nanos"); has_n {
+					format_duration_human_into(b, utils.to_int(nd.value))
+					return
+				}
+			}
 			if pc_addr, has_p := lookup_method_pc(vm, x.type_name, ".$get$toString", ""); has_p {
 				if custom, ok_c := eval_method_sync(vm, pc_addr, val, allocator); ok_c && custom.kind == string {
 					strings.write_string(b, utils.to_string(custom.value))
@@ -734,6 +825,17 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 			return
 		case ^heap.Iterator:
 			strings.write_string(b, "<iterator>")
+			return
+		case ^heap.NetSocket:
+			label := "TcpStream"
+			switch x.kind {
+			case .TcpStream:   label = "TcpStream"
+			case .TcpListener: label = "TcpListener"
+			case .UdpSocket:   label = "UdpSocket"
+			case .TlsStream:   label = "TcpStream(TLS)"
+			}
+			state_s := "closed" if x.closed else "open"
+			fmt.sbprintf(b, "%s(%s:%d, %s)", label, x.local_addr, x.local_port, state_s)
 			return
 		}
 	}

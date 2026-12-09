@@ -1260,8 +1260,10 @@
             <li class="sub"><a href="#string-methods"><code>String</code> Methods</a></li>
             <li class="sub"><a href="#char-methods"><code>Char</code> Methods</a></li>
             <li><a href="#mod-stringbuilder"><code>StringBuilder</code> <span class="nav-pkg">std.text</span></a></li>
-            <li><a href="#mod-bytes"><code>Bytes</code> <span class="nav-pkg">std.bytes</span></a></li>
+            <li><a href="#mod-bytes"><code>Bytes</code> &amp; <code>ULong</code> <span class="nav-pkg">std.bytes</span></a></li>
             <li><a href="#mod-regex"><code>Regex</code> <span class="nav-pkg">std.regex</span></a></li>
+            <li><a href="#mod-encoding"><code>Base64</code> &amp; <code>Url</code> <span class="nav-pkg">std.encoding</span></a></li>
+            <li><a href="#mod-json"><code>Json</code>, <code>Csv</code> &amp; <code>Toml</code> <span class="nav-pkg">std.json</span></a></li>
           </ul>
         </details>
 
@@ -1288,8 +1290,11 @@
             <li class="sub"><a href="#file-handle-methods"><code>File</code> Handle</a></li>
             <li><a href="#mod-stdio"><code>StdIn</code>, <code>StdOut</code>, <code>Console</code> <span class="nav-pkg">std.io</span></a></li>
             <li><a href="#mod-sys"><code>Sys</code> <span class="nav-pkg">std.os</span></a></li>
+            <li><a href="#mod-cli"><code>Cli</code> &amp; <code>Args</code> <span class="nav-pkg">std.cli</span></a></li>
             <li><a href="#mod-process"><code>Process</code> <span class="nav-pkg">std.process</span></a></li>
-            <li><a href="#mod-time"><code>Time</code> &amp; <code>DateTime</code> <span class="nav-pkg">std.time</span></a></li>
+            <li><a href="#mod-net"><code>Net</code> &amp; <code>Http</code> <span class="nav-pkg">std.net</span></a></li>
+            <li><a href="#mod-time"><code>Time</code>, <code>DateTime</code> &amp; <code>Duration</code> <span class="nav-pkg">std.time</span></a></li>
+            <li><a href="#mod-crypto"><code>Crypto</code> <span class="nav-pkg">std.crypto</span></a></li>
             <li><a href="#mod-math"><code>Math</code> <span class="nav-pkg">std.math</span></a></li>
             <li><a href="#mod-test"><code>@test</code> &amp; <code>Assert</code> <span class="nav-pkg">std.test</span></a></li>
             <li><a href="#overview">Runtime &amp; <code>comptime</code> Notes</a></li>
@@ -1805,12 +1810,14 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
           </div>
 
           <div class="cat-card">
-            <h4>Text, Binary &amp; Regex</h4>
-            <p>UTF-8 strings, builders, byte buffers &amp; regexes.</p>
+            <h4>Text, Binary, Data &amp; Regex</h4>
+            <p>UTF-8 strings, byte buffers, JSON/TOML/CSV, Base64, URLs &amp; regexes.</p>
             <div class="cat-links">
               <a class="method-chip" href="#mod-string">String &amp; Char</a>
               <a class="method-chip" href="#mod-stringbuilder">StringBuilder</a>
-              <a class="method-chip" href="#mod-bytes">Bytes</a>
+              <a class="method-chip" href="#mod-bytes">Bytes &amp; ULong</a>
+              <a class="method-chip" href="#mod-encoding">Base64 &amp; Url</a>
+              <a class="method-chip" href="#mod-json">Json / Csv / Toml</a>
               <a class="method-chip" href="#mod-regex">Regex</a>
             </div>
           </div>
@@ -1839,12 +1846,15 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
           </div>
 
           <div class="cat-card">
-            <h4>OS, Subprocesses, Time &amp; Tests</h4>
-            <p>CLI env, child commands, timers, math, and <code>@test</code>.</p>
+            <h4>Net, CLI, OS, Time, Crypto &amp; Tests</h4>
+            <p>TCP/TLS/UDP, HTTP, CLI specs, subprocesses, calendar math, crypto &amp; <code>@test</code>.</p>
             <div class="cat-links">
+              <a class="method-chip" href="#mod-net">Net &amp; Http</a>
+              <a class="method-chip" href="#mod-cli">Cli &amp; Args</a>
               <a class="method-chip" href="#mod-sys">Sys</a>
               <a class="method-chip" href="#mod-process">Process</a>
-              <a class="method-chip" href="#mod-time">Time &amp; DateTime</a>
+              <a class="method-chip" href="#mod-time">Time / DateTime / Duration</a>
+              <a class="method-chip" href="#mod-crypto">Crypto</a>
               <a class="method-chip" href="#mod-math">Math</a>
               <a class="method-chip" href="#mod-test">@test &amp; Assert</a>
             </div>
@@ -1853,7 +1863,7 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
 
         <!-- Collapsible Full Module Import Table (keeps upfront density low while remaining 1 click away) -->
         <details class="directory-drawer" id="module-directory-drawer">
-          <summary>All 14 Standard Library Import Paths &amp; Comptime Matrix</summary>
+          <summary>All 22 Standard Library Import Paths &amp; Comptime Matrix</summary>
       <section class="doc-section" id="module-index" data-skip-index="true">
         <div class="module-header">
           <div class="module-title-block">
@@ -1895,9 +1905,21 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
               </tr>
               <tr>
                 <td><code>std.bytes</code></td>
-                <td><a href="#mod-bytes"><code>Bytes</code></a></td>
+                <td><a href="#mod-bytes"><code>Bytes</code>, <code>ULong</code></a></td>
                 <td><span class="badge badge-comptime">Comptime &amp; .star</span></td>
-                <td>Dense <code>u8</code> buffer, hex/UTF-8 codecs, little &amp; big-endian binary I/O</td>
+                <td>Dense <code>u8</code> buffer, hex/Base64/UTF-8 codecs, <code>f32</code>/<code>f64</code> &amp; <code>u64</code> endian binary I/O</td>
+              </tr>
+              <tr>
+                <td><code>std.encoding</code></td>
+                <td><a href="#mod-encoding"><code>Base64</code>, <code>Url</code>, <code>ParsedUrl</code></a></td>
+                <td><span class="badge badge-comptime">Comptime-safe</span></td>
+                <td>RFC 4648 standard/URL-safe Base64 and RFC 3986 URL &amp; query-string parsing</td>
+              </tr>
+              <tr>
+                <td><code>std.json</code> / <code>std.csv</code> / <code>std.toml</code></td>
+                <td><a href="#mod-json"><code>Json</code>, <code>Csv</code>, <code>Toml</code></a></td>
+                <td><span class="badge badge-comptime">Comptime-safe</span></td>
+                <td>RFC 8259 JSON ADT &amp; typed <code>Json.decode[T]</code>, RFC 4180 CSV, and TOML v1.0</td>
               </tr>
               <tr>
                 <td><code>std.regex</code></td>
@@ -1948,10 +1970,28 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
                 <td>Blocking command execution with stdin/env and spawned piped child processes</td>
               </tr>
               <tr>
+                <td><code>std.cli</code></td>
+                <td><a href="#mod-cli"><code>Cli</code>, <code>Args</code>, <code>CliSpec</code>, <code>ParsedArgs</code></a></td>
+                <td><span class="badge badge-comptime">Spec Comptime-safe</span></td>
+                <td>Schemaless and declarative CLI parser with subcommands, validation, and <code>--help</code></td>
+              </tr>
+              <tr>
+                <td><code>std.net</code> / <code>std.http</code></td>
+                <td><a href="#mod-net"><code>Net</code>, <code>TcpStream</code>, <code>TcpListener</code>, <code>UdpSocket</code>, <code>Http</code>, <code>HttpResponse</code></a></td>
+                <td><span class="badge badge-runtime">Network I/O</span></td>
+                <td>DNS, TCP, pure-Odin TLS 1.3, UDP sockets, and HTTP/1.1 + HTTPS client returning <code>NetError</code></td>
+              </tr>
+              <tr>
                 <td><code>std.time</code></td>
-                <td><a href="#mod-time"><code>Time</code>, <code>DateTime</code></a></td>
-                <td><span class="badge badge-comptime">DateTime safe</span></td>
-                <td>Monotonic timers, benchmarking, Unix epoch clocks, sleeping, ISO-8601 dates</td>
+                <td><a href="#mod-time"><code>Time</code>, <code>DateTime</code>, <code>Duration</code></a></td>
+                <td><span class="badge badge-comptime">DateTime &amp; Duration safe</span></td>
+                <td>Monotonic timers, benchmarking, sleeping, <code>Duration</code> arithmetic, and ISO-8601 / pattern calendar math</td>
+              </tr>
+              <tr>
+                <td><code>std.crypto</code></td>
+                <td><a href="#mod-crypto"><code>Crypto</code></a></td>
+                <td><span class="badge badge-comptime">Digests Comptime-safe</span></td>
+                <td>OS CSPRNG, UUID v4, CRC32/Adler32, SHA-256/384/512, SHA3-256, BLAKE2b, BLAKE3, and HMAC</td>
               </tr>
               <tr>
                 <td><code>std.test</code></td>
@@ -2398,18 +2438,72 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
 
         <h3 class="subsection-title" id="bytes-endian">Little-Endian &amp; Big-Endian Binary Readers / Writers <a class="anchor-link" href="#bytes-endian">#</a></h3>
         <div class="api-grid">
-          <article class="api-card" id="bytes-read-int" data-name="Bytes.readU8 / readI8 / readU16LE / readU16BE / readI32LE / readI32BE / readI64LE / readI64BE / readF64LE / readF64BE" data-module="Bytes" data-aliases="readI16LE readI16BE readU32LE readU32BE">
+          <article class="api-card" id="bytes-read-int" data-name="Bytes.readU8 / readI8 / readU16LE / readU16BE / readI32LE / readI32BE / readI64LE / readI64BE / readU64LE / readU64BE / readF32LE / readF32BE / readF64LE / readF64BE" data-module="Bytes" data-aliases="readI16LE readI16BE readU32LE readU32BE readU64LE readU64BE readF32LE readF32BE ULong">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">b.</span><span class="fn-name">readU8</span>(off) / <span class="fn-name">readI8</span>(off) / <span class="fn-name">readU16LE</span> / <span class="fn-name">readU16BE</span> / <span class="fn-name">readI16LE</span> / <span class="fn-name">readI16BE</span> / <span class="fn-name">readU32LE</span> / <span class="fn-name">readU32BE</span> / <span class="fn-name">readI32LE</span> / <span class="fn-name">readI32BE</span> / <span class="fn-name">readI64LE</span> / <span class="fn-name">readI64BE</span>: <span class="fn-ret">Long</span> &nbsp;|&nbsp; <span class="fn-name">readF64LE</span> / <span class="fn-name">readF64BE</span>(off): <span class="fn-ret">Double</span></div>
+              <div class="api-sig"><span class="fn-owner">b.</span><span class="fn-name">readU8</span> / <span class="fn-name">readI8</span> / <span class="fn-name">readU16LE</span> / <span class="fn-name">readU16BE</span> / <span class="fn-name">readI16LE</span> / <span class="fn-name">readI16BE</span> / <span class="fn-name">readU32LE</span> / <span class="fn-name">readU32BE</span> / <span class="fn-name">readI32LE</span> / <span class="fn-name">readI32BE</span> / <span class="fn-name">readI64LE</span> / <span class="fn-name">readI64BE</span>: <span class="fn-ret">Long</span> &nbsp;|&nbsp; <span class="fn-name">readU64LE</span> / <span class="fn-name">readU64BE</span>: <span class="fn-ret">ULong</span> &nbsp;|&nbsp; <span class="fn-name">readF32LE</span> / <span class="fn-name">readF32BE</span> / <span class="fn-name">readF64LE</span> / <span class="fn-name">readF64BE</span>(off): <span class="fn-ret">Double</span></div>
             </div>
-            <p class="api-desc">Bounds-checked fixed-width integer and IEEE-754 binary64 readers at 0-based byte <code>off</code>.</p>
+            <p class="api-desc">Bounds-checked fixed-width signed/unsigned integer (including <code>ULong</code> <code>u64</code> literals like <code>0xFFFF_FFFF_FFFF_FFFFuL</code> via <code>ULong.compare</code>, <code>ULong.divide</code>, <code>ULong.remainder</code>, <code>ULong.ordering</code>, <code>.toUnsignedString</code>) and IEEE-754 <code>f32</code>/<code>f64</code> readers at byte <code>off</code>. Also supports <code>b.toBase64</code>, <code>b.toBase64Url</code>, and <code>Bytes.fromBase64(s)</code>.</p>
           </article>
 
-          <article class="api-card" id="bytes-write-int" data-name="Bytes.writeU8 / writeI8 / writeU16LE / writeU16BE / writeI32LE / writeI32BE / writeI64LE / writeI64BE / writeF64LE / writeF64BE" data-module="Bytes" data-aliases="writeI16LE writeI16BE writeU32LE writeU32BE">
+          <article class="api-card" id="bytes-write-int" data-name="Bytes.writeU8 / writeI8 / writeU16LE / writeU16BE / writeI32LE / writeI32BE / writeI64LE / writeI64BE / writeU64LE / writeU64BE / writeF32LE / writeF32BE / writeF64LE / writeF64BE" data-module="Bytes" data-aliases="writeI16LE writeI16BE writeU32LE writeU32BE writeU64LE writeU64BE writeF32LE writeF32BE">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">b.</span><span class="fn-name">writeU8</span> / <span class="fn-name">writeI8</span> / <span class="fn-name">writeU16LE</span> / <span class="fn-name">writeU16BE</span> / <span class="fn-name">writeI16LE</span> / <span class="fn-name">writeI16BE</span> / <span class="fn-name">writeU32LE</span> / <span class="fn-name">writeU32BE</span> / <span class="fn-name">writeI32LE</span> / <span class="fn-name">writeI32BE</span> / <span class="fn-name">writeI64LE</span> / <span class="fn-name">writeI64BE</span> / <span class="fn-name">writeF64LE</span> / <span class="fn-name">writeF64BE</span>(off, val): <span class="fn-ret">Unit</span></div>
+              <div class="api-sig"><span class="fn-owner">b.</span><span class="fn-name">writeU8</span> / <span class="fn-name">writeI8</span> / <span class="fn-name">writeU16LE</span> / <span class="fn-name">writeU16BE</span> / <span class="fn-name">writeI16LE</span> / <span class="fn-name">writeI16BE</span> / <span class="fn-name">writeU32LE</span> / <span class="fn-name">writeU32BE</span> / <span class="fn-name">writeI32LE</span> / <span class="fn-name">writeI32BE</span> / <span class="fn-name">writeI64LE</span> / <span class="fn-name">writeI64BE</span> / <span class="fn-name">writeU64LE</span> / <span class="fn-name">writeU64BE</span> / <span class="fn-name">writeF32LE</span> / <span class="fn-name">writeF32BE</span> / <span class="fn-name">writeF64LE</span> / <span class="fn-name">writeF64BE</span>(off, val): <span class="fn-ret">Unit</span></div>
             </div>
-            <p class="api-desc">Writes fixed-width little-endian or big-endian values into <code>b</code> starting at byte <code>off</code>.</p>
+            <p class="api-desc">Writes fixed-width little-endian or big-endian integers and 32-bit/64-bit IEEE-754 floats into <code>b</code> starting at byte <code>off</code>.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- MODULE: BASE64 & URL (std.encoding)                              -->
+      <!-- ================================================================ -->
+      <section class="doc-section" id="mod-encoding">
+        <div class="module-header">
+          <div class="module-title-block">
+            <h2><code>Base64</code> &amp; <code>Url</code> <a class="anchor-link" href="#mod-encoding">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.encoding.{Base64, Url}</code></div>
+          </div>
+          <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
+        </div>
+        <div class="api-grid">
+          <article class="api-card" id="base64-api" data-name="Base64.encode / encodeUrl / decode / decodeString / decodeUrl / decodeUrlString" data-module="Base64" data-aliases="toBase64 fromBase64">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Base64.</span><span class="fn-name">encode</span>(data) / <span class="fn-name">encodeUrl</span>(data[, padded]): <span class="fn-ret">String</span> &nbsp;|&nbsp; <span class="fn-name">decode</span> / <span class="fn-name">decodeUrl</span>(s): <span class="fn-ret">Result[Bytes, String]</span> &nbsp;|&nbsp; <span class="fn-name">decodeString</span>(s): <span class="fn-ret">Result[String, String]</span></div>
+            </div>
+            <p class="api-desc">RFC 4648 standard and URL-safe Base64 codecs for strings and <code>Bytes</code>.</p>
+          </article>
+          <article class="api-card" id="url-api" data-name="Url.encode / encodeForm / decode / decodeForm / encodeQuery / decodeQuery / parse" data-module="Url" data-aliases="ParsedUrl queryParams effectivePort">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Url.</span><span class="fn-name">encode</span> / <span class="fn-name">encodeForm</span>(s): <span class="fn-ret">String</span> &nbsp;|&nbsp; <span class="fn-name">decode</span> / <span class="fn-name">decodeForm</span>(s): <span class="fn-ret">Result[String, String]</span> &nbsp;|&nbsp; <span class="fn-name">encodeQuery</span>(m) / <span class="fn-name">decodeQuery</span>(qs) &nbsp;|&nbsp; <span class="fn-name">parse</span>(url): <span class="fn-ret">Result[ParsedUrl, String]</span></div>
+            </div>
+            <p class="api-desc">RFC 3986 percent-encoding, form-query serialization, and structured URL parsing (<code>.scheme</code>, <code>.userInfo</code>, <code>.host</code>, <code>.port</code>, <code>.effectivePort</code>, <code>.path</code>, <code>.query</code>, <code>.fragment</code>, <code>.origin</code>, <code>.queryParams</code>).</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- MODULE: JSON, CSV & TOML (std.json / std.csv / std.toml)         -->
+      <!-- ================================================================ -->
+      <section class="doc-section" id="mod-json">
+        <div class="module-header">
+          <div class="module-title-block">
+            <h2><code>Json</code>, <code>Csv</code> &amp; <code>Toml</code> <a class="anchor-link" href="#mod-json">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.json.Json</code> &middot; <code>import std.csv.Csv</code> &middot; <code>import std.toml.Toml</code></div>
+          </div>
+          <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
+        </div>
+        <div class="api-grid">
+          <article class="api-card" id="json-api" data-name="Json.parse / stringify / pretty / decode / obj / arr / Null / Bool / Num / Str / Arr / Obj" data-module="Json" data-aliases="Json.decode asString asInt asDouble asBool">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Json.</span><span class="fn-name">parse</span>(raw): <span class="fn-ret">Result[Json, String]</span> &nbsp;|&nbsp; <span class="fn-owner">Json.</span><span class="fn-name">decode</span>[T](rawOrJson): <span class="fn-ret">Result[T, String]</span> &nbsp;|&nbsp; <span class="fn-owner">Json.</span><span class="fn-name">stringify</span>(v) / <span class="fn-name">pretty</span>(v[, indent]): <span class="fn-ret">String</span></div>
+            </div>
+            <p class="api-desc">Strict RFC 8259 JSON parser (with UTF-16 surrogate pairs and <code>line:col</code> errors), pattern-matchable ADT (<code>Json.Null</code>, <code>Bool</code>, <code>Num</code>, <code>Str</code>, <code>Arr</code>, <code>Obj</code>), direct indexing <code>j("key")(0).asString</code>, <code>case class</code> serializer, and compile-time-typed <code>Json.decode[T]</code> decoder.</p>
+          </article>
+          <article class="api-card" id="csv-toml-api" data-name="Csv.parse / parseWithHeaders / format / formatWithHeaders / Toml.parse / parseMap / stringify" data-module="Csv" data-aliases="Toml.parse Toml.parseMap Toml.stringify">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Csv.</span><span class="fn-name">parse</span> / <span class="fn-name">parseWithHeaders</span>(s[, delim]) &nbsp;|&nbsp; <span class="fn-owner">Csv.</span><span class="fn-name">format</span> / <span class="fn-name">formatWithHeaders</span> &nbsp;|&nbsp; <span class="fn-owner">Toml.</span><span class="fn-name">parse</span>(s): <span class="fn-ret">Result[Json, String]</span> &nbsp;|&nbsp; <span class="fn-name">parseMap</span>(s) / <span class="fn-name">stringify</span>(v)</div>
+            </div>
+            <p class="api-desc">RFC 4180 CSV parser/formatter (handling quoted commas, <code>""</code> escapes, and newlines) and TOML v1.0 document parser (composable directly with <code>Json.decode[Config](Toml.parse(raw)?)</code>).</p>
           </article>
         </div>
       </section>
@@ -3103,15 +3197,63 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
       </section>
 
       <!-- ================================================================ -->
-      <!-- MODULE: TIME & DATETIME (std.time)                               -->
+      <!-- MODULE: CLI & ARGS (std.cli)                                     -->
+      <!-- ================================================================ -->
+      <section class="doc-section" id="mod-cli">
+        <div class="module-header">
+          <div class="module-title-block">
+            <h2><code>Cli</code> &amp; <code>Args</code> <a class="anchor-link" href="#mod-cli">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.cli.{Cli, Args}</code></div>
+          </div>
+          <div class="badges"><span class="badge badge-comptime">First-Party CLI Parser</span></div>
+        </div>
+        <div class="api-grid">
+          <article class="api-card" id="cli-spec-api" data-name="Cli.spec / Args.parse / Args.parseSys / CliSpec / ParsedArgs" data-module="Cli" data-aliases="flag option intOption doubleOption multiOption positional subcommand helpText hasFlag getIntOrElse">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Cli.</span><span class="fn-name">spec</span>(name[, desc]).<span class="fn-name">flag</span> / <span class="fn-name">option</span> / <span class="fn-name">intOption</span> / <span class="fn-name">multiOption</span> / <span class="fn-name">positional</span> / <span class="fn-name">subcommand</span>.<span class="fn-name">parse</span>(args): <span class="fn-ret">Result[ParsedArgs, String]</span></div>
+            </div>
+            <p class="api-desc">Declarative CLI parser supporting short flag clusters (<code>-vf</code>), <code>--key val</code> &amp; <code>--key=val</code>, typed options, repeatable options, subcommands, automatic <code>--help</code> / <code>--version</code> text, and schemaless <code>Args.parse(args)</code> / <code>Args.parseSys()</code>.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- MODULE: NET & HTTP (std.net / std.http)                          -->
+      <!-- ================================================================ -->
+      <section class="doc-section" id="mod-net">
+        <div class="module-header">
+          <div class="module-title-block">
+            <h2><code>Net</code> &amp; <code>Http</code> <a class="anchor-link" href="#mod-net">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.net.Net</code> &middot; <code>import std.http.Http</code> &middot; <code>import std.errors.NetError</code></div>
+          </div>
+          <div class="badges"><span class="badge badge-runtime">TCP / TLS 1.3 / UDP / HTTP</span></div>
+        </div>
+        <div class="api-grid">
+          <article class="api-card" id="net-sockets-api" data-name="Net.resolve / connect / connectTls / listen / bindUdp / TcpStream / TcpListener / UdpSocket" data-module="Net" data-aliases="NetError accept readLine write sendTo recvFrom setTimeoutMs">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Net.</span><span class="fn-name">resolve</span>(host) &nbsp;|&nbsp; <span class="fn-name">connect</span>(host, port[, timeoutMs]): <span class="fn-ret">Result[TcpStream, NetError]</span> &nbsp;|&nbsp; <span class="fn-name">connectTls</span>(host[, port]) &nbsp;|&nbsp; <span class="fn-name">listen</span>(addr): <span class="fn-ret">Result[TcpListener, NetError]</span> &nbsp;|&nbsp; <span class="fn-name">bindUdp</span>(addr): <span class="fn-ret">Result[UdpSocket, NetError]</span></div>
+            </div>
+            <p class="api-desc">Cross-platform DNS lookup, TCP streams &amp; listeners, pure-Odin TLS 1.3 client streams with system X.509 verification, and UDP datagram sockets producing typed <code>NetError</code>s.</p>
+          </article>
+          <article class="api-card" id="http-client-api" data-name="Http.get / post / postJson / put / putJson / patch / delete / head / request / HttpResponse" data-module="Http" data-aliases="HttpResponse status headers body json header">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Http.</span><span class="fn-name">get</span>(url[, headers, timeoutMs]) / <span class="fn-name">post</span>(url, body) / <span class="fn-name">postJson</span>(url, value) / <span class="fn-name">request</span>(...): <span class="fn-ret">Result[HttpResponse, NetError]</span></div>
+            </div>
+            <p class="api-desc">HTTP/1.1 &amp; HTTPS client with redirect following, <code>Transfer-Encoding: chunked</code> decoding, case-insensitive <code>resp.header(name)</code>, and <code>resp.json()</code> parsing.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- MODULE: TIME, DATETIME & DURATION (std.time)                     -->
       <!-- ================================================================ -->
       <section class="doc-section" id="mod-time">
         <div class="module-header">
           <div class="module-title-block">
-            <h2><code>Time</code> &amp; <code>DateTime</code> <a class="anchor-link" href="#mod-time">#</a></h2>
-            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.time.{Time, DateTime}</code> (also global <code>Time</code>, <code>DateTime</code>)</div>
+            <h2><code>Time</code>, <code>DateTime</code> &amp; <code>Duration</code> <a class="anchor-link" href="#mod-time">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.time.{Time, DateTime, Duration}</code> (also global <code>Time</code>, <code>DateTime</code>, <code>Duration</code>)</div>
           </div>
-          <div class="badges"><span class="badge badge-comptime">DateTime Comptime-safe</span></div>
+          <div class="badges"><span class="badge badge-comptime">DateTime &amp; Duration Comptime-safe</span></div>
         </div>
 
         <h3 class="subsection-title">Module <code>Time</code> — Clocks, Benchmarking &amp; Sleep</h3>
@@ -3148,7 +3290,43 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
               <div class="api-sig"><span class="fn-owner">dt.</span><span class="fn-name">year</span>, <span class="fn-name">month</span>, <span class="fn-name">day</span>, <span class="fn-name">hour</span>, <span class="fn-name">minute</span>, <span class="fn-name">second</span>, <span class="fn-name">millis</span>, <span class="fn-name">offsetMinutes</span>, <span class="fn-name">weekday</span>: <span class="fn-ret">Int</span> &nbsp;|&nbsp; <span class="fn-owner">dt.</span><span class="fn-name">unixMillis</span> / <span class="fn-name">unixSeconds</span>: <span class="fn-ret">Long</span> &nbsp;|&nbsp; <span class="fn-owner">dt.</span><span class="fn-name">toIso8601</span>: <span class="fn-ret">String</span></div>
               <div class="badges"><span class="badge badge-prop">Fields &amp; Format</span><span class="badge badge-comptime">Comptime-safe</span></div>
             </div>
-            <p class="api-desc">Calendar fields, epoch conversions, day-of-week (<code>0 = Sunday .. 6 = Saturday</code>), ISO-8601 formatting, and 8-field <code>case DateTime(...)</code> destructuring.</p>
+            <p class="api-desc">Calendar fields, epoch conversions, ISO <code>dayOfWeek</code> (<code>1..7</code>), <code>dayOfYear</code>, <code>isLeapYear</code>, calendar arithmetic (<code>dt + dur</code>, <code>dt2 - dt1</code>, <code>plusDays</code>, <code>plusMonths</code>, <code>plusYears</code> with leap-year clamping), custom <code>dt.format(pattern)</code>, and <code>DateTime.parseFormat(str, pattern)</code>.</p>
+          </article>
+
+          <article class="api-card" id="duration-api" data-name="Duration.ofNanos / ofMillis / ofSeconds / ofMinutes / ofHours / ofDays / parse / between / formatHuman / toIso8601" data-module="Duration" data-aliases="Duration Time.measureDuration toMillis toSeconds">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Duration.</span><span class="fn-name">ofMillis</span> / <span class="fn-name">ofSeconds</span> / <span class="fn-name">ofMinutes</span> / <span class="fn-name">ofHours</span> / <span class="fn-name">ofDays</span>(n) &nbsp;|&nbsp; <span class="fn-name">parse</span>("2h30m" | "PT1H30M"): <span class="fn-ret">Result[Duration, String]</span> &nbsp;|&nbsp; <code>d1 + d2</code>, <code>d * k</code>, <code>d1 &lt; d2</code></div>
+              <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
+            </div>
+            <p class="api-desc">Signed nanosecond-precision <code>Duration</code> with natural ordering (<code>&lt;</code>, <code>.sorted</code>), operator arithmetic, <code>Time.sleep(dur)</code>, <code>Time.measureDuration(fn)</code>, ISO-8601 output, and human formatting.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- MODULE: CRYPTO (std.crypto)                                      -->
+      <!-- ================================================================ -->
+      <section class="doc-section" id="mod-crypto">
+        <div class="module-header">
+          <div class="module-title-block">
+            <h2><code>Crypto</code> <a class="anchor-link" href="#mod-crypto">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.crypto.Crypto</code></div>
+          </div>
+          <div class="badges"><span class="badge badge-comptime">Digests Comptime-safe</span></div>
+        </div>
+        <div class="api-grid">
+          <article class="api-card" id="crypto-digests-api" data-name="Crypto.sha256 / sha384 / sha512 / sha3_256 / blake2b / blake3 / blake3Keyed / hmacSha256 / hmac / crc32 / adler32 / constantTimeEquals" data-module="Crypto" data-aliases="sha256Bytes blake3Bytes hmacSha512 crc32Hex">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Crypto.</span><span class="fn-name">sha256</span> / <span class="fn-name">sha512</span> / <span class="fn-name">sha3_256</span> / <span class="fn-name">blake2b</span> / <span class="fn-name">blake3</span>(data[, outBytes]) &nbsp;|&nbsp; <span class="fn-name">hmacSha256</span>(key, msg) &nbsp;|&nbsp; <span class="fn-name">crc32</span> / <span class="fn-name">adler32</span>(data) &nbsp;|&nbsp; <span class="fn-name">constantTimeEquals</span>(a, b)</div>
+            </div>
+            <p class="api-desc">Pure-Odin cryptographic hash digests (with <code>*Bytes</code> raw variants and BLAKE3 extendable XOF + keyed MAC), HMACs, checksums, and constant-time secret comparison.</p>
+          </article>
+          <article class="api-card" id="crypto-rand-api" data-name="Crypto.randomBytes / randomHex / randomInt / randomUuid" data-module="Crypto" data-aliases="uuid4 csprng">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Crypto.</span><span class="fn-name">randomBytes</span>(n): <span class="fn-ret">Bytes</span> &nbsp;|&nbsp; <span class="fn-name">randomHex</span>(n): <span class="fn-ret">String</span> &nbsp;|&nbsp; <span class="fn-name">randomInt</span>(bound | lo, hi): <span class="fn-ret">Int</span> &nbsp;|&nbsp; <span class="fn-name">randomUuid</span>(): <span class="fn-ret">String</span></div>
+              <div class="badges"><span class="badge badge-runtime">OS CSPRNG</span></div>
+            </div>
+            <p class="api-desc">Cryptographically secure OS random bytes, hex tokens, rejection-sampled integers, and RFC 4122 v4 UUIDs.</p>
           </article>
         </div>
       </section>

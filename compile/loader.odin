@@ -911,7 +911,8 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			}
 
 			// 0. Built-in virtual stdlib imports
-			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/iter" || imp.Path == "std/ordering" || imp.Path == "std/errors" || imp.Path == "std/result" || imp.Path == "std/text" {
+			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/iter" || imp.Path == "std/ordering" ||
+			   imp.Path == "std/errors" || imp.Path == "std/result" || imp.Path == "std/text" || imp.Path == "std/encoding" {
 				for sel in imp.Selectors {
 					if !sel.IsWildcard && sel.LocalName != "_" {
 						lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
@@ -922,29 +923,57 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				}
 				continue
 			}
-			if imp.Path == "Path" || imp.Path == "std/path" ||
-			   imp.Path == "Fs" || imp.Path == "std/fs" ||
-			   imp.Path == "Regex" || imp.Path == "std/regex" ||
-			   imp.Path == "Sys" || imp.Path == "std/os" || imp.Path == "std/sys" ||
-			   imp.Path == "Process" || imp.Path == "std/process" ||
-			   imp.Path == "Time" || imp.Path == "std/time" ||
+			if imp.Path == "Path" || imp.Path == "std/path" || imp.Path == "std/path/Path" ||
+			   imp.Path == "Fs" || imp.Path == "std/fs" || imp.Path == "std/fs/Fs" ||
+			   imp.Path == "Regex" || imp.Path == "std/regex" || imp.Path == "std/regex/Regex" ||
+			   imp.Path == "Sys" || imp.Path == "std/os" || imp.Path == "std/os/Sys" || imp.Path == "std/sys" || imp.Path == "std/sys/Sys" ||
+			   imp.Path == "Process" || imp.Path == "std/process" || imp.Path == "std/process/Process" ||
+			   imp.Path == "Time" || imp.Path == "std/time" || imp.Path == "std/time/Time" ||
+			   imp.Path == "Crypto" || imp.Path == "std/crypto" || imp.Path == "std/crypto/Crypto" ||
+			   imp.Path == "Base64" || imp.Path == "std/base64" || imp.Path == "std/encoding/Base64" ||
+			   imp.Path == "Url" || imp.Path == "std/url" || imp.Path == "std/encoding/Url" ||
+			   imp.Path == "Json" || imp.Path == "std/json" || imp.Path == "std/json/Json" || imp.Path == "std/encoding/Json" ||
+			   imp.Path == "Csv" || imp.Path == "std/csv" || imp.Path == "std/csv/Csv" || imp.Path == "std/encoding/Csv" ||
+			   imp.Path == "Toml" || imp.Path == "std/toml" || imp.Path == "std/toml/Toml" || imp.Path == "std/encoding/Toml" ||
+			   imp.Path == "Cli" || imp.Path == "Args" || imp.Path == "std/cli" || imp.Path == "std/cli/Cli" || imp.Path == "std/cli/Args" ||
+			   imp.Path == "Net" || imp.Path == "std/net" || imp.Path == "std/net/Net" ||
+			   imp.Path == "Http" || imp.Path == "std/http" || imp.Path == "std/http/Http" ||
 			   imp.Path == "Assert" || imp.Path == "std/test" || imp.Path == "std/test/Assert" {
 				canon_mod := "Path"
 				default_alias := "Path"
 				switch imp.Path {
-				case "Path":            canon_mod = "Path";    default_alias = "Path"
+				case "Path", "std/path/Path": canon_mod = "Path"; default_alias = "Path"
 				case "std/path":        canon_mod = "Path";    default_alias = "path"
-				case "Fs":              canon_mod = "Fs";      default_alias = "Fs"
+				case "Fs", "std/fs/Fs": canon_mod = "Fs";      default_alias = "Fs"
 				case "std/fs":          canon_mod = "Fs";      default_alias = "fs"
-				case "Regex":           canon_mod = "Regex";   default_alias = "Regex"
+				case "Regex", "std/regex/Regex": canon_mod = "Regex"; default_alias = "Regex"
 				case "std/regex":       canon_mod = "Regex";   default_alias = "regex"
-				case "Sys":             canon_mod = "Sys";     default_alias = "Sys"
+				case "Sys", "std/os/Sys", "std/sys/Sys": canon_mod = "Sys"; default_alias = "Sys"
 				case "std/os":          canon_mod = "Sys";     default_alias = "os"
 				case "std/sys":         canon_mod = "Sys";     default_alias = "sys"
-				case "Process":         canon_mod = "Process"; default_alias = "Process"
+				case "Process", "std/process/Process": canon_mod = "Process"; default_alias = "Process"
 				case "std/process":     canon_mod = "Process"; default_alias = "process"
-				case "Time":            canon_mod = "Time";    default_alias = "Time"
+				case "Time", "std/time/Time": canon_mod = "Time"; default_alias = "Time"
 				case "std/time":        canon_mod = "Time";    default_alias = "time"
+				case "Crypto", "std/crypto/Crypto": canon_mod = "Crypto"; default_alias = "Crypto"
+				case "std/crypto":      canon_mod = "Crypto";  default_alias = "crypto"
+				case "Base64", "std/encoding/Base64": canon_mod = "Base64"; default_alias = "Base64"
+				case "std/base64":      canon_mod = "Base64";  default_alias = "base64"
+				case "Url", "std/encoding/Url": canon_mod = "Url"; default_alias = "Url"
+				case "std/url":         canon_mod = "Url";     default_alias = "url"
+				case "Json", "std/json/Json", "std/encoding/Json": canon_mod = "Json"; default_alias = "Json"
+				case "std/json":        canon_mod = "Json";    default_alias = "json"
+				case "Csv", "std/csv/Csv", "std/encoding/Csv": canon_mod = "Csv"; default_alias = "Csv"
+				case "std/csv":         canon_mod = "Csv";     default_alias = "csv"
+				case "Toml", "std/toml/Toml", "std/encoding/Toml": canon_mod = "Toml"; default_alias = "Toml"
+				case "std/toml":        canon_mod = "Toml";    default_alias = "toml"
+				case "Cli", "std/cli/Cli": canon_mod = "Cli";  default_alias = "Cli"
+				case "Args", "std/cli/Args": canon_mod = "Args"; default_alias = "Args"
+				case "std/cli":         canon_mod = "Cli";     default_alias = "cli"
+				case "Net", "std/net/Net": canon_mod = "Net";  default_alias = "Net"
+				case "std/net":         canon_mod = "Net";     default_alias = "net"
+				case "Http", "std/http/Http": canon_mod = "Http"; default_alias = "Http"
+				case "std/http":        canon_mod = "Http";    default_alias = "http"
 				case "Assert", "std/test/Assert": canon_mod = "Assert"; default_alias = "Assert"
 				case "std/test":        canon_mod = "Assert";  default_alias = "test"
 				}
@@ -959,7 +988,10 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 								append(&lf.imports.using_owners, owner_tag)
 							}
 						} else if sel.LocalName != "_" {
-							if sel.OrigName == canon_mod || sel.OrigName == "SeekFrom" || sel.OrigName == "DateTime" {
+							if sel.OrigName == canon_mod || sel.OrigName == "SeekFrom" ||
+							   sel.OrigName == "DateTime" || sel.OrigName == "Duration" ||
+							   sel.OrigName == "Args" || sel.OrigName == "Cli" ||
+							   sel.OrigName == "NetError" || sel.OrigName == "IoError" {
 								lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
 									pkg_id    = "$builtin$",
 									orig_name = sel.OrigName,
@@ -1002,7 +1034,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				}
 				continue
 			}
-			if imp.Path == "Bytes" || imp.Path == "std/bytes" {
+			if imp.Path == "Bytes" || imp.Path == "std/bytes" || imp.Path == "std/bytes/Bytes" {
 				if imp.IsUsing || len(imp.Selectors) > 0 {
 					register_owner_member_import(&lf.imports, "Bytes#Module", imp)
 				} else {
@@ -1029,6 +1061,8 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			   imp.Path == "Ordering" || imp.Path == "std/collections/Ordering" || imp.Path == "std/ordering/Ordering" ||
 			   imp.Path == "StringBuilder" || imp.Path == "std/text/StringBuilder" ||
 			   imp.Path == "DateTime" || imp.Path == "std/time/DateTime" ||
+			   imp.Path == "Duration" || imp.Path == "std/time/Duration" ||
+			   imp.Path == "ULong" || imp.Path == "std/math/ULong" ||
 			   imp.Path == "SeekFrom" || imp.Path == "std/fs/SeekFrom" ||
 			   imp.Path == "IoError" || imp.Path == "std/errors/IoError" ||
 			   imp.Path == "NetError" || imp.Path == "std/errors/NetError" {
@@ -1048,7 +1082,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				}
 				continue
 			}
-			is_virtual_math := imp.Path == "Math" || imp.Path == "std/math"
+			is_virtual_math := imp.Path == "Math" || imp.Path == "std/math" || imp.Path == "std/math/Math"
 			if !is_virtual_math && imp.Path == "math" && !unit_declares_enum_or_object(unit, "math") {
 				if _, _, _, has_disk_math := try_resolve_import_location(fp, unit.dir_path, imp.Path, imp.Line, arena); !has_disk_math {
 					is_virtual_math = true

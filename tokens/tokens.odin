@@ -801,6 +801,11 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 						i += 1
 						col += 1
 					}
+					if (peek(source, i) == 'u' || peek(source, i) == 'U') &&
+					   (!is_alnum(peek(source, i + 1)) || ((peek(source, i + 1) == 'L' || peek(source, i + 1) == 'l') && !is_alnum(peek(source, i + 2)))) {
+						i += 1
+						col += 1
+					}
 					if peek(source, i) == 'L' || peek(source, i) == 'l' {
 						i += 1
 						col += 1
@@ -809,6 +814,11 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 					i += 1
 					col += 1
 					for peek(source, i) == '0' || peek(source, i) == '1' || peek(source, i) == '_' {
+						i += 1
+						col += 1
+					}
+					if (peek(source, i) == 'u' || peek(source, i) == 'U') &&
+					   (!is_alnum(peek(source, i + 1)) || ((peek(source, i + 1) == 'L' || peek(source, i + 1) == 'l') && !is_alnum(peek(source, i + 2)))) {
 						i += 1
 						col += 1
 					}
@@ -847,9 +857,16 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 							}
 						}
 					}
-					if !is_float && (peek(source, i) == 'L' || peek(source, i) == 'l') {
-						i += 1
-						col += 1
+					if !is_float {
+						if (peek(source, i) == 'u' || peek(source, i) == 'U') &&
+						   (!is_alnum(peek(source, i + 1)) || ((peek(source, i + 1) == 'L' || peek(source, i + 1) == 'l') && !is_alnum(peek(source, i + 2)))) {
+							i += 1
+							col += 1
+						}
+						if peek(source, i) == 'L' || peek(source, i) == 'l' {
+							i += 1
+							col += 1
+						}
 					}
 				}
 				lexeme := source[start:i]

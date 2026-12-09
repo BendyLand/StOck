@@ -2,6 +2,7 @@ package vm
 
 import "core:fmt"
 import "core:mem"
+import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -75,6 +76,140 @@ decode_hex_bytes :: proc(vm: ^VM, hex_in: string, allocator: mem.Allocator) -> t
 	return alloc_ok_variant(vm, make_bytes_from_slice(vm, raw))
 }
 
+@(rodata)
+B64_STD_LUT := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+@(rodata)
+B64_URL_LUT := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+encode_base64_bytes :: proc(raw: []u8, url_safe: bool, padded: bool, allocator: mem.Allocator) -> string {
+	if len(raw) == 0 {
+		return ""
+	}
+	lut := B64_URL_LUT if url_safe else B64_STD_LUT
+	full_groups := len(raw) / 3
+	rem := len(raw) % 3
+	out_cap := full_groups * 4 + (4 if (rem > 0 && padded) else (rem + 1 if rem > 0 else 0))
+	out := make([]u8, out_cap, allocator)
+	wi := 0
+	ri := 0
+	for _ in 0 ..< full_groups {
+		b0 := u32(raw[ri])
+		b1 := u32(raw[ri + 1])
+		b2 := u32(raw[ri + 2])
+		v := (b0 << 16) | (b1 << 8) | b2
+		out[wi] = lut[(v >> 18) & 0x3F]
+		out[wi + 1] = lut[(v >> 12) & 0x3F]
+		out[wi + 2] = lut[(v >> 6) & 0x3F]
+		out[wi + 3] = lut[v & 0x3F]
+		ri += 3
+		wi += 4
+	}
+	if rem == 1 {
+		b0 := u32(raw[ri])
+		out[wi] = lut[(b0 >> 2) & 0x3F]
+		out[wi + 1] = lut[(b0 << 4) & 0x3F]
+		wi += 2
+		if padded {
+			out[wi] = '='
+			out[wi + 1] = '='
+			wi += 2
+		}
+	} else if rem == 2 {
+		b0 := u32(raw[ri])
+		b1 := u32(raw[ri + 1])
+		v := (b0 << 8) | b1
+		out[wi] = lut[(v >> 10) & 0x3F]
+		out[wi + 1] = lut[(v >> 4) & 0x3F]
+		out[wi + 2] = lut[(v << 2) & 0x3F]
+		wi += 3
+		if padded {
+			out[wi] = '='
+			wi += 1
+		}
+	}
+	return string(out[:wi])
+}
+
+b64_sextet :: #force_inline proc(ch: u8) -> (u32, bool) {
+	if ch >= 'A' && ch <= 'Z' do return u32(ch - 'A'), true
+	if ch >= 'a' && ch <= 'z' do return u32(ch - 'a' + 26), true
+	if ch >= '0' && ch <= '9' do return u32(ch - '0' + 52), true
+	if ch == '+' || ch == '-' do return 62, true
+	if ch == '/' || ch == '_' do return 63, true
+	return 0, false
+}
+
+decode_base64_raw :: proc(input: string, allocator: mem.Allocator) -> ([]u8, string, bool) {
+	// Strip ASCII whitespace (`\r`, `\n`, `' '`, `'\t'`)
+	clean := make([dynamic]u8, 0, len(input), allocator)
+	for i in 0 ..< len(input) {
+		ch := input[i]
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			continue
+		}
+		append(&clean, ch)
+	}
+	n := len(clean)
+	if n == 0 {
+		return nil, "", true
+	}
+	pad := 0
+	for n > 0 && clean[n - 1] == '=' {
+		pad += 1
+		n -= 1
+	}
+	if pad > 2 {
+		return nil, "Invalid Base64 padding", false
+	}
+	if pad > 0 && ((n + pad) % 4 != 0) {
+		return nil, "Invalid padded Base64 length", false
+	}
+	rem := n % 4
+	if rem == 1 {
+		return nil, "Invalid Base64 input length", false
+	}
+
+	out_len := (n / 4) * 3 + (1 if rem == 2 else (2 if rem == 3 else 0))
+	out := make([]u8, out_len, allocator)
+	wi := 0
+	ri := 0
+	for ri + 4 <= n {
+		s0, ok0 := b64_sextet(clean[ri])
+		s1, ok1 := b64_sextet(clean[ri + 1])
+		s2, ok2 := b64_sextet(clean[ri + 2])
+		s3, ok3 := b64_sextet(clean[ri + 3])
+		if !ok0 || !ok1 || !ok2 || !ok3 {
+			return nil, "Invalid character in Base64 string", false
+		}
+		v := (s0 << 18) | (s1 << 12) | (s2 << 6) | s3
+		out[wi] = u8((v >> 16) & 0xFF)
+		out[wi + 1] = u8((v >> 8) & 0xFF)
+		out[wi + 2] = u8(v & 0xFF)
+		ri += 4
+		wi += 3
+	}
+	if rem == 2 {
+		s0, ok0 := b64_sextet(clean[ri])
+		s1, ok1 := b64_sextet(clean[ri + 1])
+		if !ok0 || !ok1 {
+			return nil, "Invalid character in Base64 string", false
+		}
+		v := (s0 << 6) | s1
+		out[wi] = u8((v >> 4) & 0xFF)
+	} else if rem == 3 {
+		s0, ok0 := b64_sextet(clean[ri])
+		s1, ok1 := b64_sextet(clean[ri + 1])
+		s2, ok2 := b64_sextet(clean[ri + 2])
+		if !ok0 || !ok1 || !ok2 {
+			return nil, "Invalid character in Base64 string", false
+		}
+		v := (s0 << 12) | (s1 << 6) | s2
+		out[wi] = u8((v >> 10) & 0xFF)
+		out[wi + 1] = u8((v >> 2) & 0xFF)
+	}
+	return out, "", true
+}
+
 handle_bytes_module_get_member :: proc(vm: ^VM, member: string, allocator: mem.Allocator) -> bool {
 	switch member {
 	case "empty":
@@ -139,6 +274,14 @@ handle_bytes_module_invoke :: proc(
 		case "fromHex":
 			push(vm, decode_hex_bytes(vm, utils.to_string(args[0].value), allocator))
 			return false
+		case "fromBase64":
+			decoded, err_msg, ok_b := decode_base64_raw(utils.to_string(args[0].value), allocator)
+			if !ok_b {
+				push(vm, alloc_err_variant(vm, types.Data{kind = string, value = err_msg}))
+			} else {
+				push(vm, alloc_ok_variant(vm, make_bytes_from_slice(vm, decoded)))
+			}
+			return false
 		}
 	}
 
@@ -176,6 +319,10 @@ eval_bytes_property :: proc(
 		return types.data(len(b) > 0, nil), true
 	case "toHex":
 		return types.Data{kind = string, value = encode_bytes_hex(b[:], allocator)}, true
+	case "toBase64":
+		return types.Data{kind = string, value = encode_base64_bytes(b[:], false, true, allocator)}, true
+	case "toBase64Url":
+		return types.Data{kind = string, value = encode_base64_bytes(b[:], true, false, allocator)}, true
 	case "asString", "toUtf8":
 		return types.Data{kind = string, value = strings.clone_from_bytes(b[:], allocator)}, true
 	case "decodeUtf8":
@@ -304,7 +451,7 @@ handle_bytes_invoke_method :: proc(
 
 	if arity == 1 {
 		switch method_name {
-		case "apply":
+		case "apply", "get":
 			idx := int(utils.to_int(args[0].value))
 			assert_msg(idx >= 0 && idx < len(b), "Bytes index out of bounds", vm, allocator)
 			push(vm, types.data(i64(b[idx]), nil))
@@ -413,15 +560,25 @@ handle_bytes_invoke_method :: proc(
 			check_bytes_span(b, off, 4, vm, allocator)
 			push(vm, types.data(i64(transmute(i32)read_u32_be(b[off : off + 4])), nil))
 			return false
-		case "readI64LE":
+		case "readI64LE", "readU64LE":
 			off := int(utils.to_int(args[0].value))
 			check_bytes_span(b, off, 8, vm, allocator)
 			push(vm, types.data(transmute(i64)read_u64_le(b[off : off + 8]), nil))
 			return false
-		case "readI64BE":
+		case "readI64BE", "readU64BE":
 			off := int(utils.to_int(args[0].value))
 			check_bytes_span(b, off, 8, vm, allocator)
 			push(vm, types.data(transmute(i64)read_u64_be(b[off : off + 8]), nil))
+			return false
+		case "readF32LE":
+			off := int(utils.to_int(args[0].value))
+			check_bytes_span(b, off, 4, vm, allocator)
+			push(vm, types.data(f64(transmute(f32)read_u32_le(b[off : off + 4])), nil))
+			return false
+		case "readF32BE":
+			off := int(utils.to_int(args[0].value))
+			check_bytes_span(b, off, 4, vm, allocator)
+			push(vm, types.data(f64(transmute(f32)read_u32_be(b[off : off + 4])), nil))
 			return false
 		case "readF64LE":
 			off := int(utils.to_int(args[0].value))
@@ -444,19 +601,19 @@ handle_bytes_invoke_method :: proc(
 			assert_msg(start_i >= 0 && end_i >= start_i && end_i <= len(b), "Bytes.slice out of bounds", vm, allocator)
 			push(vm, make_bytes_from_slice(vm, b[start_i:end_i]))
 			return false
-		case "writeU8":
+		case "writeU8", "writeI8", "set", "update":
 			off := int(utils.to_int(args[0].value))
 			check_bytes_span(b, off, 1, vm, allocator)
 			b[off] = coerce_byte_val(args[1])
 			push(vm, types.data(nil, nil))
 			return false
-		case "writeU16LE":
+		case "writeU16LE", "writeI16LE":
 			off := int(utils.to_int(args[0].value))
 			check_bytes_span(b, off, 2, vm, allocator)
 			write_u16_le(b[off : off + 2], u16(utils.to_int(args[1].value) & 0xFFFF))
 			push(vm, types.data(nil, nil))
 			return false
-		case "writeU16BE":
+		case "writeU16BE", "writeI16BE":
 			off := int(utils.to_int(args[0].value))
 			check_bytes_span(b, off, 2, vm, allocator)
 			write_u16_be(b[off : off + 2], u16(utils.to_int(args[1].value) & 0xFFFF))
@@ -474,16 +631,28 @@ handle_bytes_invoke_method :: proc(
 			write_u32_be(b[off : off + 4], u32(transmute(u64)utils.to_int(args[1].value) & 0xFFFFFFFF))
 			push(vm, types.data(nil, nil))
 			return false
-		case "writeI64LE":
+		case "writeI64LE", "writeU64LE":
 			off := int(utils.to_int(args[0].value))
 			check_bytes_span(b, off, 8, vm, allocator)
 			write_u64_le(b[off : off + 8], transmute(u64)utils.to_int(args[1].value))
 			push(vm, types.data(nil, nil))
 			return false
-		case "writeI64BE":
+		case "writeI64BE", "writeU64BE":
 			off := int(utils.to_int(args[0].value))
 			check_bytes_span(b, off, 8, vm, allocator)
 			write_u64_be(b[off : off + 8], transmute(u64)utils.to_int(args[1].value))
+			push(vm, types.data(nil, nil))
+			return false
+		case "writeF32LE":
+			off := int(utils.to_int(args[0].value))
+			check_bytes_span(b, off, 4, vm, allocator)
+			write_u32_le(b[off : off + 4], transmute(u32)f32(to_math_f64(args[1])))
+			push(vm, types.data(nil, nil))
+			return false
+		case "writeF32BE":
+			off := int(utils.to_int(args[0].value))
+			check_bytes_span(b, off, 4, vm, allocator)
+			write_u32_be(b[off : off + 4], transmute(u32)f32(to_math_f64(args[1])))
 			push(vm, types.data(nil, nil))
 			return false
 		case "writeF64LE":
@@ -502,5 +671,205 @@ handle_bytes_invoke_method :: proc(
 	}
 
 	fmt.eprintfln("Unknown Bytes method: %s/%d", method_name, arity)
+	vm_fatal_exit(vm)
+}
+
+// ============================================================================
+// Unsigned 64-Bit `ULong` (`u64`) Companion Module & Helpers
+// ============================================================================
+
+format_u64_radix :: proc(v: u64, radix: int, allocator: mem.Allocator) -> string {
+	digits := "0123456789abcdefghijklmnopqrstuvwxyz"
+	base := u64(clamp(radix, 2, 36))
+	if v == 0 {
+		return "0"
+	}
+	buf: [68]u8
+	pos := len(buf)
+	cur := v
+	for cur > 0 {
+		pos -= 1
+		buf[pos] = digits[cur % base]
+		cur /= base
+	}
+	return strings.clone(string(buf[pos:]), allocator)
+}
+
+parse_u64_string :: proc(raw: string, radix: int) -> (u64, bool) {
+	s := strings.trim_space(raw)
+	if len(s) == 0 || s[0] == '-' {
+		return 0, false
+	}
+	if s[0] == '+' {
+		s = s[1:]
+	}
+	if len(s) >= 2 && s[len(s) - 1] == 'L' || (len(s) >= 2 && s[len(s) - 1] == 'l') {
+		s = s[:len(s) - 1]
+	}
+	if len(s) >= 2 && (s[len(s) - 1] == 'u' || s[len(s) - 1] == 'U') {
+		s = s[:len(s) - 1]
+	}
+	eff_base := radix
+	if radix == 10 && len(s) > 2 && s[0] == '0' {
+		if s[1] == 'x' || s[1] == 'X' {
+			eff_base = 16
+			s = s[2:]
+		} else if s[1] == 'b' || s[1] == 'B' {
+			eff_base = 2
+			s = s[2:]
+		}
+	}
+	if len(s) == 0 {
+		return 0, false
+	}
+	return strconv.parse_u64_of_base(s, eff_base)
+}
+
+coerce_to_u64 :: proc(vm: ^VM, d: types.Data, allocator: mem.Allocator) -> (u64, bool) {
+	switch v in d.value {
+	case i64:
+		return transmute(u64)v, true
+	case f64:
+		if v < 0.0 || v >= 18446744073709551616.0 {
+			return 0, false
+		}
+		return u64(v), true
+	case rune:
+		if v < 0 do return 0, false
+		return u64(v), true
+	case string:
+		return parse_u64_string(v, 10)
+	case nil, bool, types.ref:
+		return 0, false
+	}
+	return 0, false
+}
+
+handle_ulong_module_get_member :: proc(vm: ^VM, member: string) -> bool {
+	switch member {
+	case "MaxValue", "MAX_VALUE":
+		push(vm, types.data(transmute(i64)u64(0xFFFF_FFFF_FFFF_FFFF), nil))
+		return false
+	case "MinValue", "MIN_VALUE":
+		push(vm, types.data(i64(0), nil))
+		return false
+	case "ordering":
+		push(vm, alloc_variant_0(vm, "Ordering#ULong"))
+		return false
+	case "toString":
+		push(vm, types.Data{kind = string, value = "ULong"})
+		return false
+	}
+	fmt.eprintfln("Unknown ULong member '%s'", member)
+	vm_fatal_exit(vm)
+}
+
+handle_ulong_module_invoke :: proc(
+	vm: ^VM,
+	method_name: string,
+	arity: int,
+	allocator: mem.Allocator,
+) -> bool {
+	args_buf: [8]types.Data
+	_, args := pop_call_args(vm, arity, &args_buf, allocator)
+
+	if arity == 0 {
+		return handle_ulong_module_get_member(vm, method_name)
+	}
+	if arity == 1 {
+		switch method_name {
+		case "of", "apply", "fromBits":
+			push(vm, types.data(utils.to_int(args[0].value), nil))
+			return false
+		case "toString":
+			u := transmute(u64)utils.to_int(args[0].value)
+			push(vm, types.Data{kind = string, value = format_u64_radix(u, 10, allocator)})
+			return false
+		case "toHex", "toHexString":
+			u := transmute(u64)utils.to_int(args[0].value)
+			push(vm, types.Data{kind = string, value = format_u64_radix(u, 16, allocator)})
+			return false
+		case "toDouble":
+			u := transmute(u64)utils.to_int(args[0].value)
+			push(vm, types.data(f64(u), nil))
+			return false
+		case "parse":
+			u, ok := parse_u64_string(utils.to_string(args[0].value), 10)
+			if !ok {
+				push(vm, alloc_err_variant(vm, types.Data{kind = string, value = "Invalid ULong string"}))
+			} else {
+				push(vm, alloc_ok_variant(vm, types.data(transmute(i64)u, nil)))
+			}
+			return false
+		case "parseOpt":
+			u, ok := parse_u64_string(utils.to_string(args[0].value), 10)
+			if !ok {
+				push(vm, alloc_none_variant(vm))
+			} else {
+				push(vm, alloc_some_variant(vm, types.data(transmute(i64)u, nil)))
+			}
+			return false
+		}
+	}
+	if arity == 2 {
+		switch method_name {
+		case "compare":
+			ua := transmute(u64)utils.to_int(args[0].value)
+			ub := transmute(u64)utils.to_int(args[1].value)
+			cmp: i64 = -1 if ua < ub else (1 if ua > ub else 0)
+			push(vm, types.data(cmp, nil))
+			return false
+		case "lt":
+			ua := transmute(u64)utils.to_int(args[0].value)
+			ub := transmute(u64)utils.to_int(args[1].value)
+			push(vm, types.data(ua < ub, nil))
+			return false
+		case "le":
+			ua := transmute(u64)utils.to_int(args[0].value)
+			ub := transmute(u64)utils.to_int(args[1].value)
+			push(vm, types.data(ua <= ub, nil))
+			return false
+		case "gt":
+			ua := transmute(u64)utils.to_int(args[0].value)
+			ub := transmute(u64)utils.to_int(args[1].value)
+			push(vm, types.data(ua > ub, nil))
+			return false
+		case "ge":
+			ua := transmute(u64)utils.to_int(args[0].value)
+			ub := transmute(u64)utils.to_int(args[1].value)
+			push(vm, types.data(ua >= ub, nil))
+			return false
+		case "divide", "div":
+			ua := transmute(u64)utils.to_int(args[0].value)
+			ub := transmute(u64)utils.to_int(args[1].value)
+			assert_msg(ub != 0, "ULong division by zero", vm, allocator)
+			push(vm, types.data(transmute(i64)(ua / ub), nil))
+			return false
+		case "remainder", "rem", "mod":
+			ua := transmute(u64)utils.to_int(args[0].value)
+			ub := transmute(u64)utils.to_int(args[1].value)
+			assert_msg(ub != 0, "ULong remainder by zero", vm, allocator)
+			push(vm, types.data(transmute(i64)(ua % ub), nil))
+			return false
+		case "toString":
+			u := transmute(u64)utils.to_int(args[0].value)
+			radix := int(utils.to_int(args[1].value))
+			assert_msg(radix >= 2 && radix <= 36, "ULong.toString radix must be between 2 and 36", vm, allocator)
+			push(vm, types.Data{kind = string, value = format_u64_radix(u, radix, allocator)})
+			return false
+		case "parse":
+			radix := int(utils.to_int(args[1].value))
+			assert_msg(radix >= 2 && radix <= 36, "ULong.parse radix must be between 2 and 36", vm, allocator)
+			u, ok := parse_u64_string(utils.to_string(args[0].value), radix)
+			if !ok {
+				push(vm, alloc_err_variant(vm, types.Data{kind = string, value = "Invalid ULong string"}))
+			} else {
+				push(vm, alloc_ok_variant(vm, types.data(transmute(i64)u, nil)))
+			}
+			return false
+		}
+	}
+
+	fmt.eprintfln("Unknown ULong method: %s/%d", method_name, arity)
 	vm_fatal_exit(vm)
 }

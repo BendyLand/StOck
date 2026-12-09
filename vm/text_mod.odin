@@ -58,6 +58,11 @@ eval_string_extra_property :: proc(
 			return alloc_some_variant(vm, types.data(iv, nil)), true
 		}
 		return alloc_none_variant(vm), true
+	case "toULongOpt":
+		if u, ok := parse_u64_string(s, 10); ok {
+			return alloc_some_variant(vm, types.data(transmute(i64)u, nil)), true
+		}
+		return alloc_none_variant(vm), true
 	case "toDoubleOpt":
 		trimmed := strings.trim_space(s)
 		if len(trimmed) == 0 {

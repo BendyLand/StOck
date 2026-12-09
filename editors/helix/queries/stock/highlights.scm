@@ -94,17 +94,20 @@
 ; Built-in Standard Library modules
 ((identifier) @namespace
   (#any-of? @namespace
-    "Fs" "Path" "Math" "Sys" "Process" "Time" "StdIn" "StdOut" "StdErr" "Console" "Assert" "Iterator" "Ordering"))
+    "Fs" "Path" "Math" "ULong" "Sys" "Process" "Time" "StdIn" "StdOut" "StdErr" "Console"
+    "Assert" "Iterator" "Ordering" "Crypto" "Base64" "Url" "Json" "Csv" "Toml" "Cli" "Args" "Net" "Http"))
 
 ; Built-in types
 ((identifier) @type.builtin
   (#any-of? @type.builtin
-    "Int" "Long" "Short" "Byte" "Double" "Float" "Boolean" "Char" "String" "Unit" "Any"
-    "List" "Array" "ArrayBuffer" "Deque" "PriorityQueue" "Seq" "Iterator" "View" "Ordering" "Comparable"
+    "Int" "Long" "Short" "Byte" "UInt" "ULong" "Double" "Float" "Boolean" "Char" "String" "Unit" "Any"
+    "List" "Array" "ArrayBuffer" "Deque" "PriorityQueue" "Seq" "Iterator" "View" "Ordering" "Comparable" "Numeric"
     "Map" "MutableMap" "Set" "MutableSet"
     "Option" "Result" "Bytes" "StringBuilder" "Regex" "RegexMatch"
     "File" "FileStat" "DirEntry" "SeekFrom" "IoError" "NetError"
-    "DateTime" "ProcessResult" "ChildProcess"))
+    "DateTime" "Duration" "ParsedUrl" "Json" "CliSpec" "ParsedArgs"
+    "TcpStream" "TcpListener" "UdpSocket" "HttpResponse"
+    "ProcessResult" "ChildProcess"))
 
 ((identifier) @keyword.storage.type
   (#eq? @keyword.storage.type "extension"))

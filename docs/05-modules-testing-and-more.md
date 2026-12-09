@@ -100,7 +100,7 @@ stock --disasm main.st
 
 When you have lookup tables, pre-compiled regular expressions, or binary headers that don't depend on runtime input, wrap them in **`comptime`**.
 
-StOck runs the `comptime` block in a sandboxed VM *during compilation* and bakes the finished `List`, `Map`, `Set`, `Bytes`, `Regex`, or `DateTime` directly into the `.star` constant pool—meaning zero startup cost at runtime!
+StOck runs the `comptime` block in a sandboxed VM *during compilation* and bakes the finished `List`, `Map`, `Set`, `Bytes`, `Regex`, `DateTime`, `Duration`, `Json`, or digest `String` directly into the `.star` constant pool—meaning zero startup cost at runtime!
 
 ```st
 // Compiled and validated at compile time!
@@ -122,7 +122,7 @@ val CUBES: Map[Int, Int] = comptime:
 
 ## Where to Go Next
 
-- **Browse the Standard Library:** Open [`docs/index.html`](index.html) in your browser and press `/` (or `Ctrl+K`) to search every built-in module (`String`, `List`, `Map`, `Fs`, `Path`, `Regex`, `Process`, `Time`, `Math`, and more).
+- **Browse the Standard Library:** Open [`docs/index.html`](index.html) in your browser and press `/` (or `Ctrl+K`) to search every built-in module (`String`, `List`, `Map`, `Json`, `Toml`, `Csv`, `Http`, `Net`, `Cli`, `Crypto`, `Fs`, `Path`, `Regex`, `Process`, `Time`, `Duration`, `ULong`, `Math`, and more).
 - **Read a Complete Program:** Explore [`../examples/logscope.st`](../examples/logscope.st) (~420 lines) to see enums, pattern matching, CLI parsing, file streaming, and formatting working together in a real CLI tool.
 
 ---

@@ -1370,3 +1370,139 @@ case class LocalCard(title: String, rating: Int) extends Scored:
 
 	testing.expect_value(t, out, "beta[29]|my-card[50]|retries:7")
 }
+
+// ============================================================================
+// 20. Section 2: Stdlib Net/Json/Toml/Csv/Cli/Crypto/Duration/ULong & Leak Check
+// ============================================================================
+
+@(test)
+test_section2_comptime_encodings_cli_crypto_time_ulong_and_gc :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `
+import std.bytes.Bytes
+import std.math.ULong
+import std.time.{DateTime, Duration}
+import std.crypto.Crypto
+import std.encoding.{Base64, Url}
+import std.json.Json
+import std.csv.Csv
+import std.toml.Toml
+import std.cli.Cli
+import std.net.Net
+
+case class Item(id: ULong, weight: Double, tag: Option[String])
+
+val COMPTIME_B3 = comptime { Crypto.blake3("abc") }
+val COMPTIME_DUR = comptime { Duration.parse("1h15m").unwrap() }
+val COMPTIME_B64 = comptime { Base64.encode("stock-v2") }
+
+@main def run(): Unit = {
+	val spec = Cli.spec("svc", "Service runner")
+		.flag("verbose", "v", "Verbose")
+		.intOption("port", "p", "Port", Some(8080))
+		.positional("mode", "Run mode")
+	val parsed = spec.parseSys().unwrap()
+	val port = parsed.getIntOrElse("port", 0).unwrap()
+	val mode = parsed.positional(0).getOrElse("none")
+
+	val buf = Bytes.alloc(12)
+	buf.writeF32LE(0, 3.25)
+	buf.writeU64BE(4, 18446744073709551610uL)
+	val f32v = buf.readF32LE(0)
+	val u64v = buf.readU64BE(4)
+
+	val item = Item(u64v, f32v, Some(mode))
+	val decoded = Json.decode[Item](Json.stringify(item)).unwrap()
+
+	val dt = DateTime.of(2024, 1, 31, 10, 0, 0).unwrap().plusMonths(1) + COMPTIME_DUR
+
+	// Allocate an ephemeral UDP socket and let GC + VM teardown clean it up without explicit close()
+	val ephemeralUdp = Net.bindUdp("127.0.0.1:0").unwrap()
+	val hasPort = ephemeralUdp.localPort > 0
+
+	println(s"${COMPTIME_B3.take(8)}|$COMPTIME_B64|${parsed.hasFlag("verbose")}|$port|${decoded.id.toUnsignedString}|${decoded.weight}|${decoded.tag.getOrElse("")}|${dt.format("yyyy-MM-dd HH:mm")}|$hasPort")
+}
+`
+	cli := []string{"-v", "--port", "9091", "serve"}
+	expected := "6437b3ac|c3RvY2stdjI=|true|9091|18446744073709551610|3.25|serve|2024-02-29 11:15|true"
+
+	out1 := strings.trim_space(run_stock_snippet(t, &h, "sec2_direct.st", src, cli_args = cli, via_star = false))
+	testing.expect_value(t, out1, expected)
+
+	out2 := strings.trim_space(run_stock_snippet(t, &h, "sec2_star.st", src, cli_args = cli, via_star = true))
+	testing.expect_value(t, out2, expected)
+}
+
+@(test)
+test_section2_star_library_json_decode_relocation :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	aux_dir, _ := filepath.join({h.tmp_dir, "auxpkg"}, h.alloc)
+	cfg_dir, _ := filepath.join({h.tmp_dir, "cfgpkg"}, h.alloc)
+	out_dir, _ := filepath.join({h.tmp_dir, "star_out"}, h.alloc)
+	app_dir, _ := filepath.join({h.tmp_dir, "app"}, h.alloc)
+	_ = os.make_directory(aux_dir)
+	_ = os.make_directory(cfg_dir)
+	_ = os.make_directory(out_dir)
+	_ = os.make_directory(app_dir)
+
+	aux_st, _ := filepath.join({aux_dir, "aux.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(aux_st, "package auxpkg\ndef offsetPort(p: Int): Int = p + 10\n")
+
+	cfg_st, _ := filepath.join({cfg_dir, "cfg.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(cfg_st, `package cfgpkg
+
+import std.toml.Toml
+import std.json.Json
+
+case class DbCfg(host: String, port: Int, pool: Option[Int])
+
+def decodeTomlCfg(raw: String): Result[DbCfg, String] = {
+	val j = Toml.parse(raw)?
+	Json.decode[DbCfg](j)
+}
+`)
+
+	aux_star, _ := filepath.join({out_dir, "auxpkg.star"}, h.alloc)
+	cfg_star, _ := filepath.join({out_dir, "cfgpkg.star"}, h.alloc)
+	_ = compile.compile_to_star(aux_dir, aux_star, h.alloc)
+	_ = compile.compile_to_star(cfg_dir, cfg_star, h.alloc)
+	_ = os.remove_all(aux_dir)
+	_ = os.remove_all(cfg_dir)
+
+	app_st, _ := filepath.join({app_dir, "main.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(app_st, `package main
+
+import "auxpkg"
+import "cfgpkg"
+
+@main def run(): Unit = {
+	val cfg = cfgpkg.decodeTomlCfg("host = \"db.internal\"\nport = 5422\n").unwrap()
+	println(s"${cfg.host}:${auxpkg.offsetPort(cfg.port)}:${cfg.pool.getOrElse(8)}")
+}
+`)
+
+	libs := []string{out_dir}
+	compile.set_extra_lib_paths(libs)
+	defer compile.clear_extra_lib_paths()
+
+	bundle := compile.load_or_compile_target(app_st, h.alloc)
+	defer delete(bundle.methods)
+
+	state := vm.VM{
+		program               = bundle.bytecode,
+		methods               = bundle.methods,
+		const_pool            = bundle.consts,
+		capture_stdout        = true,
+		keep_alive_after_halt = true,
+	}
+	vm.run_vm(&state, h.alloc)
+	out := strings.trim_space(string(state.captured_stdout[:]))
+	state.keep_alive_after_halt = false
+	vm.destroy_vm_state(&state)
+
+	testing.expect_value(t, out, "db.internal:5432:8")
+}

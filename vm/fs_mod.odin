@@ -526,7 +526,7 @@ handle_file_invoke_method :: proc(
 			}
 			push(vm, alloc_ok_variant(vm, types.Data{kind = string, value = strings.clone_from_bytes(raw, allocator)}))
 			return false
-		case "readLineOpt":
+		case "readLineOpt", "readLine":
 			line, has_line, rerr := file_read_line_opt(fh, allocator)
 			if rerr != nil {
 				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, rerr, fh.path, allocator)))

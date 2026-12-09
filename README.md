@@ -138,10 +138,12 @@ Most everyday types and modules (`println`, `String`, `List`, `Map`, `Set`, `Opt
 | Area | Modules & Types | Highlights |
 | --- | --- | --- |
 | **Core & Errors** | Prelude, `Option[T]`, `Result[T, E]`, `IoError`, `NetError` | `println`, `printf`, `readLine` (`Option[String]`), `?` early-return, monadic `for ... yield` |
-| **Text, Bytes & Regex** | `String`, `Char`, `StringBuilder`, `Bytes`, `Regex` | UTF-8 helpers, safe `.toIntOpt` parsers, endian binary I/O, capture groups |
+| **Text, Bytes & Regex** | `String`, `Char`, `StringBuilder`, `Bytes`, `Regex`, `ULong` | UTF-8 helpers, `u64` `ULong` (`0xFFuL`), `f32`/`f64`/`u64` endian binary I/O, capture groups |
+| **Data & Encodings** | `Json`, `Csv`, `Toml`, `Base64`, `Url` (`ParsedUrl`) | RFC 8259 JSON ADT & typed `Json.decode[T]`, RFC 4180 CSV, TOML v1.0, Base64, and URL query codecs |
+| **Networking & HTTP** | `Net`, `TcpStream`, `TcpListener`, `UdpSocket`, `Http`, `HttpResponse` | DNS, TCP client/server, pure-Odin TLS 1.3 (`connectTls`), UDP sockets, and HTTP/1.1 + HTTPS client |
 | **Collections & Streams** | `List`, `Array`, `ArrayBuffer`, `Deque`, `PriorityQueue`, `Map`, `MutableMap`, `Set`, `MutableSet`, `Iterator`, `Ordering` | Immutable & mutable collections, lazy `O(1)`-memory `Iterator`/`View`, `a -> b`, `++`, `|>`, `Ordering.by` |
-| **Files, OS & Time** | `Path`, `Fs`, `File`, `StdIn`/`StdOut`/`Console`, `Sys`, `Process`, `Time`, `DateTime` | Path manipulation, streaming & whole-file I/O, CLI env, piped child processes, timers & ISO-8601 dates |
-| **Math & Testing** | `Math`, `@test`, `Assert` (`std.test`) | Constants, trig, bit intrinsics, seeded PRNG, and built-in unit test assertions |
+| **Files, CLI, OS & Time** | `Path`, `Fs`, `File`, `Cli`/`Args`, `StdIn`/`StdOut`/`Console`, `Sys`, `Process`, `Time`, `DateTime`, `Duration` | Declarative `Cli.spec` arg parser, file I/O, piped child processes, `Duration` & `DateTime` calendar math |
+| **Crypto, Math & Testing** | `Crypto`, `Math`, `@test`, `Assert` (`std.test`) | OS CSPRNG, SHA-2/SHA-3/BLAKE2b/BLAKE3/HMAC/CRC32, math intrinsics, and `@test` unit test suites |
 
 ---
 

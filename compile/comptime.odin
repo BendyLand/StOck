@@ -293,17 +293,18 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 	for name in mentions {
 		switch name {
 		case "println", "print", "printf", "eprintln", "eprint", "eprintf", "readLine",
-		     "StdIn", "StdOut", "StdErr", "Console", "Fs", "Process", "Assert",
+		     "StdIn", "StdOut", "StdErr", "Console", "Fs", "Process", "Net", "Http", "Assert",
 		     "assertEq", "assertNe", "assertApprox", "assertTrue", "assertFalse",
 		     "assertSome", "assertNone", "assertOk", "assertErr", "fail":
 			return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), false
 		}
-		if name == "__str" || name == "Math" || name == "List" || name == "Array" || name == "Some" || name == "None" ||
+		if name == "__str" || name == "Math" || name == "ULong" || name == "List" || name == "Array" || name == "Some" || name == "None" ||
 		   name == "Ok" || name == "Err" || name == "Result" || name == "IoError" || name == "NetError" ||
 		   name == "Bytes" || name == "Map" || name == "MutableMap" || name == "Set" || name == "MutableSet" ||
 		   name == "ArrayBuffer" || name == "Deque" || name == "PriorityQueue" || name == "StringBuilder" ||
 		   name == "Iterator" || name == "View" || name == "Ordering" ||
-		   name == "Regex" || name == "Path" || name == "DateTime" || name == "Time" || name == "Sys" || name == "SeekFrom" {
+		   name == "Regex" || name == "Path" || name == "DateTime" || name == "Duration" || name == "Time" || name == "Sys" || name == "SeekFrom" ||
+		   name == "Crypto" || name == "Base64" || name == "Url" || name == "Json" || name == "Csv" || name == "Toml" || name == "Args" || name == "Cli" {
 			continue
 		}
 		if btag, is_bh := resolve_stdlib_module_handle(fs, name); is_bh && !strings.has_prefix(btag, "IO#") {

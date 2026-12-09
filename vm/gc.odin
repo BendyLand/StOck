@@ -92,6 +92,14 @@ free_heap_object :: proc(obj: heap.Object) {
 		}
 		delete(x.pending_paths)
 		free(x)
+	case ^heap.NetSocket:
+		if x.cleanup_fn != nil {
+			x.cleanup_fn(x)
+		}
+		delete(x.local_addr)
+		delete(x.peer_addr)
+		delete(x.rx_buf)
+		free(x)
 	}
 }
 
@@ -264,7 +272,7 @@ collect_garbage :: proc(vm: ^VM) {
 			for el in x.elems {
 				mark_data(vm, el, marked, &vm.gc_worklist)
 			}
-		case ^heap.StringBuilder, ^heap.Regex, ^heap.FileHandle:
+		case ^heap.StringBuilder, ^heap.Regex, ^heap.FileHandle, ^heap.NetSocket:
 			// Leaf native buffers / handles
 		case ^heap.ChildProcess:
 			mark_data(vm, x.stdin_ref, marked, &vm.gc_worklist)

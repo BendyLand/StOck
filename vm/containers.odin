@@ -88,6 +88,19 @@ eval_method_sync :: proc(
 
 // ============================================================================
 // Option, Result & Standard Error Constructors / Inspectors
+
+alloc_variant_0 :: #force_inline proc(vm: ^VM, tag: string) -> types.Data {
+	v := alloc_variant_raw(vm, tag, 0)
+	id := alloc_heap_obj(vm, v)
+	return types.data(types.ref(id), nil)
+}
+
+alloc_variant_1 :: #force_inline proc(vm: ^VM, tag: string, f0: types.Data) -> types.Data {
+	v := alloc_variant_raw(vm, tag, 1)
+	v.fields[0] = f0
+	id := alloc_heap_obj(vm, v)
+	return types.data(types.ref(id), nil)
+}
 // ============================================================================
 
 alloc_none_variant :: #force_inline proc(vm: ^VM) -> types.Data {

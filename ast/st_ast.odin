@@ -302,7 +302,8 @@ StExpr :: union {
 }
 
 StIntLit :: struct {
-	Value: i64,
+	Value:      i64,
+	IsUnsigned: bool,
 }
 
 StFloatLit :: struct {

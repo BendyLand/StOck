@@ -40,7 +40,9 @@ is_const_cacheable :: proc(vm: ^VM, const_idx: int) -> bool {
 			}
 		}
 	case .Struct:
-		if e.str_name == "DateTime" || e.str_name == "RegexMatch" || strings.has_prefix(e.str_name, "object$") {
+		if e.str_name == "DateTime" || e.str_name == "Duration" || e.str_name == "RegexMatch" ||
+		   e.str_name == "ParsedUrl" || e.str_name == "ParsedArgs" || e.str_name == "CliSpec" ||
+		   e.str_name == "HttpResponse" || strings.has_prefix(e.str_name, "object$") {
 			ok = true
 			for cf in e.fields {
 				if !is_const_cacheable(vm, cf.const_idx) {
@@ -396,7 +398,7 @@ serialize_value_rec :: proc(
 		}
 		return my_idx, true
 
-	case ^heap.ArrayBuffer, ^heap.Deque, ^heap.PriorityQueue, ^heap.StringBuilder, ^heap.FileHandle, ^heap.ChildProcess, ^heap.Iterator:
+	case ^heap.ArrayBuffer, ^heap.Deque, ^heap.PriorityQueue, ^heap.StringBuilder, ^heap.FileHandle, ^heap.ChildProcess, ^heap.Iterator, ^heap.NetSocket:
 		return -1, false
 	}
 	return -1, false

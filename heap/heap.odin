@@ -93,6 +93,27 @@ ChildProcess :: struct {
 	exit_code:   int,
 }
 
+NetSocketKind :: enum u8 {
+	TcpStream,
+	TcpListener,
+	UdpSocket,
+	TlsStream,
+}
+
+NetSocket :: struct {
+	kind:       NetSocketKind,
+	closed:     bool,
+	sock_fd:    i64,
+	local_addr: string,
+	local_port: int,
+	peer_addr:  string,
+	peer_port:  int,
+	rx_buf:     [dynamic]u8,
+	rx_pos:     int,
+	tls_ptr:    rawptr,
+	cleanup_fn: proc(ns: ^NetSocket),
+}
+
 MapEntry :: struct {
 	key:            types.Data,
 	value:          types.Data,
@@ -274,6 +295,7 @@ Object :: union {
 	^FileHandle,
 	^ChildProcess,
 	^Iterator,
+	^NetSocket,
 }
 
 Heap :: struct {

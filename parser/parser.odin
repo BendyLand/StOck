@@ -1935,8 +1935,13 @@ parse_st_postfix :: proc(p: ^Parser) -> ^ast.StExpr {
 
 strip_numeric_underscores :: proc(raw: string, strip_long_suffix: bool, arena: mem.Allocator) -> string {
 	s := raw
-	if strip_long_suffix && len(s) > 0 && (s[len(s) - 1] == 'L' || s[len(s) - 1] == 'l') {
-		s = s[:len(s) - 1]
+	if strip_long_suffix {
+		if len(s) > 0 && (s[len(s) - 1] == 'L' || s[len(s) - 1] == 'l') {
+			s = s[:len(s) - 1]
+		}
+		if len(s) > 0 && (s[len(s) - 1] == 'u' || s[len(s) - 1] == 'U') {
+			s = s[:len(s) - 1]
+		}
 	}
 	if strings.index_byte(s, '_') < 0 {
 		return s
@@ -2034,7 +2039,13 @@ parse_st_primary :: proc(p: ^Parser) -> ^ast.StExpr {
 	tok_cur := advance(p)
 	#partial switch tok_cur.kind {
 	case .IntLit:
-		return ast.box_st_expr(ast.StIntLit{Value = parse_int_lexeme(p, tok_cur.lexeme)}, p.arena)
+		is_u := len(tok_cur.lexeme) >= 2 && (strings.has_suffix(tok_cur.lexeme, "u") ||
+			strings.has_suffix(tok_cur.lexeme, "U") ||
+			strings.has_suffix(tok_cur.lexeme, "uL") ||
+			strings.has_suffix(tok_cur.lexeme, "UL") ||
+			strings.has_suffix(tok_cur.lexeme, "ul") ||
+			strings.has_suffix(tok_cur.lexeme, "Ul"))
+		return ast.box_st_expr(ast.StIntLit{Value = parse_int_lexeme(p, tok_cur.lexeme), IsUnsigned = is_u}, p.arena)
 	case .FloatLit:
 		return ast.box_st_expr(ast.StFloatLit{Value = parse_float_lexeme(p, tok_cur.lexeme)}, p.arena)
 	case .StringLit:

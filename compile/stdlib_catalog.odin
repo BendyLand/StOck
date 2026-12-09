@@ -31,7 +31,15 @@ STDLIB_IMPORT_MODULES := [?]StdModuleDoc{
 	{"std.math", "std.math", "module std.math", "Mathematical constants, trigonometry, rounding, number theory, and bit intrinsics."},
 	{"std.os", "std.os", "module std.os", "Process arguments, environment variables, working directory, and host system info (Sys)."},
 	{"std.process", "std.process", "module std.process", "Blocking subprocess execution and piped ChildProcess management (Process)."},
-	{"std.time", "std.time", "module std.time", "Monotonic timers, epoch clocks, sleeping, and ISO-8601 DateTime values."},
+	{"std.time", "std.time", "module std.time", "Monotonic timers, epoch clocks, Duration values, sleeping, and ISO-8601 DateTime calendar math."},
+	{"std.net", "std.net", "module std.net", "DNS resolution, TCP client/server streams & listeners, TLS 1.3 client streams, and UDP sockets (Net)."},
+	{"std.http", "std.http", "module std.http", "HTTP/1.1 & HTTPS client (Http) with chunked transfer decoding, redirects, and HttpResponse."},
+	{"std.json", "std.json", "module std.json", "RFC 8259 JSON ADT, parser, pretty-printer, and typed case class Json.decode[T] codec."},
+	{"std.csv", "std.csv", "module std.csv", "RFC 4180 CSV parser and formatter (row lists and header-keyed maps)."},
+	{"std.toml", "std.toml", "module std.toml", "TOML v1.0 configuration parser and serializer."},
+	{"std.encoding", "std.encoding", "module std.encoding", "RFC 4648 Base64 and RFC 3986 URL percent/query encoding & parsing (Base64, Url)."},
+	{"std.cli", "std.cli", "module std.cli", "Schemaless and declarative CLI argument parser with typed options, subcommands, and --help generation (Cli, Args)."},
+	{"std.crypto", "std.crypto", "module std.crypto", "OS CSPRNG randomness, CRC32/Adler32 checksums, SHA-2/SHA-3/BLAKE2b/BLAKE3 digests, and HMACs (Crypto)."},
 	{"std.result", "std.result", "module std.result", "Result[T, E] combinators and recoverable error types."},
 	{"std.errors", "std.errors", "module std.errors", "Structured IoError and NetError ADTs."},
 	{"std.test", "std.test", "module std.test", "Native @test assertions (Assert: assertEq, assertNe, assertApprox, assertSome, assertOk, fail)."},
@@ -62,8 +70,22 @@ STDLIB_MODULE_DOCS := [?]StdModuleDoc{
 	{"Math", "std.math", "object Math", "Mathematical constants (PI, E, TAU), trigonometry, rounding, number theory, and bitwise intrinsics."},
 	{"Sys", "std.os", "object Sys", "CLI arguments, environment variables, working directory, standard paths, and host OS metadata."},
 	{"Process", "std.process", "object Process", "Subprocess execution (Process.run, Process.shell) and piped ChildProcess spawning."},
-	{"Time", "std.time", "object Time", "Monotonic high-resolution timers, Unix epoch clocks, Time.measure, and thread sleep."},
-	{"DateTime", "std.time", "object DateTime", "Comptime-safe UTC date-time construction, ISO-8601 parsing/formatting, and calendar arithmetic."},
+	{"Time", "std.time", "object Time", "Monotonic high-resolution timers, Unix epoch clocks, Time.measure / measureDuration, and thread sleep."},
+	{"DateTime", "std.time", "object DateTime", "Comptime-safe UTC/offset date-time construction, ISO-8601 & custom pattern parsing/formatting, and calendar arithmetic."},
+	{"Duration", "std.time", "object Duration", "Signed nanosecond-precision time span with ISO-8601 & human duration parsing, formatting, and arithmetic."},
+	{"ULong", "std.math", "object ULong", "Unsigned 64-bit integer operations (u64 range 0..18446744073709551615, unsigned comparison, division, radix formatting, and ordering)."},
+	{"Crypto", "std.crypto", "object Crypto", "OS CSPRNG randomBytes/randomUuid, CRC32/Adler32, SHA-256/384/512, SHA3-256, BLAKE2b, BLAKE3, HMAC, and constantTimeEquals."},
+	{"Base64", "std.encoding", "object Base64", "RFC 4648 standard and URL-safe Base64 encoder and decoder."},
+	{"Url", "std.encoding", "object Url", "RFC 3986 URL parser (ParsedUrl), percent-encoding, and query-string codec."},
+	{"Json", "std.json", "object Json", "Pattern-matchable JSON ADT (Null, Bool, Num, Str, Arr, Obj), RFC 8259 parser/serializer, and typed Json.decode[T]."},
+	{"Csv", "std.csv", "object Csv", "RFC 4180 CSV parser and formatter with configurable delimiter and header-map mode."},
+	{"Toml", "std.toml", "object Toml", "TOML v1.0 document parser (into Json or Map) and serializer."},
+	{"Cli", "std.cli", "object Cli", "Declarative CLI specification builder (Cli.spec) and schemaless argument parser."},
+	{"Args", "std.cli", "object Args", "CLI argument parser alias for Cli (Args.parseSys, Args.parse, Args.spec)."},
+	{"Net", "std.net", "object Net", "Cross-platform DNS, TCP (TcpStream, TcpListener), TLS 1.3 (connectTls), and UDP (UdpSocket) networking returning NetError."},
+	{"Http", "std.http", "object Http", "HTTP/1.1 & HTTPS client (get, post, postJson, put, delete, head, request) returning Result[HttpResponse, NetError]."},
+	{"NetError", "std.errors", "enum NetError", "Typed network/HTTP error ADT (ConnectionRefused, TimedOut, DnsFailed, TlsFailed, InvalidUrl, ProtocolError, Closed, ...)."},
+	{"IoError", "std.errors", "enum IoError", "Typed filesystem/process error ADT (NotFound, PermissionDenied, AlreadyExists, InvalidInput, ...)."},
 	{"Regex", "std.regex", "object Regex", "Regular expression compilation, matching, capture extraction, replacement, and splitting."},
 	{"Bytes", "std.bytes", "object Bytes", "Dense u8 byte buffer construction, hex/UTF-8 encoding, and binary data utilities."},
 	{"StringBuilder", "std.text", "object StringBuilder", "Growable UTF-8 string builder for efficient incremental text assembly."},
@@ -193,16 +215,31 @@ TIME_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"nowMillis", true, "()", "Int", "def nowMillis(): Int", "Returns current Unix epoch time in milliseconds."},
 	{"nowNanos", true, "()", "Int", "def nowNanos(): Int", "Returns a monotonic high-resolution timestamp in nanoseconds."},
 	{"monotonicMillis", true, "()", "Double", "def monotonicMillis(): Double", "Returns a monotonic timestamp in fractional milliseconds."},
-	{"sleep", true, "(millis: Int)", "Unit", "def sleep(millis: Int): Unit", "Suspends the current thread for millis milliseconds."},
+	{"sleep", true, "(millisOrDuration: Int | Duration)", "Unit", "def sleep(millisOrDuration: Int | Duration): Unit", "Suspends the current thread for millis milliseconds or a Duration."},
 	{"measure", true, "(fn: () => T)", "(T, Double)", "def measure[T](fn: () => T): (T, Double)", "Executes fn() and returns (result, elapsedMillis)."},
+	{"measureDuration", true, "(fn: () => T)", "(T, Duration)", "def measureDuration[T](fn: () => T): (T, Duration)", "Executes fn() and returns (result, elapsedDuration)."},
 }
 
 DATETIME_MODULE_MEMBERS := [?]StdMemberInfo{
-	{"nowUtc", true, "()", "DateTime", "def nowUtc(): DateTime", "Returns the current UTC DateTime."},
-	{"fromEpochMillis", true, "(ms: Int)", "DateTime", "def fromEpochMillis(ms: Int): DateTime", "Constructs a UTC DateTime from Unix epoch milliseconds."},
-	{"fromEpochSeconds", true, "(sec: Int)", "DateTime", "def fromEpochSeconds(sec: Int): DateTime", "Constructs a UTC DateTime from Unix epoch seconds."},
-	{"of", true, "(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, ms: Int = 0)", "Result[DateTime, String]", "def of(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, ms: Int = 0): Result[DateTime, String]", "Validates and constructs a UTC DateTime from calendar fields."},
-	{"parseIso", true, "(text: String)", "Result[DateTime, String]", "def parseIso(text: String): Result[DateTime, String]", "Parses an ISO-8601 UTC date or timestamp string."},
+	{"of", true, "(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, millis: Int = 0, offsetMinutes: Int = 0)", "Result[DateTime, String]", "def of(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, millis: Int = 0, offsetMinutes: Int = 0): Result[DateTime, String]", "Validates and constructs a DateTime from calendar components."},
+	{"fromUnixMillis", true, "(ms: Int, offsetMinutes: Int = 0)", "DateTime", "def fromUnixMillis(ms: Int, offsetMinutes: Int = 0): DateTime", "Constructs a DateTime from Unix epoch milliseconds."},
+	{"fromUnixSeconds", true, "(sec: Int, offsetMinutes: Int = 0)", "DateTime", "def fromUnixSeconds(sec: Int, offsetMinutes: Int = 0): DateTime", "Constructs a DateTime from Unix epoch seconds."},
+	{"parseIso8601", true, "(text: String)", "Result[DateTime, String]", "def parseIso8601(text: String): Result[DateTime, String]", "Parses an ISO-8601 date or timestamp string."},
+	{"parseFormat", true, "(text: String, pattern: String)", "Result[DateTime, String]", "def parseFormat(text: String, pattern: String): Result[DateTime, String]", "Parses a DateTime according to custom pattern tokens (yyyy, MM, dd, HH, mm, ss, SSS, Z, XXX)."},
+	{"between", true, "(start: DateTime, end: DateTime)", "Duration", "def between(start: DateTime, end: DateTime): Duration", "Returns the signed Duration from start to end."},
+}
+
+DURATION_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"zero", false, "", "Duration", "val zero: Duration", "Zero-length Duration (0ns)."},
+	{"ofNanos", true, "(nanos: Int)", "Duration", "def ofNanos(nanos: Int): Duration", "Creates a Duration of nanos nanoseconds."},
+	{"ofMicros", true, "(micros: Int | Double)", "Duration", "def ofMicros(micros: Int | Double): Duration", "Creates a Duration from microseconds."},
+	{"ofMillis", true, "(millis: Int | Double)", "Duration", "def ofMillis(millis: Int | Double): Duration", "Creates a Duration from milliseconds."},
+	{"ofSeconds", true, "(secs: Int | Double)", "Duration", "def ofSeconds(secs: Int | Double): Duration", "Creates a Duration from seconds."},
+	{"ofMinutes", true, "(mins: Int | Double)", "Duration", "def ofMinutes(mins: Int | Double): Duration", "Creates a Duration from minutes."},
+	{"ofHours", true, "(hours: Int | Double)", "Duration", "def ofHours(hours: Int | Double): Duration", "Creates a Duration from hours."},
+	{"ofDays", true, "(days: Int | Double)", "Duration", "def ofDays(days: Int | Double): Duration", "Creates a Duration from 24-hour days."},
+	{"between", true, "(start: DateTime, end: DateTime)", "Duration", "def between(start: DateTime, end: DateTime): Duration", "Computes the Duration elapsed between start and end."},
+	{"parse", true, "(text: String)", "Result[Duration, String]", "def parse(text: String): Result[Duration, String]", "Parses ISO-8601 (\"PT1H30M\") or human duration strings (\"2h30m\", \"500ms\", \"1.5s\")."},
 }
 
 REGEX_MODULE_MEMBERS := [?]StdMemberInfo{
@@ -216,6 +253,7 @@ BYTES_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"of", true, "(bytes: Int...)", "Bytes", "def of(bytes: Int...): Bytes", "Constructs a Bytes buffer from integer byte values (0..255)."},
 	{"fromUtf8", true, "(text: String)", "Bytes", "def fromUtf8(text: String): Bytes", "Copies the raw UTF-8 bytes of text into a Bytes buffer."},
 	{"fromHex", true, "(hex: String)", "Result[Bytes, String]", "def fromHex(hex: String): Result[Bytes, String]", "Decodes a hexadecimal string into Bytes."},
+	{"fromBase64", true, "(b64: String)", "Result[Bytes, String]", "def fromBase64(b64: String): Result[Bytes, String]", "Decodes a standard or URL-safe Base64 string into Bytes."},
 	{"fromList", true, "(xs: List[Int])", "Bytes", "def fromList(xs: List[Int]): Bytes", "Constructs a Bytes buffer from a List[Int]."},
 }
 
@@ -289,6 +327,8 @@ STRING_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"toIntOpt", true, "()", "Option[Int]", "def toIntOpt(): Option[Int]", "Safely parses string as Int, returning Some(n) or None."},
 	{"toDouble", true, "()", "Double", "def toDouble(): Double", "Parses string as floating-point Double."},
 	{"toDoubleOpt", true, "()", "Option[Double]", "def toDoubleOpt(): Option[Double]", "Safely parses string as Double, returning Some(d) or None."},
+	{"toULong", true, "()", "ULong", "def toULong(): ULong", "Parses string as unsigned 64-bit ULong."},
+	{"toULongOpt", true, "()", "Option[ULong]", "def toULongOpt(): Option[ULong]", "Safely parses string as ULong, returning Some(u) or None."},
 	{"padLeft", true, "(width: Int, pad: Char = ' ')", "String", "def padLeft(width: Int, pad: Char = ' '): String", "Left-pads string to at least width characters."},
 	{"padRight", true, "(width: Int, pad: Char = ' ')", "String", "def padRight(width: Int, pad: Char = ' '): String", "Right-pads string to at least width characters."},
 	{"repeat", true, "(count: Int)", "String", "def repeat(count: Int): String", "Repeats the string count times."},
@@ -430,8 +470,18 @@ BYTES_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"set", true, "(index: Int, value: Int)", "Unit", "def set(index: Int, value: Int): Unit", "Writes byte value (0..255) at index."},
 	{"slice", true, "(start: Int, endExclusive: Int)", "Bytes", "def slice(start: Int, endExclusive: Int): Bytes", "Copies byte range [start, endExclusive) into a new Bytes buffer."},
 	{"concat", true, "(other: Bytes)", "Bytes", "def concat(other: Bytes): Bytes", "Concatenates this buffer with other."},
-	{"toUtf8", true, "()", "Result[String, String]", "def toUtf8(): Result[String, String]", "Validates and decodes UTF-8 bytes into a String."},
+	{"toUtf8", true, "()", "String", "def toUtf8(): String", "Decodes UTF-8 bytes into a String."},
 	{"toHex", true, "()", "String", "def toHex(): String", "Encodes bytes as a lowercase hexadecimal String."},
+	{"toBase64", true, "()", "String", "def toBase64(): String", "Encodes bytes as a standard RFC 4648 Base64 String."},
+	{"toBase64Url", true, "()", "String", "def toBase64Url(): String", "Encodes bytes as an unpadded URL-safe Base64 String."},
+	{"readF32LE", true, "(offset: Int)", "Double", "def readF32LE(offset: Int): Double", "Reads a 32-bit IEEE-754 little-endian float at byte offset as Double."},
+	{"readF32BE", true, "(offset: Int)", "Double", "def readF32BE(offset: Int): Double", "Reads a 32-bit IEEE-754 big-endian float at byte offset as Double."},
+	{"writeF32LE", true, "(offset: Int, value: Double)", "Unit", "def writeF32LE(offset: Int, value: Double): Unit", "Writes value as a 32-bit IEEE-754 little-endian float at byte offset."},
+	{"writeF32BE", true, "(offset: Int, value: Double)", "Unit", "def writeF32BE(offset: Int, value: Double): Unit", "Writes value as a 32-bit IEEE-754 big-endian float at byte offset."},
+	{"readU64LE", true, "(offset: Int)", "ULong", "def readU64LE(offset: Int): ULong", "Reads an unsigned 64-bit little-endian integer at byte offset."},
+	{"readU64BE", true, "(offset: Int)", "ULong", "def readU64BE(offset: Int): ULong", "Reads an unsigned 64-bit big-endian integer at byte offset."},
+	{"writeU64LE", true, "(offset: Int, value: ULong)", "Unit", "def writeU64LE(offset: Int, value: ULong): Unit", "Writes an unsigned 64-bit little-endian integer at byte offset."},
+	{"writeU64BE", true, "(offset: Int, value: ULong)", "Unit", "def writeU64BE(offset: Int, value: ULong): Unit", "Writes an unsigned 64-bit big-endian integer at byte offset."},
 	{"toList", false, "", "List[Int]", "def toList: List[Int]", "Converts bytes into a List[Int] of 0..255 values."},
 	{"iterator", false, "", "Iterator[Int]", "def iterator: Iterator[Int]", "Returns a lazy Iterator[Int] over byte values."},
 }
@@ -481,21 +531,60 @@ REGEX_MATCH_INSTANCE_MEMBERS := [?]StdMemberInfo{
 }
 
 DATETIME_INSTANCE_MEMBERS := [?]StdMemberInfo{
-	{"year", false, "", "Int", "def year: Int", "4-digit UTC calendar year."},
-	{"month", false, "", "Int", "def month: Int", "UTC calendar month (1..12)."},
-	{"day", false, "", "Int", "def day: Int", "UTC day of month (1..31)."},
-	{"hour", false, "", "Int", "def hour: Int", "UTC hour (0..23)."},
-	{"minute", false, "", "Int", "def minute: Int", "UTC minute (0..59)."},
-	{"second", false, "", "Int", "def second: Int", "UTC second (0..59)."},
-	{"millisecond", false, "", "Int", "def millisecond: Int", "UTC millisecond (0..999)."},
-	{"epochMillis", false, "", "Int", "def epochMillis: Int", "Milliseconds since 1970-01-01T00:00:00Z."},
-	{"epochSeconds", false, "", "Int", "def epochSeconds: Int", "Whole seconds since 1970-01-01T00:00:00Z."},
+	{"year", false, "", "Int", "val year: Int", "4-digit calendar year."},
+	{"month", false, "", "Int", "val month: Int", "Calendar month (1..12)."},
+	{"day", false, "", "Int", "val day: Int", "Day of month (1..31)."},
+	{"hour", false, "", "Int", "val hour: Int", "Hour of day (0..23)."},
+	{"minute", false, "", "Int", "val minute: Int", "Minute (0..59)."},
+	{"second", false, "", "Int", "val second: Int", "Second (0..59)."},
+	{"millis", false, "", "Int", "val millis: Int", "Millisecond (0..999)."},
+	{"offsetMinutes", false, "", "Int", "val offsetMinutes: Int", "UTC timezone offset in minutes."},
+	{"unixMillis", false, "", "Int", "val unixMillis: Int", "Milliseconds since 1970-01-01T00:00:00Z."},
+	{"unixSeconds", false, "", "Int", "val unixSeconds: Int", "Whole seconds since 1970-01-01T00:00:00Z."},
 	{"dayOfWeek", false, "", "Int", "def dayOfWeek: Int", "ISO day of week (1 = Monday .. 7 = Sunday)."},
-	{"toIsoString", true, "()", "String", "def toIsoString(): String", "Formats DateTime as ISO-8601 UTC string."},
-	{"format", true, "(pattern: String)", "String", "def format(pattern: String): String", "Formats DateTime using strftime/date tokens (e.g. \"%Y-%m-%d\")."},
-	{"addMillis", true, "(delta: Int)", "DateTime", "def addMillis(delta: Int): DateTime", "Returns a new DateTime shifted by delta milliseconds."},
-	{"addSeconds", true, "(delta: Int)", "DateTime", "def addSeconds(delta: Int): DateTime", "Returns a new DateTime shifted by delta seconds."},
-	{"addDays", true, "(delta: Int)", "DateTime", "def addDays(delta: Int): DateTime", "Returns a new DateTime shifted by delta days."},
+	{"dayOfYear", false, "", "Int", "def dayOfYear: Int", "Ordinal day of year (1..366)."},
+	{"isLeapYear", false, "", "Boolean", "def isLeapYear: Boolean", "True if year is a Gregorian leap year."},
+	{"toUtc", false, "", "DateTime", "def toUtc: DateTime", "Converts this DateTime to UTC (offsetMinutes = 0)."},
+	{"toIso8601", false, "", "String", "val toIso8601: String", "ISO-8601 representation of this DateTime."},
+	{"toRfc2822", false, "", "String", "def toRfc2822: String", "RFC 2822 / HTTP-date formatted representation."},
+	{"format", true, "(pattern: String)", "String", "def format(pattern: String): String", "Formats DateTime using pattern tokens (e.g. \"yyyy-MM-dd HH:mm:ss XXX\")."},
+	{"plus", true, "(dur: Duration)", "DateTime", "def plus(dur: Duration): DateTime", "Shifts DateTime forward by dur (also dt + dur)."},
+	{"minus", true, "(durOrOther: Duration | DateTime)", "DateTime | Duration", "def minus(durOrOther: Duration | DateTime): DateTime | Duration", "Shifts backward by Duration, or computes Duration difference from another DateTime."},
+	{"diff", true, "(other: DateTime)", "Duration", "def diff(other: DateTime): Duration", "Returns signed Duration (this - other)."},
+	{"until", true, "(end: DateTime)", "Duration", "def until(end: DateTime): Duration", "Returns signed Duration from this until end."},
+	{"plusMillis", true, "(delta: Int)", "DateTime", "def plusMillis(delta: Int): DateTime", "Returns a new DateTime shifted by delta milliseconds."},
+	{"plusSeconds", true, "(delta: Int)", "DateTime", "def plusSeconds(delta: Int): DateTime", "Returns a new DateTime shifted by delta seconds."},
+	{"plusMinutes", true, "(delta: Int)", "DateTime", "def plusMinutes(delta: Int): DateTime", "Returns a new DateTime shifted by delta minutes."},
+	{"plusHours", true, "(delta: Int)", "DateTime", "def plusHours(delta: Int): DateTime", "Returns a new DateTime shifted by delta hours."},
+	{"plusDays", true, "(delta: Int)", "DateTime", "def plusDays(delta: Int): DateTime", "Returns a new DateTime shifted by delta days."},
+	{"plusWeeks", true, "(delta: Int)", "DateTime", "def plusWeeks(delta: Int): DateTime", "Returns a new DateTime shifted by delta weeks."},
+	{"plusMonths", true, "(delta: Int)", "DateTime", "def plusMonths(delta: Int): DateTime", "Shifts calendar months with end-of-month leap-year clamping."},
+	{"plusYears", true, "(delta: Int)", "DateTime", "def plusYears(delta: Int): DateTime", "Shifts calendar years with Feb 29 leap-year clamping."},
+	{"isBefore", true, "(other: DateTime)", "Boolean", "def isBefore(other: DateTime): Boolean", "True if this instant precedes other."},
+	{"isAfter", true, "(other: DateTime)", "Boolean", "def isAfter(other: DateTime): Boolean", "True if this instant follows other."},
+}
+
+DURATION_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"nanos", false, "", "Int", "val nanos: Int", "Total signed nanoseconds in this Duration."},
+	{"toNanos", false, "", "Int", "def toNanos: Int", "Total signed nanoseconds."},
+	{"toMicros", false, "", "Int", "def toMicros: Int", "Whole microseconds."},
+	{"toMillis", false, "", "Int", "def toMillis: Int", "Whole milliseconds."},
+	{"toSeconds", false, "", "Int", "def toSeconds: Int", "Whole seconds."},
+	{"toSecondsDouble", false, "", "Double", "def toSecondsDouble: Double", "Fractional seconds as Double."},
+	{"toMinutes", false, "", "Int", "def toMinutes: Int", "Whole minutes."},
+	{"toHours", false, "", "Int", "def toHours: Int", "Whole hours."},
+	{"toDays", false, "", "Int", "def toDays: Int", "Whole 24-hour days."},
+	{"isZero", false, "", "Boolean", "def isZero: Boolean", "True if duration is 0ns."},
+	{"isNegative", false, "", "Boolean", "def isNegative: Boolean", "True if duration < 0ns."},
+	{"isPositive", false, "", "Boolean", "def isPositive: Boolean", "True if duration > 0ns."},
+	{"abs", false, "", "Duration", "def abs: Duration", "Absolute non-negative Duration."},
+	{"negated", false, "", "Duration", "def negated: Duration", "Negated Duration (also -dur)."},
+	{"toIso8601", false, "", "String", "def toIso8601: String", "Formats Duration as ISO-8601 (e.g. \"PT1H30M\")."},
+	{"formatHuman", false, "", "String", "def formatHuman: String", "Formats Duration as concise human text (e.g. \"1h30m\", \"250ms\")."},
+	{"plus", true, "(other: Duration)", "Duration", "def plus(other: Duration): Duration", "Adds two Durations (also d1 + d2)."},
+	{"minus", true, "(other: Duration)", "Duration", "def minus(other: Duration): Duration", "Subtracts other from this Duration (also d1 - d2)."},
+	{"multipliedBy", true, "(factor: Int | Double)", "Duration", "def multipliedBy(factor: Int | Double): Duration", "Scales Duration by factor (also dur * factor)."},
+	{"dividedBy", true, "(divisor: Int | Double | Duration)", "Duration | Double", "def dividedBy(divisor: Int | Double | Duration): Duration | Double", "Divides Duration by scalar or computes ratio of two Durations."},
 }
 
 PROCESS_RESULT_MEMBERS := [?]StdMemberInfo{
@@ -518,6 +607,10 @@ CHILD_PROCESS_MEMBERS := [?]StdMemberInfo{
 NUMERIC_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"abs", false, "", "Int", "def abs: T", "Absolute value of this number."},
 	{"toInt", false, "", "Int", "def toInt: Int", "Converts numeric value to 64-bit Int."},
+	{"toULong", false, "", "ULong", "def toULong: ULong", "Reinterprets/converts numeric value to unsigned 64-bit ULong."},
+	{"toUnsignedString", false, "", "String", "def toUnsignedString: String", "Formats 64-bit integer as unsigned base-10 decimal String."},
+	{"toHexString", false, "", "String", "def toHexString: String", "Formats 64-bit integer as unsigned lowercase hexadecimal String."},
+	{"toBinaryString", false, "", "String", "def toBinaryString: String", "Formats 64-bit integer as unsigned base-2 binary String."},
 	{"toDouble", false, "", "Double", "def toDouble: Double", "Converts numeric value to 64-bit Double."},
 	{"toChar", false, "", "Char", "def toChar: Char", "Converts Unicode code point to Char."},
 	{"toString", true, "()", "String", "def toString(): String", "Formats number as decimal String."},
@@ -602,6 +695,248 @@ ORDERING_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"max", true, "(a: T, b: T)", "T", "def max(a: T, b: T): T", "Returns the larger of a and b under this Ordering."},
 }
 
+ULONG_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"MaxValue", false, "", "ULong", "val MaxValue: ULong", "Maximum unsigned 64-bit value (18446744073709551615uL / 0xFFFFFFFFFFFFFFFFuL)."},
+	{"MinValue", false, "", "ULong", "val MinValue: ULong", "Minimum unsigned 64-bit value (0uL)."},
+	{"ordering", false, "", "Ordering[ULong]", "val ordering: Ordering[ULong]", "Unsigned 64-bit comparator for sorted and PriorityQueue."},
+	{"parse", true, "(text: String, radix: Int = 10)", "Result[ULong, String]", "def parse(text: String, radix: Int = 10): Result[ULong, String]", "Parses an unsigned 64-bit integer in base radix (2..36)."},
+	{"parseOpt", true, "(text: String)", "Option[ULong]", "def parseOpt(text: String): Option[ULong]", "Safely parses base-10 unsigned 64-bit integer into Option[ULong]."},
+	{"toString", true, "(x: ULong, radix: Int = 10)", "String", "def toString(x: ULong, radix: Int = 10): String", "Formats ULong as an unsigned string in base radix (2..36)."},
+	{"toHex", true, "(x: ULong)", "String", "def toHex(x: ULong): String", "Formats ULong as unsigned lowercase hexadecimal."},
+	{"toDouble", true, "(x: ULong)", "Double", "def toDouble(x: ULong): Double", "Converts unsigned 64-bit value to Double."},
+	{"compare", true, "(a: ULong, b: ULong)", "Int", "def compare(a: ULong, b: ULong): Int", "Unsigned 64-bit comparison returning -1, 0, or 1."},
+	{"lt", true, "(a: ULong, b: ULong)", "Boolean", "def lt(a: ULong, b: ULong): Boolean", "Unsigned a < b."},
+	{"le", true, "(a: ULong, b: ULong)", "Boolean", "def le(a: ULong, b: ULong): Boolean", "Unsigned a <= b."},
+	{"gt", true, "(a: ULong, b: ULong)", "Boolean", "def gt(a: ULong, b: ULong): Boolean", "Unsigned a > b."},
+	{"ge", true, "(a: ULong, b: ULong)", "Boolean", "def ge(a: ULong, b: ULong): Boolean", "Unsigned a >= b."},
+	{"divide", true, "(a: ULong, b: ULong)", "ULong", "def divide(a: ULong, b: ULong): ULong", "Unsigned 64-bit integer quotient a / b."},
+	{"remainder", true, "(a: ULong, b: ULong)", "ULong", "def remainder(a: ULong, b: ULong): ULong", "Unsigned 64-bit integer remainder a % b."},
+}
+
+CRYPTO_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"randomBytes", true, "(n: Int)", "Bytes", "def randomBytes(n: Int): Bytes", "Generates n cryptographically secure random bytes from the OS CSPRNG."},
+	{"randomHex", true, "(byteCount: Int)", "String", "def randomHex(byteCount: Int): String", "Generates byteCount random bytes encoded as 2*byteCount hex chars."},
+	{"randomInt", true, "(boundOrLo: Int, hiExclusive: Int?)", "Int", "def randomInt(bound: Int): Int", "Unbiased CSPRNG integer in [0, bound) or [lo, hiExclusive)."},
+	{"randomUuid", true, "()", "String", "def randomUuid(): String", "Generates an RFC 4122 v4 random UUID string."},
+	{"crc32", true, "(data: String | Bytes)", "Int", "def crc32(data: String | Bytes): Int", "Computes unsigned IEEE 802.3 CRC-32 checksum."},
+	{"crc32Hex", true, "(data: String | Bytes)", "String", "def crc32Hex(data: String | Bytes): String", "Computes 8-character lowercase hex CRC-32 checksum."},
+	{"adler32", true, "(data: String | Bytes)", "Int", "def adler32(data: String | Bytes): Int", "Computes RFC 1950 Adler-32 checksum."},
+	{"sha256", true, "(data: String | Bytes)", "String", "def sha256(data: String | Bytes): String", "Computes lowercase hex SHA-256 digest."},
+	{"sha256Bytes", true, "(data: String | Bytes)", "Bytes", "def sha256Bytes(data: String | Bytes): Bytes", "Computes raw 32-byte SHA-256 digest."},
+	{"sha384", true, "(data: String | Bytes)", "String", "def sha384(data: String | Bytes): String", "Computes lowercase hex SHA-384 digest."},
+	{"sha512", true, "(data: String | Bytes)", "String", "def sha512(data: String | Bytes): String", "Computes lowercase hex SHA-512 digest."},
+	{"sha3_256", true, "(data: String | Bytes)", "String", "def sha3_256(data: String | Bytes): String", "Computes lowercase hex SHA3-256 digest."},
+	{"blake2b", true, "(data: String | Bytes)", "String", "def blake2b(data: String | Bytes): String", "Computes lowercase hex 64-byte BLAKE2b-512 digest."},
+	{"blake3", true, "(data: String | Bytes, outBytes: Int = 32)", "String", "def blake3(data: String | Bytes, outBytes: Int = 32): String", "Computes lowercase hex BLAKE3 digest (with optional XOF output length)."},
+	{"blake3Bytes", true, "(data: String | Bytes, outBytes: Int = 32)", "Bytes", "def blake3Bytes(data: String | Bytes, outBytes: Int = 32): Bytes", "Computes raw BLAKE3 digest bytes."},
+	{"blake3Keyed", true, "(key32: String | Bytes, data: String | Bytes, outBytes: Int = 32)", "Result[String, String]", "def blake3Keyed(key32: String | Bytes, data: String | Bytes, outBytes: Int = 32): Result[String, String]", "Computes keyed BLAKE3 MAC using a 32-byte key."},
+	{"hmacSha256", true, "(key: String | Bytes, data: String | Bytes)", "String", "def hmacSha256(key: String | Bytes, data: String | Bytes): String", "Computes lowercase hex HMAC-SHA256."},
+	{"hmacSha512", true, "(key: String | Bytes, data: String | Bytes)", "String", "def hmacSha512(key: String | Bytes, data: String | Bytes): String", "Computes lowercase hex HMAC-SHA512."},
+	{"hmac", true, "(algorithm: String, key: String | Bytes, data: String | Bytes)", "Result[String, String]", "def hmac(algorithm: String, key: String | Bytes, data: String | Bytes): Result[String, String]", "Computes HMAC for algorithm (\"sha256\", \"sha384\", \"sha512\", \"sha3-256\")."},
+	{"constantTimeEquals", true, "(a: String | Bytes, b: String | Bytes)", "Boolean", "def constantTimeEquals(a: String | Bytes, b: String | Bytes): Boolean", "Compares two byte/string secrets in constant time."},
+}
+
+BASE64_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"encode", true, "(data: String | Bytes)", "String", "def encode(data: String | Bytes): String", "Encodes data as padded RFC 4648 standard Base64."},
+	{"encodeUrl", true, "(data: String | Bytes, padded: Boolean = false)", "String", "def encodeUrl(data: String | Bytes, padded: Boolean = false): String", "Encodes data as RFC 4648 URL-safe Base64 ('-' and '_')."},
+	{"decode", true, "(b64: String)", "Result[Bytes, String]", "def decode(b64: String): Result[Bytes, String]", "Decodes standard or URL-safe Base64 into Bytes."},
+	{"decodeString", true, "(b64: String)", "Result[String, String]", "def decodeString(b64: String): Result[String, String]", "Decodes Base64 directly into a UTF-8 String."},
+	{"decodeUrl", true, "(b64: String)", "Result[Bytes, String]", "def decodeUrl(b64: String): Result[Bytes, String]", "Decodes URL-safe Base64 into Bytes."},
+	{"decodeUrlString", true, "(b64: String)", "Result[String, String]", "def decodeUrlString(b64: String): Result[String, String]", "Decodes URL-safe Base64 into a UTF-8 String."},
+}
+
+URL_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"encode", true, "(text: String)", "String", "def encode(text: String): String", "RFC 3986 percent-encodes text (' ' -> \"%20\")."},
+	{"encodeForm", true, "(text: String)", "String", "def encodeForm(text: String): String", "application/x-www-form-urlencoded encoding (' ' -> '+')."},
+	{"decode", true, "(encoded: String)", "Result[String, String]", "def decode(encoded: String): Result[String, String]", "Percent-decodes an RFC 3986 URL component."},
+	{"decodeForm", true, "(encoded: String)", "Result[String, String]", "def decodeForm(encoded: String): Result[String, String]", "Decodes an x-www-form-urlencoded component ('+' -> ' ')."},
+	{"encodeQuery", true, "(params: Map[String, Any] | Seq[(String, Any)])", "String", "def encodeQuery(params: Map[String, Any]): String", "Serializes key-value parameters as a URL query string."},
+	{"decodeQuery", true, "(query: String)", "Result[Map[String, String], String]", "def decodeQuery(query: String): Result[Map[String, String], String]", "Parses a URL query string into a Map[String, String]."},
+	{"parse", true, "(url: String)", "Result[ParsedUrl, String]", "def parse(url: String): Result[ParsedUrl, String]", "Parses a full URL into a structured ParsedUrl."},
+}
+
+PARSED_URL_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"scheme", false, "", "String", "val scheme: String", "Lowercase URL scheme (e.g. \"https\")."},
+	{"host", false, "", "String", "val host: String", "Hostname or IP literal."},
+	{"port", false, "", "Option[Int]", "val port: Option[Int]", "Explicit port number if specified, or None."},
+	{"effectivePort", false, "", "Int", "val effectivePort: Int", "Explicit port or scheme default (80 for http, 443 for https)."},
+	{"path", false, "", "String", "val path: String", "URL path component."},
+	{"query", false, "", "String", "val query: String", "Raw query string without leading '?'."},
+	{"fragment", false, "", "String", "val fragment: String", "Fragment identifier without leading '#'."},
+	{"userInfo", false, "", "String", "val userInfo: String", "Optional userinfo before '@'."},
+	{"origin", false, "", "String", "val origin: String", "Normalized scheme://host[:port] origin."},
+	{"queryParams", false, "", "Map[String, String]", "val queryParams: Map[String, String]", "Decoded query parameters map."},
+}
+
+JSON_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"Null", false, "", "Json", "case Null: Json", "JSON null value."},
+	{"Bool", true, "(value: Boolean)", "Json", "case Bool(value: Boolean): Json", "JSON boolean value."},
+	{"Num", true, "(value: Double)", "Json", "case Num(value: Double): Json", "JSON numeric value."},
+	{"Str", true, "(value: String)", "Json", "case Str(value: String): Json", "JSON string value."},
+	{"Arr", true, "(items: List[Json])", "Json", "case Arr(items: List[Json]): Json", "JSON array wrapping a List[Json]."},
+	{"Obj", true, "(fields: Map[String, Json])", "Json", "case Obj(fields: Map[String, Json]): Json", "JSON object wrapping a Map[String, Json]."},
+	{"arr", true, "(items: Any...)", "Json", "def arr(items: Any...): Json", "Variadic JSON array constructor converting arguments to Json."},
+	{"obj", true, "(entries: (String, Any)...)", "Json", "def obj(entries: (String, Any)...): Json", "Variadic JSON object constructor from \"key\" -> value pairs."},
+	{"from", true, "(value: Any)", "Json", "def from(value: Any): Json", "Converts any StOck primitive, collection, Option, or case class into a Json AST."},
+	{"parse", true, "(raw: String)", "Result[Json, String]", "def parse(raw: String): Result[Json, String]", "Parses an RFC 8259 JSON document with line:col error diagnostics."},
+	{"stringify", true, "(value: Any)", "String", "def stringify(value: Any): String", "Serializes a Json AST or StOck case class/collection to compact JSON text."},
+	{"pretty", true, "(value: Any, indent: Int = 2)", "String", "def pretty(value: Any, indent: Int = 2): String", "Serializes a Json AST or StOck value to indented JSON text."},
+	{"decode", true, "(rawOrJson: String | Json)", "Result[T, String]", "def decode[T](rawOrJson: String | Json): Result[T, String]", "Decodes JSON text or a Json AST directly into typed case class / collection T."},
+}
+
+JSON_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"isNull", false, "", "Boolean", "def isNull: Boolean", "True if this value is Json.Null."},
+	{"isBool", false, "", "Boolean", "def isBool: Boolean", "True if this value is Json.Bool."},
+	{"isNumber", false, "", "Boolean", "def isNumber: Boolean", "True if this value is Json.Num."},
+	{"isString", false, "", "Boolean", "def isString: Boolean", "True if this value is Json.Str."},
+	{"isArray", false, "", "Boolean", "def isArray: Boolean", "True if this value is Json.Arr."},
+	{"isObject", false, "", "Boolean", "def isObject: Boolean", "True if this value is Json.Obj."},
+	{"kind", false, "", "String", "def kind: String", "Returns \"null\", \"boolean\", \"number\", \"string\", \"array\", or \"object\"."},
+	{"asBool", false, "", "Option[Boolean]", "def asBool: Option[Boolean]", "Extracts Some(b) if Json.Bool, else None."},
+	{"asInt", false, "", "Option[Int]", "def asInt: Option[Int]", "Extracts Some(n) if exact integer Json.Num, else None."},
+	{"asDouble", false, "", "Option[Double]", "def asDouble: Option[Double]", "Extracts Some(d) if Json.Num, else None."},
+	{"asString", false, "", "Option[String]", "def asString: Option[String]", "Extracts Some(s) if Json.Str, else None."},
+	{"asList", false, "", "Option[List[Json]]", "def asList: Option[List[Json]]", "Extracts Some(items) if Json.Arr, else None."},
+	{"asMap", false, "", "Option[Map[String, Json]]", "def asMap: Option[Map[String, Json]]", "Extracts Some(fields) if Json.Obj, else None."},
+	{"get", true, "(key: String)", "Option[Json]", "def get(key: String): Option[Json]", "Looks up field key on a Json.Obj, returning Option[Json]."},
+	{"at", true, "(index: Int)", "Option[Json]", "def at(index: Int): Option[Json]", "Looks up element index on a Json.Arr, returning Option[Json]."},
+	{"getString", true, "(key: String)", "Option[String]", "def getString(key: String): Option[String]", "Looks up a String field on a Json.Obj."},
+	{"getInt", true, "(key: String)", "Option[Int]", "def getInt(key: String): Option[Int]", "Looks up an Int field on a Json.Obj."},
+	{"getDouble", true, "(key: String)", "Option[Double]", "def getDouble(key: String): Option[Double]", "Looks up a Double field on a Json.Obj."},
+	{"getBool", true, "(key: String)", "Option[Boolean]", "def getBool(key: String): Option[Boolean]", "Looks up a Boolean field on a Json.Obj."},
+	{"keys", false, "", "List[String]", "def keys: List[String]", "Returns field names of a Json.Obj."},
+	{"size", false, "", "Int", "def size: Int", "Element count of Json.Arr or entry count of Json.Obj."},
+	{"stringify", false, "", "String", "def stringify: String", "Serializes this Json value to compact JSON text."},
+	{"pretty", true, "(indent: Int = 2)", "String", "def pretty(indent: Int = 2): String", "Serializes this Json value with indentation."},
+}
+
+CSV_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"parse", true, "(text: String, delimiter: Char = ',')", "Result[List[List[String]], String]", "def parse(text: String, delimiter: Char = ','): Result[List[List[String]], String]", "Parses RFC 4180 CSV rows into a List[List[String]]."},
+	{"parseWithHeaders", true, "(text: String, delimiter: Char = ',')", "Result[List[Map[String, String]], String]", "def parseWithHeaders(text: String, delimiter: Char = ','): Result[List[Map[String, String]], String]", "Parses CSV using the first row as Map column headers."},
+	{"format", true, "(rows: Seq[Seq[Any]], delimiter: Char = ',')", "String", "def format(rows: Seq[Seq[Any]], delimiter: Char = ','): String", "Formats rows as RFC 4180 CSV text, quoting fields as needed."},
+	{"formatWithHeaders", true, "(headers: Seq[String], rows: Seq[Map[String, Any]], delimiter: Char = ',')", "String", "def formatWithHeaders(headers: Seq[String], rows: Seq[Map[String, Any]], delimiter: Char = ','): String", "Formats header row followed by map records in header column order."},
+}
+
+TOML_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"parse", true, "(text: String)", "Result[Json, String]", "def parse(text: String): Result[Json, String]", "Parses a TOML v1.0 document into a Json.Obj AST (compatible with Json.decode[T])."},
+	{"parseMap", true, "(text: String)", "Result[Map[String, Any], String]", "def parseMap(text: String): Result[Map[String, Any], String]", "Parses a TOML v1.0 document into nested native StOck Maps and Lists."},
+	{"stringify", true, "(value: Any)", "String", "def stringify(value: Any): String", "Serializes a Map, Json.Obj, or case class into TOML text."},
+}
+
+CLI_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"parseSys", true, "()", "ParsedArgs", "def parseSys(): ParsedArgs", "Parses process CLI arguments without a schema."},
+	{"parse", true, "(args: Seq[String])", "ParsedArgs", "def parse(args: Seq[String]): ParsedArgs", "Parses an argument list without a schema into flags, options, and positionals."},
+	{"spec", true, "(name: String, description: String = \"\")", "CliSpec", "def spec(name: String, description: String = \"\"): CliSpec", "Creates a declarative CLI parser specification builder."},
+}
+
+CLI_SPEC_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"version", true, "(ver: String)", "CliSpec", "def version(ver: String): CliSpec", "Sets version string enabled via --version / -V."},
+	{"flag", true, "(name: String, short: String = \"\", help: String = \"\")", "CliSpec", "def flag(name: String, short: String = \"\", help: String = \"\"): CliSpec", "Registers a boolean switch flag (--name / -s)."},
+	{"option", true, "(name: String, short: String = \"\", help: String = \"\", default: Option[String] = None)", "CliSpec", "def option(name: String, short: String = \"\", help: String = \"\", default: Option[String] = None): CliSpec", "Registers a string option."},
+	{"requiredOption", true, "(name: String, short: String = \"\", help: String = \"\")", "CliSpec", "def requiredOption(name: String, short: String = \"\", help: String = \"\"): CliSpec", "Registers a required string option."},
+	{"intOption", true, "(name: String, short: String = \"\", help: String = \"\", default: Option[Int] = None)", "CliSpec", "def intOption(name: String, short: String = \"\", help: String = \"\", default: Option[Int] = None): CliSpec", "Registers an integer-validated option."},
+	{"doubleOption", true, "(name: String, short: String = \"\", help: String = \"\", default: Option[Double] = None)", "CliSpec", "def doubleOption(name: String, short: String = \"\", help: String = \"\", default: Option[Double] = None): CliSpec", "Registers a floating-point-validated option."},
+	{"multiOption", true, "(name: String, short: String = \"\", help: String = \"\")", "CliSpec", "def multiOption(name: String, short: String = \"\", help: String = \"\"): CliSpec", "Registers a repeatable option collected into getAll(name)."},
+	{"positional", true, "(name: String, help: String = \"\", required: Boolean = true)", "CliSpec", "def positional(name: String, help: String = \"\", required: Boolean = true): CliSpec", "Registers a positional argument."},
+	{"restPositionals", true, "(name: String, help: String = \"\")", "CliSpec", "def restPositionals(name: String, help: String = \"\"): CliSpec", "Accepts trailing variadic positional arguments."},
+	{"subcommand", true, "(sub: CliSpec)", "CliSpec", "def subcommand(sub: CliSpec): CliSpec", "Registers a subcommand with its own CliSpec."},
+	{"helpText", false, "", "String", "def helpText: String", "Renders formatted usage, options, positionals, and subcommands help text."},
+	{"parse", true, "(args: Seq[String])", "Result[ParsedArgs, String]", "def parse(args: Seq[String]): Result[ParsedArgs, String]", "Validates and parses args against this CliSpec."},
+	{"parseSys", true, "()", "Result[ParsedArgs, String]", "def parseSys(): Result[ParsedArgs, String]", "Validates and parses process CLI arguments against this CliSpec."},
+}
+
+PARSED_ARGS_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"hasFlag", true, "(name: String)", "Boolean", "def hasFlag(name: String): Boolean", "Returns true if boolean flag --name was set."},
+	{"get", true, "(name: String)", "Option[String]", "def get(name: String): Option[String]", "Returns Some(value) for option --name, or None."},
+	{"getOrElse", true, "(name: String, fallback: String)", "String", "def getOrElse(name: String, fallback: String): String", "Returns value for --name, or fallback if omitted."},
+	{"getInt", true, "(name: String)", "Result[Option[Int], String]", "def getInt(name: String): Result[Option[Int], String]", "Parses option --name as an integer if present."},
+	{"getIntOrElse", true, "(name: String, fallback: Int)", "Result[Int, String]", "def getIntOrElse(name: String, fallback: Int): Result[Int, String]", "Parses option --name as Int, or returns Ok(fallback) if omitted."},
+	{"getDouble", true, "(name: String)", "Result[Option[Double], String]", "def getDouble(name: String): Result[Option[Double], String]", "Parses option --name as Double if present."},
+	{"getDoubleOrElse", true, "(name: String, fallback: Double)", "Result[Double, String]", "def getDoubleOrElse(name: String, fallback: Double): Result[Double, String]", "Parses option --name as Double, or returns Ok(fallback) if omitted."},
+	{"getAll", true, "(name: String)", "List[String]", "def getAll(name: String): List[String]", "Returns all occurrences passed for --name."},
+	{"positionals", false, "", "List[String]", "val positionals: List[String]", "Positional arguments in order."},
+	{"positional", true, "(index: Int)", "Option[String]", "def positional(index: Int): Option[String]", "Returns Some(positional) at index, or None."},
+	{"subcommand", false, "", "Option[String]", "val subcommand: Option[String]", "Matched subcommand name, if any."},
+	{"subArgs", false, "", "Option[ParsedArgs]", "val subArgs: Option[ParsedArgs]", "Parsed arguments for the matched subcommand."},
+	{"helpRequested", false, "", "Boolean", "val helpRequested: Boolean", "True if --help / -h was passed."},
+	{"versionRequested", false, "", "Boolean", "val versionRequested: Boolean", "True if --version / -V was passed."},
+	{"helpText", false, "", "String", "val helpText: String", "Formatted --help text for the matched command."},
+}
+
+NET_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"resolve", true, "(host: String)", "Result[List[String], NetError]", "def resolve(host: String): Result[List[String], NetError]", "Resolves hostname via DNS into IPv4/IPv6 address strings."},
+	{"resolveIp4", true, "(host: String)", "Result[String, NetError]", "def resolveIp4(host: String): Result[String, NetError]", "Resolves hostname to an IPv4 address string."},
+	{"resolveIp6", true, "(host: String)", "Result[String, NetError]", "def resolveIp6(host: String): Result[String, NetError]", "Resolves hostname to an IPv6 address string."},
+	{"connect", true, "(host: String, port: Int, timeoutMs: Int = 30000)", "Result[TcpStream, NetError]", "def connect(host: String, port: Int, timeoutMs: Int = 30000): Result[TcpStream, NetError]", "Opens a TCP client connection to host:port (or \"host:port\")."},
+	{"connectTls", true, "(host: String, port: Int = 443, timeoutMs: Int = 30000, verify: Boolean = true)", "Result[TcpStream, NetError]", "def connectTls(host: String, port: Int = 443, timeoutMs: Int = 30000, verify: Boolean = true): Result[TcpStream, NetError]", "Opens a TLS 1.3 encrypted TCP client stream with X.509 certificate verification."},
+	{"listen", true, "(addr: String, port?: Int)", "Result[TcpListener, NetError]", "def listen(addr: String): Result[TcpListener, NetError]", "Binds a TCP server listener on addr (e.g. \"127.0.0.1:0\" or (\"127.0.0.1\", 8080))."},
+	{"bindUdp", true, "(addr: String, port?: Int)", "Result[UdpSocket, NetError]", "def bindUdp(addr: String): Result[UdpSocket, NetError]", "Binds a UDP datagram socket on addr."},
+}
+
+TCP_STREAM_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"read", true, "(maxBytes: Int = 4096)", "Result[Bytes, NetError]", "def read(maxBytes: Int = 4096): Result[Bytes, NetError]", "Reads up to maxBytes from the stream (empty Bytes on EOF)."},
+	{"readExact", true, "(numBytes: Int)", "Result[Bytes, NetError]", "def readExact(numBytes: Int): Result[Bytes, NetError]", "Reads exactly numBytes or returns Err(NetError.ProtocolError) on early EOF."},
+	{"readAll", true, "(maxBytes: Int = 16777216)", "Result[Bytes, NetError]", "def readAll(maxBytes: Int = 16777216): Result[Bytes, NetError]", "Reads remaining bytes until peer closes connection."},
+	{"readString", true, "()", "Result[String, NetError]", "def readString(): Result[String, NetError]", "Reads remaining stream payload as a UTF-8 String."},
+	{"readLine", true, "()", "Result[Option[String], NetError]", "def readLine(): Result[Option[String], NetError]", "Reads a line stripping \\n / \\r\\n, or Ok(None) at EOF."},
+	{"write", true, "(data: String | Bytes)", "Result[Int, NetError]", "def write(data: String | Bytes): Result[Int, NetError]", "Writes all bytes of data to the stream."},
+	{"writeLine", true, "(line: String)", "Result[Unit, NetError]", "def writeLine(line: String): Result[Unit, NetError]", "Writes line followed by '\\n' to the stream."},
+	{"setTimeoutMs", true, "(millis: Int)", "Result[Unit, NetError]", "def setTimeoutMs(millis: Int): Result[Unit, NetError]", "Configures receive/send socket timeout in milliseconds."},
+	{"setNoDelay", true, "(enabled: Boolean)", "Result[Unit, NetError]", "def setNoDelay(enabled: Boolean): Result[Unit, NetError]", "Enables or disables TCP_NODELAY (Nagle's algorithm)."},
+	{"shutdownWrite", true, "()", "Result[Unit, NetError]", "def shutdownWrite(): Result[Unit, NetError]", "Half-closes the write side of the TCP connection."},
+	{"close", true, "()", "Result[Unit, NetError]", "def close(): Result[Unit, NetError]", "Closes the stream."},
+	{"localAddr", false, "", "String", "def localAddr: String", "Local bound \"host:port\" endpoint."},
+	{"localPort", false, "", "Int", "def localPort: Int", "Local bound port number."},
+	{"peerAddr", false, "", "String", "def peerAddr: String", "Remote peer \"host:port\" endpoint."},
+	{"peerPort", false, "", "Int", "def peerPort: Int", "Remote peer port number."},
+	{"isTls", false, "", "Boolean", "def isTls: Boolean", "True if this stream is TLS-encrypted."},
+	{"isClosed", false, "", "Boolean", "def isClosed: Boolean", "True if close() has been called."},
+}
+
+TCP_LISTENER_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"accept", true, "()", "Result[TcpStream, NetError]", "def accept(): Result[TcpStream, NetError]", "Accepts the next incoming TCP client connection."},
+	{"setTimeoutMs", true, "(millis: Int)", "Result[Unit, NetError]", "def setTimeoutMs(millis: Int): Result[Unit, NetError]", "Configures accept timeout in milliseconds."},
+	{"close", true, "()", "Result[Unit, NetError]", "def close(): Result[Unit, NetError]", "Closes the listening socket."},
+	{"localAddr", false, "", "String", "def localAddr: String", "Bound \"host:port\" address."},
+	{"localPort", false, "", "Int", "def localPort: Int", "Bound local port (useful when listening on port 0)."},
+	{"isClosed", false, "", "Boolean", "def isClosed: Boolean", "True if listener is closed."},
+}
+
+UDP_SOCKET_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"sendTo", true, "(data: String | Bytes, addr: String, port?: Int)", "Result[Int, NetError]", "def sendTo(data: String | Bytes, addr: String): Result[Int, NetError]", "Sends a UDP datagram to target endpoint."},
+	{"recvFrom", true, "(maxBytes: Int = 65535)", "Result[(Bytes, String), NetError]", "def recvFrom(maxBytes: Int = 65535): Result[(Bytes, String), NetError]", "Receives a UDP datagram and sender \"host:port\"."},
+	{"recvStringFrom", true, "(maxBytes: Int = 65535)", "Result[(String, String), NetError]", "def recvStringFrom(maxBytes: Int = 65535): Result[(String, String), NetError]", "Receives a UTF-8 UDP datagram and sender \"host:port\"."},
+	{"setTimeoutMs", true, "(millis: Int)", "Result[Unit, NetError]", "def setTimeoutMs(millis: Int): Result[Unit, NetError]", "Configures receive timeout in milliseconds."},
+	{"close", true, "()", "Result[Unit, NetError]", "def close(): Result[Unit, NetError]", "Closes the UDP socket."},
+	{"localAddr", false, "", "String", "def localAddr: String", "Bound \"host:port\" address."},
+	{"localPort", false, "", "Int", "def localPort: Int", "Bound local UDP port."},
+}
+
+HTTP_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"get", true, "(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def get(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Performs an HTTP/HTTPS GET request."},
+	{"post", true, "(url: String, body: String | Bytes, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def post(url: String, body: String | Bytes, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Performs an HTTP/HTTPS POST request."},
+	{"postJson", true, "(url: String, payload: Any, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def postJson(url: String, payload: Any, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Serializes payload as application/json and sends an HTTP/HTTPS POST request."},
+	{"put", true, "(url: String, body: String | Bytes, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def put(url: String, body: String | Bytes, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Performs an HTTP/HTTPS PUT request."},
+	{"putJson", true, "(url: String, payload: Any, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def putJson(url: String, payload: Any, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Serializes payload as application/json and sends an HTTP/HTTPS PUT request."},
+	{"patch", true, "(url: String, body: String | Bytes, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def patch(url: String, body: String | Bytes, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Performs an HTTP/HTTPS PATCH request."},
+	{"delete", true, "(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def delete(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Performs an HTTP/HTTPS DELETE request."},
+	{"head", true, "(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def head(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Performs an HTTP/HTTPS HEAD request."},
+	{"request", true, "(method: String, url: String, headers: Map[String, String] = Map.empty, body: String | Bytes = \"\", timeoutMs: Int = 30000, followRedirects: Boolean = true, verifyTls: Boolean = true)", "Result[HttpResponse, NetError]", "def request(method: String, url: String, headers: Map[String, String] = Map.empty, body: String | Bytes = \"\", timeoutMs: Int = 30000, followRedirects: Boolean = true, verifyTls: Boolean = true): Result[HttpResponse, NetError]", "Performs a configurable HTTP/1.1 or HTTPS request."},
+}
+
+HTTP_RESPONSE_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"status", false, "", "Int", "val status: Int", "HTTP response status code (e.g. 200, 404)."},
+	{"statusText", false, "", "String", "val statusText: String", "HTTP reason phrase (e.g. \"OK\", \"Not Found\")."},
+	{"url", false, "", "String", "val url: String", "Final resolved URL after any redirects."},
+	{"headers", false, "", "Map[String, String]", "val headers: Map[String, String]", "Lowercase-keyed response headers map."},
+	{"body", false, "", "String", "val body: String", "Response body decoded as UTF-8 text."},
+	{"bodyBytes", false, "", "Bytes", "val bodyBytes: Bytes", "Raw response body Bytes."},
+	{"isOk", false, "", "Boolean", "val isOk: Boolean", "True for 2xx status codes (200..299)."},
+	{"ok", false, "", "Boolean", "val ok: Boolean", "Alias for isOk (status in 200..299)."},
+	{"header", true, "(name: String)", "Option[String]", "def header(name: String): Option[String]", "Case-insensitive response header lookup."},
+	{"json", true, "()", "Result[Json, String]", "def json(): Result[Json, String]", "Parses response body as an RFC 8259 Json document."},
+}
+
 lookup_stdlib_module_doc :: proc(mod_name: string) -> (StdModuleDoc, bool) {
 	for m in STDLIB_MODULE_DOCS {
 		if m.name == mod_name {
@@ -620,6 +955,17 @@ get_stdlib_module_members :: proc(mod_name: string) -> []StdMemberInfo {
 	case "Process":       return PROCESS_MODULE_MEMBERS[:]
 	case "Time":          return TIME_MODULE_MEMBERS[:]
 	case "DateTime":      return DATETIME_MODULE_MEMBERS[:]
+	case "Duration":      return DURATION_MODULE_MEMBERS[:]
+	case "ULong":         return ULONG_MODULE_MEMBERS[:]
+	case "Crypto":        return CRYPTO_MODULE_MEMBERS[:]
+	case "Base64":        return BASE64_MODULE_MEMBERS[:]
+	case "Url":           return URL_MODULE_MEMBERS[:]
+	case "Json":          return JSON_MODULE_MEMBERS[:]
+	case "Csv":           return CSV_MODULE_MEMBERS[:]
+	case "Toml":          return TOML_MODULE_MEMBERS[:]
+	case "Cli", "Args":   return CLI_MODULE_MEMBERS[:]
+	case "Net":           return NET_MODULE_MEMBERS[:]
+	case "Http":          return HTTP_MODULE_MEMBERS[:]
 	case "Regex":         return REGEX_MODULE_MEMBERS[:]
 	case "Bytes":         return BYTES_MODULE_MEMBERS[:]
 	case "StringBuilder": return STRING_BUILDER_MODULE_MEMBERS[:]
@@ -670,11 +1016,29 @@ get_stdlib_instance_members :: proc(type_head: string) -> []StdMemberInfo {
 		return REGEX_MATCH_INSTANCE_MEMBERS[:]
 	case "DateTime":
 		return DATETIME_INSTANCE_MEMBERS[:]
+	case "Duration":
+		return DURATION_INSTANCE_MEMBERS[:]
+	case "ParsedUrl":
+		return PARSED_URL_INSTANCE_MEMBERS[:]
+	case "Json":
+		return JSON_INSTANCE_MEMBERS[:]
+	case "CliSpec":
+		return CLI_SPEC_INSTANCE_MEMBERS[:]
+	case "ParsedArgs":
+		return PARSED_ARGS_INSTANCE_MEMBERS[:]
+	case "TcpStream":
+		return TCP_STREAM_INSTANCE_MEMBERS[:]
+	case "TcpListener":
+		return TCP_LISTENER_INSTANCE_MEMBERS[:]
+	case "UdpSocket":
+		return UDP_SOCKET_INSTANCE_MEMBERS[:]
+	case "HttpResponse":
+		return HTTP_RESPONSE_INSTANCE_MEMBERS[:]
 	case "ProcessResult":
 		return PROCESS_RESULT_MEMBERS[:]
 	case "ChildProcess":
 		return CHILD_PROCESS_MEMBERS[:]
-	case "Int", "Long", "Short", "Byte", "Double", "Float":
+	case "Int", "Long", "Short", "Byte", "UInt", "ULong", "Double", "Float":
 		return NUMERIC_INSTANCE_MEMBERS[:]
 	case "Char":
 		return CHAR_INSTANCE_MEMBERS[:]

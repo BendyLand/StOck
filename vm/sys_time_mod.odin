@@ -2,13 +2,16 @@ package vm
 
 import "core:c/libc"
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 import dt "core:time/datetime"
 
 import "../heap"
+import "../ops"
 import "../types"
 import "../utils"
 
@@ -19,7 +22,8 @@ is_sys_process_time_module_tag :: proc(tag: string) -> bool {
 	return tag == "Sys#Module" ||
 	       tag == "Process#Module" ||
 	       tag == "Time#Module" ||
-	       tag == "DateTime#Module"
+	       tag == "DateTime#Module" ||
+	       tag == "Duration#Module"
 }
 
 // ============================================================================
@@ -998,6 +1002,13 @@ handle_time_or_datetime_get_member :: proc(vm: ^VM, tag: string, member: string,
 		push(vm, types.Data{kind = string, value = name})
 		return false
 	}
+	if tag == "Duration#Module" {
+		switch member {
+		case "zero", "Zero", "ZERO":
+			push(vm, alloc_duration_struct(vm, 0))
+			return false
+		}
+	}
 	if tag == "Time#Module" {
 		if vm.comptime_mode {
 			vm.comptime_aborted = true
@@ -1054,7 +1065,11 @@ handle_time_or_datetime_invoke :: proc(
 		return false
 	}
 
-	// Pure DateTime constructors & ISO-8601 parsing (safe in comptime too!)
+	if tag == "Duration#Module" {
+		return handle_duration_module_invoke_args(vm, method_name, args, allocator)
+	}
+
+	// Pure DateTime constructors & ISO-8601 / custom-format parsing (safe in comptime too!)
 	if (method_name == "fromUnixMillis" || method_name == "fromUnixSeconds") && (arity == 1 || arity == 2) {
 		raw_t := utils.to_int(args[0].value)
 		unix_ms := raw_t * 1000 if method_name == "fromUnixSeconds" else raw_t
@@ -1062,13 +1077,29 @@ handle_time_or_datetime_invoke :: proc(
 		push(vm, datetime_from_unix_ms_utc(vm, unix_ms, off_min, allocator))
 		return false
 	}
-	if method_name == "parseIso8601" && arity == 1 {
+	if (method_name == "parseIso8601" || method_name == "parse") && arity == 1 {
 		dt_val, err_msg, ok := parse_iso8601_datetime(vm, utils.to_string(args[0].value), allocator)
 		if !ok {
 			push(vm, alloc_err_variant(vm, types.Data{kind = string, value = err_msg}))
 		} else {
 			push(vm, alloc_ok_variant(vm, dt_val))
 		}
+		return false
+	}
+	if tag == "DateTime#Module" && method_name == "parseFormat" && arity == 2 {
+		dt_val, err_msg, ok := parse_formatted_datetime(vm, utils.to_string(args[0].value), utils.to_string(args[1].value), allocator)
+		if !ok {
+			push(vm, alloc_err_variant(vm, types.Data{kind = string, value = err_msg}))
+		} else {
+			push(vm, alloc_ok_variant(vm, dt_val))
+		}
+		return false
+	}
+	if tag == "DateTime#Module" && method_name == "between" && arity == 2 {
+		t1, ok1 := extract_datetime_unix_ms(vm, args[0])
+		t2, ok2 := extract_datetime_unix_ms(vm, args[1])
+		assert_msg(ok1 && ok2, "DateTime.between expects two DateTime arguments", vm, allocator)
+		push(vm, alloc_duration_struct(vm, (t2 - t1) * 1_000_000))
 		return false
 	}
 	if tag == "DateTime#Module" && (method_name == "of" || method_name == "apply") && arity >= 3 && arity <= 8 {
@@ -1081,17 +1112,12 @@ handle_time_or_datetime_invoke :: proc(
 		ms := utils.to_int(args[6].value) if arity >= 7 else 0
 		off_min := utils.to_int(args[7].value) if arity >= 8 else 0
 
-		if _, dt_err := dt.components_to_datetime(yr, mo, dy, hr, mn, sc, ms * 1_000_000); dt_err != .None {
+		dt_res, ok_dt := make_datetime_from_civil(vm, yr, mo, dy, hr, mn, sc, ms, off_min, false, allocator)
+		if !ok_dt {
 			push(vm, alloc_err_variant(vm, types.Data{kind = string, value = "Invalid calendar DateTime components"}))
 			return false
 		}
-		t_comp, ok_tc := time.components_to_time(yr, mo, dy, hr, mn, sc, 0)
-		if !ok_tc {
-			push(vm, alloc_err_variant(vm, types.Data{kind = string, value = "Timestamp outside representable DateTime range"}))
-			return false
-		}
-		utc_ms := time.to_unix_seconds(t_comp) * 1000 + ms - off_min * 60_000
-		push(vm, alloc_ok_variant(vm, alloc_datetime_struct(vm, yr, mo, dy, hr, mn, sc, ms, off_min, utc_ms, allocator)))
+		push(vm, alloc_ok_variant(vm, dt_res))
 		return false
 	}
 
@@ -1106,8 +1132,12 @@ handle_time_or_datetime_invoke :: proc(
 		if arity == 1 {
 			switch method_name {
 			case "sleepMs", "sleep":
-				ms := max(0, utils.to_int(args[0].value))
-				time.sleep(time.Duration(ms) * time.Millisecond)
+				if dur_ns, is_dur := extract_duration_nanos(vm, args[0]); is_dur {
+					time.sleep(time.Duration(max(i64(0), dur_ns)))
+				} else {
+					ms := max(0, utils.to_int(args[0].value))
+					time.sleep(time.Duration(ms) * time.Millisecond)
+				}
 				push(vm, types.data(nil, nil))
 				return false
 			case "sleepNanos":
@@ -1123,10 +1153,1096 @@ handle_time_or_datetime_invoke :: proc(
 				elapsed_ms := time.duration_milliseconds(time.tick_since(t0))
 				push(vm, alloc_tuple2(vm, res, types.data(elapsed_ms, nil)))
 				return false
+			case "measureDuration":
+				t0 := time.tick_now()
+				empty_args: [0]types.Data
+				res, ok_c := eval_callable_sync(vm, args[0], empty_args[:], allocator)
+				if !ok_c do return false
+				elapsed_ns := time.duration_nanoseconds(time.tick_since(t0))
+				push(vm, alloc_tuple2(vm, res, alloc_duration_struct(vm, elapsed_ns)))
+				return false
 			}
 		}
 	}
 
 	fmt.eprintfln("Unknown %s method: %s/%d", tag, method_name, arity)
 	vm_fatal_exit(vm)
+}
+
+// ============================================================================
+// 4. Duration & DateTime Calendar Arithmetic + Custom Pattern Formatting
+// ============================================================================
+
+alloc_duration_struct :: proc(vm: ^VM, nanos: i64) -> types.Data {
+	s := alloc_struct_raw(vm, "Duration")
+	s.inline[0] = {"$fields", types.Data{kind = string, value = "nanos"}}
+	s.inline[1] = {"nanos", types.data(nanos, nil)}
+	s.count = 2
+	id := alloc_heap_obj(vm, s)
+	return types.data(types.ref(id), nil)
+}
+
+extract_duration_nanos :: proc(vm: ^VM, d: types.Data) -> (i64, bool) {
+	if d.kind != types.ref do return 0, false
+	obj, exists := heap_lookup(vm, i64(d.value.(types.ref)))
+	if !exists do return 0, false
+	st, is_st := obj.(^heap.Struct)
+	if !is_st || st.type_name != "Duration" do return 0, false
+	nd, ok_n := heap.struct_get(st, "nanos")
+	if !ok_n do return 0, false
+	return utils.to_int(nd.value), true
+}
+
+extract_datetime_unix_ms :: proc(vm: ^VM, d: types.Data) -> (i64, bool) {
+	if d.kind != types.ref do return 0, false
+	obj, exists := heap_lookup(vm, i64(d.value.(types.ref)))
+	if !exists do return 0, false
+	st, is_st := obj.(^heap.Struct)
+	if !is_st || st.type_name != "DateTime" do return 0, false
+	md, ok_m := heap.struct_get(st, "unixMillis")
+	if !ok_m do return 0, false
+	return utils.to_int(md.value), true
+}
+
+format_duration_iso8601 :: proc(nanos: i64, allocator: mem.Allocator) -> string {
+	if nanos == 0 {
+		return "PT0S"
+	}
+	b := strings.builder_make(allocator)
+	u: u64
+	if nanos < 0 {
+		strings.write_string(&b, "-PT")
+		u = ~transmute(u64)nanos + 1
+	} else {
+		strings.write_string(&b, "PT")
+		u = transmute(u64)nanos
+	}
+	hours := u / 3_600_000_000_000
+	u %= 3_600_000_000_000
+	mins := u / 60_000_000_000
+	u %= 60_000_000_000
+	secs := u / 1_000_000_000
+	sub_ns := u % 1_000_000_000
+
+	if hours > 0 do fmt.sbprintf(&b, "%dH", hours)
+	if mins > 0 do fmt.sbprintf(&b, "%dM", mins)
+	if secs > 0 || sub_ns > 0 || (hours == 0 && mins == 0) {
+		if sub_ns == 0 {
+			fmt.sbprintf(&b, "%dS", secs)
+		} else {
+			frac := fmt.aprintf("%09d", sub_ns, allocator = allocator)
+			for len(frac) > 0 && frac[len(frac) - 1] == '0' do frac = frac[:len(frac) - 1]
+			fmt.sbprintf(&b, "%d.%sS", secs, frac)
+		}
+	}
+	return strings.to_string(b)
+}
+
+parse_duration_string :: proc(raw: string) -> (i64, string, bool) {
+	s := strings.trim_space(raw)
+	if len(s) == 0 {
+		return 0, "Empty duration string", false
+	}
+	sign: i64 = 1
+	pos := 0
+	if s[pos] == '-' {
+		sign = -1
+		pos += 1
+	} else if s[pos] == '+' {
+		pos += 1
+	}
+	if pos >= len(s) {
+		return 0, "Invalid duration string", false
+	}
+
+	// 1. ISO-8601 duration: `P[nD][T[nH][nM][n[.f]S]]`
+	if s[pos] == 'P' || s[pos] == 'p' {
+		pos += 1
+		in_time := false
+		saw_any := false
+		total_ns: i64 = 0
+		for pos < len(s) {
+			if s[pos] == 'T' || s[pos] == 't' {
+				if in_time do return 0, "Duplicate 'T' in ISO-8601 duration", false
+				in_time = true
+				pos += 1
+				if pos >= len(s) do return 0, "Trailing 'T' in ISO-8601 duration", false
+				continue
+			}
+			num_start := pos
+			for pos < len(s) && ((s[pos] >= '0' && s[pos] <= '9') || s[pos] == '.') {
+				pos += 1
+			}
+			if pos == num_start || pos >= len(s) {
+				return 0, "Invalid component in ISO-8601 duration", false
+			}
+			num_str := s[num_start:pos]
+			unit_ch := s[pos]
+			pos += 1
+			val, ok_f := strconv.parse_f64(num_str)
+			if !ok_f do return 0, "Invalid number in ISO-8601 duration", false
+			saw_any = true
+			if !in_time {
+				switch unit_ch {
+				case 'D', 'd': total_ns += i64(math.round_f64(val * 86_400_000_000_000.0))
+				case 'W', 'w': total_ns += i64(math.round_f64(val * 7.0 * 86_400_000_000_000.0))
+				case:
+					return 0, "Unsupported date unit in ISO-8601 duration (use D/W or T...)", false
+				}
+			} else {
+				switch unit_ch {
+				case 'H', 'h': total_ns += i64(math.round_f64(val * 3_600_000_000_000.0))
+				case 'M', 'm': total_ns += i64(math.round_f64(val * 60_000_000_000.0))
+				case 'S', 's': total_ns += i64(math.round_f64(val * 1_000_000_000.0))
+				case:
+					return 0, "Unsupported time unit in ISO-8601 duration", false
+				}
+			}
+		}
+		if !saw_any do return 0, "Empty ISO-8601 duration", false
+		return sign * total_ns, "", true
+	}
+
+	// 2. Human duration: `2h30m`, `500ms`, `1.5s`, `250us`, `100ns`, `1d12h`, `0`
+	if s[pos:] == "0" {
+		return 0, "", true
+	}
+	total_ns: i64 = 0
+	saw_seg := false
+	for pos < len(s) {
+		for pos < len(s) && (s[pos] == ' ' || s[pos] == '_') do pos += 1
+		if pos >= len(s) do break
+		num_start := pos
+		saw_dot := false
+		for pos < len(s) && ((s[pos] >= '0' && s[pos] <= '9') || (s[pos] == '.' && !saw_dot)) {
+			if s[pos] == '.' do saw_dot = true
+			pos += 1
+		}
+		if pos == num_start do return 0, "Expected numeric value in duration", false
+		num_str := s[num_start:pos]
+		unit_start := pos
+		for pos < len(s) && ((s[pos] >= 'a' && s[pos] <= 'z') || (s[pos] >= 'A' && s[pos] <= 'Z') || s[pos] >= 0x80) {
+			pos += 1
+		}
+		unit_str := s[unit_start:pos]
+		if len(unit_str) == 0 do return 0, "Missing unit suffix in duration (expected ns, us, ms, s, m, h, d)", false
+
+		mult: i64 = 0
+		switch unit_str {
+		case "ns":           mult = 1
+		case "us", "µs":     mult = 1_000
+		case "ms":           mult = 1_000_000
+		case "s", "sec":     mult = 1_000_000_000
+		case "m", "min":     mult = 60_000_000_000
+		case "h", "hr":      mult = 3_600_000_000_000
+		case "d", "day":     mult = 86_400_000_000_000
+		case "w", "wk":      mult = 7 * 86_400_000_000_000
+		case:
+			return 0, "Unknown duration unit", false
+		}
+		if !saw_dot {
+			iv, ok_i := strconv.parse_i64_of_base(num_str, 10)
+			if !ok_i do return 0, "Invalid integer in duration", false
+			total_ns += iv * mult
+		} else {
+			fv, ok_f := strconv.parse_f64(num_str)
+			if !ok_f do return 0, "Invalid number in duration", false
+			total_ns += i64(math.round_f64(fv * f64(mult)))
+		}
+		saw_seg = true
+	}
+	if !saw_seg do return 0, "Invalid duration string", false
+	return sign * total_ns, "", true
+}
+
+scaled_duration_nanos :: proc(arg: types.Data, unit_ns: i64) -> i64 {
+	if arg.kind == f64 {
+		return i64(math.round_f64(arg.value.(f64) * f64(unit_ns)))
+	}
+	return utils.to_int(arg.value) * unit_ns
+}
+
+handle_duration_module_invoke_args :: proc(
+	vm: ^VM,
+	method_name: string,
+	args: []types.Data,
+	allocator: mem.Allocator,
+) -> bool {
+	arity := len(args)
+	if arity == 0 && (method_name == "zero" || method_name == "Zero" || method_name == "ZERO") {
+		push(vm, alloc_duration_struct(vm, 0))
+		return false
+	}
+	if arity == 1 {
+		switch method_name {
+		case "ofNanos", "nanos":
+			push(vm, alloc_duration_struct(vm, scaled_duration_nanos(args[0], 1)))
+			return false
+		case "ofMicros", "micros":
+			push(vm, alloc_duration_struct(vm, scaled_duration_nanos(args[0], 1_000)))
+			return false
+		case "ofMillis", "millis":
+			push(vm, alloc_duration_struct(vm, scaled_duration_nanos(args[0], 1_000_000)))
+			return false
+		case "ofSeconds", "seconds":
+			push(vm, alloc_duration_struct(vm, scaled_duration_nanos(args[0], 1_000_000_000)))
+			return false
+		case "ofMinutes", "minutes":
+			push(vm, alloc_duration_struct(vm, scaled_duration_nanos(args[0], 60_000_000_000)))
+			return false
+		case "ofHours", "hours":
+			push(vm, alloc_duration_struct(vm, scaled_duration_nanos(args[0], 3_600_000_000_000)))
+			return false
+		case "ofDays", "days":
+			push(vm, alloc_duration_struct(vm, scaled_duration_nanos(args[0], 86_400_000_000_000)))
+			return false
+		case "parse":
+			ns, err_msg, ok := parse_duration_string(utils.to_string(args[0].value))
+			if !ok {
+				push(vm, alloc_err_variant(vm, types.Data{kind = string, value = err_msg}))
+			} else {
+				push(vm, alloc_ok_variant(vm, alloc_duration_struct(vm, ns)))
+			}
+			return false
+		}
+	}
+	if arity == 2 && method_name == "between" {
+		t1, ok1 := extract_datetime_unix_ms(vm, args[0])
+		t2, ok2 := extract_datetime_unix_ms(vm, args[1])
+		assert_msg(ok1 && ok2, "Duration.between expects (start: DateTime, end: DateTime)", vm, allocator)
+		push(vm, alloc_duration_struct(vm, (t2 - t1) * 1_000_000))
+		return false
+	}
+	fmt.eprintfln("Unknown Duration method: %s/%d", method_name, arity)
+	vm_fatal_exit(vm)
+}
+
+eval_duration_property :: proc(
+	vm: ^VM,
+	st: ^heap.Struct,
+	member: string,
+	allocator: mem.Allocator,
+) -> (types.Data, bool) {
+	nd, has_n := heap.struct_get(st, "nanos")
+	if !has_n do return types.Data{}, false
+	ns := utils.to_int(nd.value)
+	switch member {
+	case "nanos", "toNanos":
+		return types.data(ns, nil), true
+	case "toMicros":
+		return types.data(ns / 1_000, nil), true
+	case "toMillis":
+		return types.data(ns / 1_000_000, nil), true
+	case "toSeconds":
+		return types.data(ns / 1_000_000_000, nil), true
+	case "toSecondsDouble":
+		return types.data(f64(ns) / 1_000_000_000.0, nil), true
+	case "toMinutes":
+		return types.data(ns / 60_000_000_000, nil), true
+	case "toHours":
+		return types.data(ns / 3_600_000_000_000, nil), true
+	case "toDays":
+		return types.data(ns / 86_400_000_000_000, nil), true
+	case "isZero":
+		return types.data(ns == 0, nil), true
+	case "isNegative":
+		return types.data(ns < 0, nil), true
+	case "isPositive":
+		return types.data(ns > 0, nil), true
+	case "abs":
+		return alloc_duration_struct(vm, -ns if ns < 0 else ns), true
+	case "negated":
+		return alloc_duration_struct(vm, -ns), true
+	case "toIso8601":
+		return types.Data{kind = string, value = format_duration_iso8601(ns, allocator)}, true
+	case "formatHuman", "toString":
+		b := strings.builder_make(allocator)
+		format_duration_human_into(&b, ns)
+		return types.Data{kind = string, value = strings.to_string(b)}, true
+	}
+	return types.Data{}, false
+}
+
+handle_duration_instance_invoke :: proc(
+	vm: ^VM,
+	receiver: types.Data,
+	st: ^heap.Struct,
+	method_name: string,
+	arity: int,
+	allocator: mem.Allocator,
+) -> bool {
+	args_buf: [8]types.Data
+	_, args := pop_call_args(vm, arity, &args_buf, allocator)
+
+	if arity == 0 {
+		if prop, ok_p := eval_duration_property(vm, st, method_name, allocator); ok_p {
+			push(vm, prop)
+			return false
+		}
+	}
+	nd, _ := heap.struct_get(st, "nanos")
+	ns := utils.to_int(nd.value)
+
+	if arity == 1 {
+		switch method_name {
+		case "plus", "+":
+			other_ns, ok := extract_duration_nanos(vm, args[0])
+			assert_msg(ok, "Duration.plus expects a Duration", vm, allocator)
+			push(vm, alloc_duration_struct(vm, ns + other_ns))
+			return false
+		case "minus", "-":
+			other_ns, ok := extract_duration_nanos(vm, args[0])
+			assert_msg(ok, "Duration.minus expects a Duration", vm, allocator)
+			push(vm, alloc_duration_struct(vm, ns - other_ns))
+			return false
+		case "plusNanos":
+			push(vm, alloc_duration_struct(vm, ns + scaled_duration_nanos(args[0], 1)))
+			return false
+		case "plusMicros":
+			push(vm, alloc_duration_struct(vm, ns + scaled_duration_nanos(args[0], 1_000)))
+			return false
+		case "plusMillis":
+			push(vm, alloc_duration_struct(vm, ns + scaled_duration_nanos(args[0], 1_000_000)))
+			return false
+		case "plusSeconds":
+			push(vm, alloc_duration_struct(vm, ns + scaled_duration_nanos(args[0], 1_000_000_000)))
+			return false
+		case "plusMinutes":
+			push(vm, alloc_duration_struct(vm, ns + scaled_duration_nanos(args[0], 60_000_000_000)))
+			return false
+		case "plusHours":
+			push(vm, alloc_duration_struct(vm, ns + scaled_duration_nanos(args[0], 3_600_000_000_000)))
+			return false
+		case "plusDays":
+			push(vm, alloc_duration_struct(vm, ns + scaled_duration_nanos(args[0], 86_400_000_000_000)))
+			return false
+		case "minusNanos":
+			push(vm, alloc_duration_struct(vm, ns - scaled_duration_nanos(args[0], 1)))
+			return false
+		case "minusMicros":
+			push(vm, alloc_duration_struct(vm, ns - scaled_duration_nanos(args[0], 1_000)))
+			return false
+		case "minusMillis":
+			push(vm, alloc_duration_struct(vm, ns - scaled_duration_nanos(args[0], 1_000_000)))
+			return false
+		case "minusSeconds":
+			push(vm, alloc_duration_struct(vm, ns - scaled_duration_nanos(args[0], 1_000_000_000)))
+			return false
+		case "minusMinutes":
+			push(vm, alloc_duration_struct(vm, ns - scaled_duration_nanos(args[0], 60_000_000_000)))
+			return false
+		case "minusHours":
+			push(vm, alloc_duration_struct(vm, ns - scaled_duration_nanos(args[0], 3_600_000_000_000)))
+			return false
+		case "minusDays":
+			push(vm, alloc_duration_struct(vm, ns - scaled_duration_nanos(args[0], 86_400_000_000_000)))
+			return false
+		case "multipliedBy", "*":
+			if args[0].kind == f64 {
+				push(vm, alloc_duration_struct(vm, i64(math.round_f64(f64(ns) * args[0].value.(f64)))))
+			} else {
+				push(vm, alloc_duration_struct(vm, ns * utils.to_int(args[0].value)))
+			}
+			return false
+		case "dividedBy", "/":
+			if other_ns, is_dur := extract_duration_nanos(vm, args[0]); is_dur {
+				assert_msg(other_ns != 0, "Duration division by zero", vm, allocator)
+				push(vm, types.data(f64(ns) / f64(other_ns), nil))
+			} else if args[0].kind == f64 {
+				div := args[0].value.(f64)
+				assert_msg(div != 0.0, "Duration division by zero", vm, allocator)
+				push(vm, alloc_duration_struct(vm, i64(math.round_f64(f64(ns) / div))))
+			} else {
+				div := utils.to_int(args[0].value)
+				assert_msg(div != 0, "Duration division by zero", vm, allocator)
+				push(vm, alloc_duration_struct(vm, ns / div))
+			}
+			return false
+		case "compareTo":
+			other_ns, ok := extract_duration_nanos(vm, args[0])
+			assert_msg(ok, "Duration.compareTo expects a Duration", vm, allocator)
+			cmp: i64 = -1 if ns < other_ns else (1 if ns > other_ns else 0)
+			push(vm, types.data(cmp, nil))
+			return false
+		}
+	}
+
+	fmt.eprintfln("Unknown Duration method: %s/%d", method_name, arity)
+	vm_fatal_exit(vm)
+}
+
+is_gregorian_leap_year :: #force_inline proc(yr: i64) -> bool {
+	return (yr % 4 == 0 && yr % 100 != 0) || (yr % 400 == 0)
+}
+
+days_in_gregorian_month :: proc(yr, mo: i64) -> i64 {
+	switch mo {
+	case 2:
+		return 29 if is_gregorian_leap_year(yr) else 28
+	case 4, 6, 9, 11:
+		return 30
+	case:
+		return 31
+	}
+}
+
+day_of_gregorian_year :: proc(yr, mo, dy: i64) -> i64 {
+	cum := [12]i64{0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334}
+	if mo < 1 || mo > 12 do return dy
+	doy := cum[mo - 1] + dy
+	if mo > 2 && is_gregorian_leap_year(yr) {
+		doy += 1
+	}
+	return doy
+}
+
+extract_datetime_components :: proc(st: ^heap.Struct) -> (yr, mo, dy, hr, mn, sc, ms, off_min, unix_ms: i64) {
+	get_i :: proc(s: ^heap.Struct, k: string) -> i64 {
+		if d, ok := heap.struct_get(s, k); ok do return utils.to_int(d.value)
+		return 0
+	}
+	yr = get_i(st, "year")
+	mo = get_i(st, "month")
+	dy = get_i(st, "day")
+	hr = get_i(st, "hour")
+	mn = get_i(st, "minute")
+	sc = get_i(st, "second")
+	ms = get_i(st, "millis")
+	off_min = get_i(st, "offsetMinutes")
+	unix_ms = get_i(st, "unixMillis")
+	return
+}
+
+make_datetime_from_civil :: proc(
+	vm: ^VM,
+	yr, mo, dy_in, hr, mn, sc, ms, off_min: i64,
+	clamp_day: bool,
+	allocator: mem.Allocator,
+) -> (types.Data, bool) {
+	if mo < 1 || mo > 12 || hr < 0 || hr > 23 || mn < 0 || mn > 59 || sc < 0 || sc > 59 || ms < 0 || ms > 999 {
+		return types.Data{}, false
+	}
+	max_d := days_in_gregorian_month(yr, mo)
+	dy := min(max(i64(1), dy_in), max_d) if clamp_day else dy_in
+	if dy < 1 || dy > max_d {
+		return types.Data{}, false
+	}
+	if fast_ms, fast_ok, handled := fast_civil_to_unix_ms(yr, mo, dy, hr, mn, sc, ms, off_min); handled {
+		if !fast_ok do return types.Data{}, false
+		return alloc_datetime_struct(vm, yr, mo, dy, hr, mn, sc, ms, off_min, fast_ms, allocator), true
+	}
+	if _, dt_err := dt.components_to_datetime(yr, mo, dy, hr, mn, sc, ms * 1_000_000); dt_err != .None {
+		return types.Data{}, false
+	}
+	t_comp, ok_tc := time.components_to_time(yr, mo, dy, hr, mn, sc, 0)
+	if !ok_tc do return types.Data{}, false
+	utc_ms := time.to_unix_seconds(t_comp) * 1000 + ms - off_min * 60_000
+	return alloc_datetime_struct(vm, yr, mo, dy, hr, mn, sc, ms, off_min, utc_ms, allocator), true
+}
+
+@(rodata)
+MONTH_NAMES_SHORT := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+@(rodata)
+MONTH_NAMES_LONG := [12]string{
+	"January", "February", "March", "April", "May", "June",
+	"July", "August", "September", "October", "November", "December",
+}
+@(rodata)
+WEEKDAY_NAMES_SHORT := [7]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
+@(rodata)
+WEEKDAY_NAMES_LONG := [7]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
+
+local_weekday_0_sun :: proc(yr, mo, dy: i64) -> int {
+	// Sakamoto's algorithm for civil date day-of-week (`0=Sun..6=Sat`)
+	t := [12]i64{0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4}
+	y := yr - (1 if mo < 3 else 0)
+	if mo < 1 || mo > 12 do return 0
+	w := (y + floor_div_i64(y, 4) - floor_div_i64(y, 100) + floor_div_i64(y, 400) + t[mo - 1] + dy) % 7
+	return int((w + 7) % 7)
+}
+
+format_datetime_pattern :: proc(st: ^heap.Struct, pattern: string, allocator: mem.Allocator) -> string {
+	yr, mo, dy, hr, mn, sc, ms, off_min, _ := extract_datetime_components(st)
+	wday := local_weekday_0_sun(yr, mo, dy)
+	doy := day_of_gregorian_year(yr, mo, dy)
+	b := strings.builder_make(allocator)
+
+	i := 0
+	for i < len(pattern) {
+		ch := pattern[i]
+		// Single-quoted literal `'...'` (with `''` -> `'`)
+		if ch == '\'' {
+			i += 1
+			if i < len(pattern) && pattern[i] == '\'' {
+				strings.write_byte(&b, '\'')
+				i += 1
+				continue
+			}
+			for i < len(pattern) {
+				if pattern[i] == '\'' {
+					i += 1
+					if i < len(pattern) && pattern[i] == '\'' {
+						strings.write_byte(&b, '\'')
+						i += 1
+						continue
+					}
+					break
+				}
+				strings.write_byte(&b, pattern[i])
+				i += 1
+			}
+			continue
+		}
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') {
+			run_start := i
+			for i < len(pattern) && pattern[i] == ch {
+				i += 1
+			}
+			run_len := i - run_start
+			switch ch {
+			case 'y', 'Y':
+				if run_len == 2 {
+					fmt.sbprintf(&b, "%02d", ((yr % 100) + 100) % 100)
+				} else {
+					fmt.sbprintf(&b, "%04d", yr)
+				}
+			case 'M':
+				if run_len >= 4 && mo >= 1 && mo <= 12 {
+					strings.write_string(&b, MONTH_NAMES_LONG[mo - 1])
+				} else if run_len == 3 && mo >= 1 && mo <= 12 {
+					strings.write_string(&b, MONTH_NAMES_SHORT[mo - 1])
+				} else if run_len == 2 {
+					fmt.sbprintf(&b, "%02d", mo)
+				} else {
+					fmt.sbprintf(&b, "%d", mo)
+				}
+			case 'd':
+				if run_len >= 2 { fmt.sbprintf(&b, "%02d", dy) } else { fmt.sbprintf(&b, "%d", dy) }
+			case 'D':
+				if run_len >= 3 { fmt.sbprintf(&b, "%03d", doy) } else { fmt.sbprintf(&b, "%d", doy) }
+			case 'E':
+				if run_len >= 4 {
+					strings.write_string(&b, WEEKDAY_NAMES_LONG[wday])
+				} else {
+					strings.write_string(&b, WEEKDAY_NAMES_SHORT[wday])
+				}
+			case 'H':
+				if run_len >= 2 { fmt.sbprintf(&b, "%02d", hr) } else { fmt.sbprintf(&b, "%d", hr) }
+			case 'h':
+				h12 := hr % 12
+				if h12 == 0 do h12 = 12
+				if run_len >= 2 { fmt.sbprintf(&b, "%02d", h12) } else { fmt.sbprintf(&b, "%d", h12) }
+			case 'a':
+				strings.write_string(&b, "AM" if hr < 12 else "PM")
+			case 'm':
+				if run_len >= 2 { fmt.sbprintf(&b, "%02d", mn) } else { fmt.sbprintf(&b, "%d", mn) }
+			case 's':
+				if run_len >= 2 { fmt.sbprintf(&b, "%02d", sc) } else { fmt.sbprintf(&b, "%d", sc) }
+			case 'S':
+				if run_len == 1 {
+					fmt.sbprintf(&b, "%d", ms / 100)
+				} else if run_len == 2 {
+					fmt.sbprintf(&b, "%02d", ms / 10)
+				} else {
+					fmt.sbprintf(&b, "%03d", ms)
+				}
+			case 'Z':
+				sign := '+' if off_min >= 0 else '-'
+				ao := off_min if off_min >= 0 else -off_min
+				fmt.sbprintf(&b, "%c%02d%02d", sign, ao / 60, ao % 60)
+			case 'X':
+				if off_min == 0 {
+					strings.write_byte(&b, 'Z')
+				} else {
+					sign := '+' if off_min >= 0 else '-'
+					ao := off_min if off_min >= 0 else -off_min
+					if run_len >= 3 {
+						fmt.sbprintf(&b, "%c%02d:%02d", sign, ao / 60, ao % 60)
+					} else if run_len == 2 {
+						fmt.sbprintf(&b, "%c%02d%02d", sign, ao / 60, ao % 60)
+					} else {
+						fmt.sbprintf(&b, "%c%02d", sign, ao / 60)
+					}
+				}
+			case:
+				strings.write_string(&b, pattern[run_start:i])
+			}
+		} else {
+			strings.write_byte(&b, ch)
+			i += 1
+		}
+	}
+	return strings.to_string(b)
+}
+
+parse_formatted_datetime :: proc(
+	vm: ^VM,
+	input: string,
+	pattern: string,
+	allocator: mem.Allocator,
+) -> (types.Data, string, bool) {
+	yr: i64 = 1970
+	mo: i64 = 1
+	dy: i64 = 1
+	hr: i64 = 0
+	mn: i64 = 0
+	sc: i64 = 0
+	ms: i64 = 0
+	off_min: i64 = 0
+	is_12h := false
+	is_pm := false
+
+	pi := 0
+	si := 0
+
+	read_var_digits :: proc(src: string, idx: ^int, min_d, max_d: int) -> (i64, bool) {
+		start := idx^
+		count := 0
+		acc: i64 = 0
+		for idx^ < len(src) && count < max_d && src[idx^] >= '0' && src[idx^] <= '9' {
+			acc = acc * 10 + i64(src[idx^] - '0')
+			idx^ += 1
+			count += 1
+		}
+		if count < min_d do return 0, false
+		_ = start
+		return acc, true
+	}
+
+	for pi < len(pattern) {
+		ch := pattern[pi]
+		if ch == '\'' {
+			pi += 1
+			if pi < len(pattern) && pattern[pi] == '\'' {
+				if si >= len(input) || input[si] != '\'' do return types.Data{}, "Literal ''' mismatch", false
+				pi += 1
+				si += 1
+				continue
+			}
+			for pi < len(pattern) {
+				if pattern[pi] == '\'' {
+					pi += 1
+					if pi < len(pattern) && pattern[pi] == '\'' {
+						if si >= len(input) || input[si] != '\'' do return types.Data{}, "Literal ''' mismatch", false
+						pi += 1
+						si += 1
+						continue
+					}
+					break
+				}
+				if si >= len(input) || input[si] != pattern[pi] {
+					return types.Data{}, "DateTime format literal mismatch", false
+				}
+				pi += 1
+				si += 1
+			}
+			continue
+		}
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') {
+			run_start := pi
+			for pi < len(pattern) && pattern[pi] == ch do pi += 1
+			run_len := pi - run_start
+
+			switch ch {
+			case 'y', 'Y':
+				v, ok := read_var_digits(input, &si, 2 if run_len == 2 else 4, 2 if run_len == 2 else 4)
+				if !ok do return types.Data{}, "Expected year digits", false
+				yr = (2000 + v if v < 70 else 1900 + v) if run_len == 2 else v
+			case 'M':
+				if run_len >= 3 {
+					matched_m := false
+					for m_idx in 0 ..< 12 {
+						mname := MONTH_NAMES_LONG[m_idx] if run_len >= 4 else MONTH_NAMES_SHORT[m_idx]
+						if si + len(mname) <= len(input) && strings.equal_fold(input[si : si + len(mname)], mname) {
+							mo = i64(m_idx + 1)
+							si += len(mname)
+							matched_m = true
+							break
+						}
+					}
+					if !matched_m do return types.Data{}, "Expected month name", false
+				} else {
+					v, ok := read_var_digits(input, &si, run_len, 2)
+					if !ok do return types.Data{}, "Expected month digits", false
+					mo = v
+				}
+			case 'd':
+				v, ok := read_var_digits(input, &si, run_len if run_len <= 2 else 2, 2)
+				if !ok do return types.Data{}, "Expected day digits", false
+				dy = v
+			case 'E':
+				matched_w := false
+				for w_idx in 0 ..< 7 {
+					wname := WEEKDAY_NAMES_LONG[w_idx] if run_len >= 4 else WEEKDAY_NAMES_SHORT[w_idx]
+					if si + len(wname) <= len(input) && strings.equal_fold(input[si : si + len(wname)], wname) {
+						si += len(wname)
+						matched_w = true
+						break
+					}
+				}
+				if !matched_w do return types.Data{}, "Expected weekday name", false
+			case 'H':
+				v, ok := read_var_digits(input, &si, min(run_len, 2), 2)
+				if !ok do return types.Data{}, "Expected hour digits", false
+				hr = v
+			case 'h':
+				v, ok := read_var_digits(input, &si, min(run_len, 2), 2)
+				if !ok || v < 1 || v > 12 do return types.Data{}, "Expected 12-hour clock digits (1..12)", false
+				hr = v
+				is_12h = true
+			case 'a':
+				if si + 2 > len(input) do return types.Data{}, "Expected AM/PM", false
+				tok := input[si : si + 2]
+				if strings.equal_fold(tok, "AM") {
+					is_pm = false
+				} else if strings.equal_fold(tok, "PM") {
+					is_pm = true
+				} else {
+					return types.Data{}, "Expected AM or PM", false
+				}
+				si += 2
+			case 'm':
+				v, ok := read_var_digits(input, &si, min(run_len, 2), 2)
+				if !ok do return types.Data{}, "Expected minute digits", false
+				mn = v
+			case 's':
+				v, ok := read_var_digits(input, &si, min(run_len, 2), 2)
+				if !ok do return types.Data{}, "Expected second digits", false
+				sc = v
+			case 'S':
+				v, ok := read_var_digits(input, &si, 1, 3)
+				if !ok do return types.Data{}, "Expected fractional millisecond digits", false
+				if run_len == 1 {
+					ms = v * 100
+				} else if run_len == 2 {
+					ms = v * 10
+				} else {
+					ms = v
+				}
+			case 'Z', 'X':
+				if si < len(input) && (input[si] == 'Z' || input[si] == 'z') {
+					off_min = 0
+					si += 1
+				} else if si < len(input) && (input[si] == '+' || input[si] == '-') {
+					sgn: i64 = 1 if input[si] == '+' else -1
+					si += 1
+					oh, ok_h := read_var_digits(input, &si, 2, 2)
+					if !ok_h do return types.Data{}, "Expected timezone offset hours", false
+					if si < len(input) && input[si] == ':' do si += 1
+					om: i64 = 0
+					if si + 2 <= len(input) && input[si] >= '0' && input[si] <= '9' && input[si + 1] >= '0' && input[si + 1] <= '9' {
+						om, _ = read_var_digits(input, &si, 2, 2)
+					}
+					off_min = sgn * (oh * 60 + om)
+				} else {
+					return types.Data{}, "Expected timezone offset", false
+				}
+			case:
+				lit := pattern[run_start:pi]
+				if si + len(lit) > len(input) || input[si : si + len(lit)] != lit {
+					return types.Data{}, "Pattern mismatch", false
+				}
+				si += len(lit)
+			}
+		} else {
+			if si >= len(input) || input[si] != ch {
+				return types.Data{}, "Delimiter mismatch in DateTime string", false
+			}
+			pi += 1
+			si += 1
+		}
+	}
+	if si != len(input) {
+		return types.Data{}, "Trailing unparsed characters in DateTime string", false
+	}
+	if is_12h {
+		if is_pm {
+			if hr < 12 do hr += 12
+		} else {
+			if hr == 12 do hr = 0
+		}
+	}
+	res, ok_dt := make_datetime_from_civil(vm, yr, mo, dy, hr, mn, sc, ms, off_min, false, allocator)
+	if !ok_dt {
+		return types.Data{}, "Calendar values out of valid range", false
+	}
+	return res, "", true
+}
+
+eval_datetime_extra_property :: proc(
+	vm: ^VM,
+	st: ^heap.Struct,
+	member: string,
+	allocator: mem.Allocator,
+) -> (types.Data, bool) {
+	yr, mo, dy, _, _, _, _, off_min, unix_ms := extract_datetime_components(st)
+	switch member {
+	case "dayOfWeek", "isoDayOfWeek":
+		w0 := local_weekday_0_sun(yr, mo, dy)
+		iso_w: i64 = 7 if w0 == 0 else i64(w0)
+		return types.data(iso_w, nil), true
+	case "dayOfYear":
+		return types.data(day_of_gregorian_year(yr, mo, dy), nil), true
+	case "isLeapYear":
+		return types.data(is_gregorian_leap_year(yr), nil), true
+	case "toUtc":
+		return datetime_from_unix_ms_utc(vm, unix_ms, 0, allocator), true
+	case "toRfc2822":
+		return types.Data{kind = string, value = format_datetime_pattern(st, "EEE, dd MMM yyyy HH:mm:ss Z", allocator)}, true
+	}
+	return types.Data{}, false
+}
+
+handle_datetime_instance_invoke :: proc(
+	vm: ^VM,
+	receiver: types.Data,
+	st: ^heap.Struct,
+	method_name: string,
+	arity: int,
+	allocator: mem.Allocator,
+) -> (bool, bool) {
+	if arity == 0 {
+		if method_name == "toUtc" {
+			_ = pop(vm, allocator)
+			_, _, _, _, _, _, _, _, unix_ms := extract_datetime_components(st)
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms, 0, allocator))
+			return false, true
+		}
+		if prop, ok_p := eval_datetime_extra_property(vm, st, method_name, allocator); ok_p {
+			_ = pop(vm, allocator)
+			push(vm, prop)
+			return false, true
+		}
+		return false, false
+	}
+
+	if arity == 1 {
+		arg := pop(vm, allocator)
+		_ = pop(vm, allocator)
+		yr, mo, dy, hr, mn, sc, ms, off_min, unix_ms := extract_datetime_components(st)
+
+		switch method_name {
+		case "plus", "+":
+			dur_ns, ok := extract_duration_nanos(vm, arg)
+			assert_msg(ok, "DateTime.plus expects a Duration", vm, allocator)
+			delta_ms := floor_div_i64(dur_ns, 1_000_000)
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms + delta_ms, off_min, allocator))
+			return false, true
+		case "minus", "-":
+			if dur_ns, is_dur := extract_duration_nanos(vm, arg); is_dur {
+				delta_ms := floor_div_i64(dur_ns, 1_000_000)
+				push(vm, datetime_from_unix_ms_utc(vm, unix_ms - delta_ms, off_min, allocator))
+				return false, true
+			}
+			other_ms, is_dt := extract_datetime_unix_ms(vm, arg)
+			assert_msg(is_dt, "DateTime.minus expects a Duration or DateTime", vm, allocator)
+			push(vm, alloc_duration_struct(vm, (unix_ms - other_ms) * 1_000_000))
+			return false, true
+		case "diff":
+			other_ms, is_dt := extract_datetime_unix_ms(vm, arg)
+			assert_msg(is_dt, "DateTime.diff expects a DateTime", vm, allocator)
+			push(vm, alloc_duration_struct(vm, (unix_ms - other_ms) * 1_000_000))
+			return false, true
+		case "until":
+			other_ms, is_dt := extract_datetime_unix_ms(vm, arg)
+			assert_msg(is_dt, "DateTime.until expects a DateTime", vm, allocator)
+			push(vm, alloc_duration_struct(vm, (other_ms - unix_ms) * 1_000_000))
+			return false, true
+		case "plusMillis", "addMillis":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms + utils.to_int(arg.value), off_min, allocator))
+			return false, true
+		case "minusMillis":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms - utils.to_int(arg.value), off_min, allocator))
+			return false, true
+		case "plusSeconds", "addSeconds":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms + utils.to_int(arg.value) * 1_000, off_min, allocator))
+			return false, true
+		case "minusSeconds":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms - utils.to_int(arg.value) * 1_000, off_min, allocator))
+			return false, true
+		case "plusMinutes", "addMinutes":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms + utils.to_int(arg.value) * 60_000, off_min, allocator))
+			return false, true
+		case "minusMinutes":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms - utils.to_int(arg.value) * 60_000, off_min, allocator))
+			return false, true
+		case "plusHours", "addHours":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms + utils.to_int(arg.value) * 3_600_000, off_min, allocator))
+			return false, true
+		case "minusHours":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms - utils.to_int(arg.value) * 3_600_000, off_min, allocator))
+			return false, true
+		case "plusDays", "addDays":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms + utils.to_int(arg.value) * 86_400_000, off_min, allocator))
+			return false, true
+		case "minusDays":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms - utils.to_int(arg.value) * 86_400_000, off_min, allocator))
+			return false, true
+		case "plusWeeks", "addWeeks":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms + utils.to_int(arg.value) * 7 * 86_400_000, off_min, allocator))
+			return false, true
+		case "minusWeeks":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms - utils.to_int(arg.value) * 7 * 86_400_000, off_min, allocator))
+			return false, true
+		case "plusMonths", "addMonths", "minusMonths":
+			delta := utils.to_int(arg.value)
+			if method_name == "minusMonths" do delta = -delta
+			total_m := yr * 12 + (mo - 1) + delta
+			ny := floor_div_i64(total_m, 12)
+			nm := (total_m - ny * 12) + 1
+			res, ok := make_datetime_from_civil(vm, ny, nm, dy, hr, mn, sc, ms, off_min, true, allocator)
+			assert_msg(ok, "DateTime month shift overflowed representable range", vm, allocator)
+			push(vm, res)
+			return false, true
+		case "plusYears", "addYears", "minusYears":
+			delta := utils.to_int(arg.value)
+			if method_name == "minusYears" do delta = -delta
+			res, ok := make_datetime_from_civil(vm, yr + delta, mo, dy, hr, mn, sc, ms, off_min, true, allocator)
+			assert_msg(ok, "DateTime year shift overflowed representable range", vm, allocator)
+			push(vm, res)
+			return false, true
+		case "withOffsetMinutes":
+			push(vm, datetime_from_unix_ms_utc(vm, unix_ms, utils.to_int(arg.value), allocator))
+			return false, true
+		case "withYear":
+			res, ok := make_datetime_from_civil(vm, utils.to_int(arg.value), mo, dy, hr, mn, sc, ms, off_min, true, allocator)
+			assert_msg(ok, "Invalid year in DateTime.withYear", vm, allocator)
+			push(vm, res)
+			return false, true
+		case "withMonth":
+			res, ok := make_datetime_from_civil(vm, yr, utils.to_int(arg.value), dy, hr, mn, sc, ms, off_min, true, allocator)
+			assert_msg(ok, "Invalid month in DateTime.withMonth", vm, allocator)
+			push(vm, res)
+			return false, true
+		case "withDay":
+			res, ok := make_datetime_from_civil(vm, yr, mo, utils.to_int(arg.value), hr, mn, sc, ms, off_min, false, allocator)
+			assert_msg(ok, "Invalid day in DateTime.withDay", vm, allocator)
+			push(vm, res)
+			return false, true
+		case "withHour":
+			res, ok := make_datetime_from_civil(vm, yr, mo, dy, utils.to_int(arg.value), mn, sc, ms, off_min, false, allocator)
+			assert_msg(ok, "Invalid hour in DateTime.withHour", vm, allocator)
+			push(vm, res)
+			return false, true
+		case "withMinute":
+			res, ok := make_datetime_from_civil(vm, yr, mo, dy, hr, utils.to_int(arg.value), sc, ms, off_min, false, allocator)
+			assert_msg(ok, "Invalid minute in DateTime.withMinute", vm, allocator)
+			push(vm, res)
+			return false, true
+		case "withSecond":
+			res, ok := make_datetime_from_civil(vm, yr, mo, dy, hr, mn, utils.to_int(arg.value), ms, off_min, false, allocator)
+			assert_msg(ok, "Invalid second in DateTime.withSecond", vm, allocator)
+			push(vm, res)
+			return false, true
+		case "withMillis":
+			res, ok := make_datetime_from_civil(vm, yr, mo, dy, hr, mn, sc, utils.to_int(arg.value), off_min, false, allocator)
+			assert_msg(ok, "Invalid millis in DateTime.withMillis", vm, allocator)
+			push(vm, res)
+			return false, true
+		case "isBefore":
+			other_ms, is_dt := extract_datetime_unix_ms(vm, arg)
+			assert_msg(is_dt, "DateTime.isBefore expects a DateTime", vm, allocator)
+			push(vm, types.data(unix_ms < other_ms, nil))
+			return false, true
+		case "isAfter":
+			other_ms, is_dt := extract_datetime_unix_ms(vm, arg)
+			assert_msg(is_dt, "DateTime.isAfter expects a DateTime", vm, allocator)
+			push(vm, types.data(unix_ms > other_ms, nil))
+			return false, true
+		case "compareTo":
+			other_ms, is_dt := extract_datetime_unix_ms(vm, arg)
+			assert_msg(is_dt, "DateTime.compareTo expects a DateTime", vm, allocator)
+			cmp: i64 = -1 if unix_ms < other_ms else (1 if unix_ms > other_ms else 0)
+			push(vm, types.data(cmp, nil))
+			return false, true
+		case "format":
+			pat := utils.to_string(arg.value)
+			push(vm, types.Data{kind = string, value = format_datetime_pattern(st, pat, allocator)})
+			return false, true
+		}
+
+		// Not matched — restore stack shouldn't happen since DateTime is a closed builtin struct
+		fmt.eprintfln("Unknown DateTime method: %s/1", method_name)
+		vm_fatal_exit(vm)
+	}
+
+	return false, false
+}
+
+try_eval_time_neg_op :: proc(vm: ^VM, val: types.Data) -> (types.Data, bool) {
+	if ns, is_dur := extract_duration_nanos(vm, val); is_dur {
+		return alloc_duration_struct(vm, -ns), true
+	}
+	return types.Data{}, false
+}
+
+try_eval_time_binary_op :: proc(
+	vm: ^VM,
+	lhs, rhs: types.Data,
+	op: ops.OpCode,
+	allocator: mem.Allocator,
+) -> (types.Data, bool) {
+	if ns_a, is_dur_a := extract_duration_nanos(vm, lhs); is_dur_a {
+		#partial switch op {
+		case .Add:
+			if ns_b, is_dur_b := extract_duration_nanos(vm, rhs); is_dur_b {
+				return alloc_duration_struct(vm, ns_a + ns_b), true
+			}
+		case .Sub:
+			if ns_b, is_dur_b := extract_duration_nanos(vm, rhs); is_dur_b {
+				return alloc_duration_struct(vm, ns_a - ns_b), true
+			}
+		case .Mult:
+			if rhs.kind == i64 {
+				return alloc_duration_struct(vm, ns_a * rhs.value.(i64)), true
+			}
+			if rhs.kind == f64 {
+				return alloc_duration_struct(vm, i64(math.round_f64(f64(ns_a) * rhs.value.(f64)))), true
+			}
+		case .Div:
+			if ns_b, is_dur_b := extract_duration_nanos(vm, rhs); is_dur_b {
+				assert_msg(ns_b != 0, "Duration division by zero", vm, allocator)
+				return types.data(f64(ns_a) / f64(ns_b), nil), true
+			}
+			if rhs.kind == i64 {
+				div := rhs.value.(i64)
+				assert_msg(div != 0, "Duration division by zero", vm, allocator)
+				return alloc_duration_struct(vm, ns_a / div), true
+			}
+			if rhs.kind == f64 {
+				div := rhs.value.(f64)
+				assert_msg(div != 0.0, "Duration division by zero", vm, allocator)
+				return alloc_duration_struct(vm, i64(math.round_f64(f64(ns_a) / div))), true
+			}
+		}
+	}
+	if op == .Mult && (lhs.kind == i64 || lhs.kind == f64) {
+		if ns_b, is_dur_b := extract_duration_nanos(vm, rhs); is_dur_b {
+			if lhs.kind == i64 {
+				return alloc_duration_struct(vm, lhs.value.(i64) * ns_b), true
+			}
+			return alloc_duration_struct(vm, i64(math.round_f64(lhs.value.(f64) * f64(ns_b)))), true
+		}
+	}
+	if lhs.kind == types.ref {
+		if obj_a, ex_a := heap_lookup(vm, i64(lhs.value.(types.ref))); ex_a {
+			if st_a, is_st_a := obj_a.(^heap.Struct); is_st_a && st_a.type_name == "DateTime" {
+				_, _, _, _, _, _, _, off_min, unix_ms := extract_datetime_components(st_a)
+				#partial switch op {
+				case .Add:
+					if ns_b, is_dur_b := extract_duration_nanos(vm, rhs); is_dur_b {
+						return datetime_from_unix_ms_utc(vm, unix_ms + floor_div_i64(ns_b, 1_000_000), off_min, allocator), true
+					}
+				case .Sub:
+					if ns_b, is_dur_b := extract_duration_nanos(vm, rhs); is_dur_b {
+						return datetime_from_unix_ms_utc(vm, unix_ms - floor_div_i64(ns_b, 1_000_000), off_min, allocator), true
+					}
+					if ms_b, is_dt_b := extract_datetime_unix_ms(vm, rhs); is_dt_b {
+						return alloc_duration_struct(vm, (unix_ms - ms_b) * 1_000_000), true
+					}
+				}
+			}
+		}
+	}
+	return types.Data{}, false
 }

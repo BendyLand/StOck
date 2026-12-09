@@ -380,7 +380,7 @@ default_data_for_type :: proc(t: ^ast.StType, arena: mem.Allocator) -> types.Dat
 	#partial switch nt in t^ {
 	case ast.StNamedType:
 		switch nt.Name {
-		case "Int", "Long", "Byte", "UInt":
+		case "Int", "Long", "Byte", "UInt", "ULong":
 			return types.data(i64(0), nil)
 		case "Double":
 			return types.data(f64(0.0), nil)
@@ -524,11 +524,12 @@ canonicalize_type_head :: proc(c: ^StCompiler, fs: ^FuncScope, raw_name: string)
 		return "Boolean"
 	case "View":
 		return "Iterator"
-	case "Int", "Long", "Byte", "UInt", "Double", "Float", "Boolean", "Char", "String", "Unit", "Any",
+	case "Int", "Long", "Byte", "UInt", "ULong", "Double", "Float", "Boolean", "Char", "String", "Unit", "Any",
 	     "List", "Seq", "Array", "Range", "Iterator", "Ordering", "Option", "Result", "IoError", "NetError",
 	     "Bytes", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet",
 	     "StringBuilder", "Regex", "RegexMatch", "File", "SeekFrom", "FileStat", "DirEntry",
-	     "ProcessResult", "ChildProcess", "DateTime":
+	     "ProcessResult", "ChildProcess", "DateTime", "Duration",
+	     "ParsedUrl", "Json", "CliSpec", "ParsedArgs", "TcpStream", "TcpListener", "UdpSocket", "HttpResponse":
 		return raw_name
 	}
 	if dot := strings.index_byte(raw_name, '.'); dot > 0 {
@@ -619,7 +620,16 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 	if expr == nil do return nil
 	#partial switch e in expr^ {
 	case ast.StIntLit:
-		return make_named_type("Int", nil, c.arena)
+		return make_named_type("ULong" if e.IsUnsigned else "Int", nil, c.arena)
+	case ast.StUnary:
+		ot := infer_concrete_expr_type(c, fs, e.Operand, emit_diagnostics)
+		if e.Op == "!" {
+			return make_named_type("Boolean", nil, c.arena)
+		}
+		if e.Op == "-" || e.Op == "~" {
+			return ot
+		}
+		return nil
 	case ast.StFloatLit:
 		return make_named_type("Double", nil, c.arena)
 	case ast.StBoolLit:
@@ -811,8 +821,14 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 			if lt != nil && rt != nil {
 				if lnt, ok1 := lt^.(ast.StNamedType); ok1 {
 					if rnt, ok2 := rt^.(ast.StNamedType); ok2 {
-						if lnt.Name == "Double" || rnt.Name == "Double" do return make_named_type("Double", nil, c.arena)
-						if lnt.Name == "Int" && rnt.Name == "Int" do return lt
+						lh := canonicalize_type_head(c, fs, lnt.Name)
+						rh := canonicalize_type_head(c, fs, rnt.Name)
+						if lh == "Duration" && rh == "Duration" do return make_named_type("Duration", nil, c.arena)
+						if lh == "DateTime" && rh == "Duration" do return make_named_type("DateTime", nil, c.arena)
+						if lh == "Double" || rh == "Double" do return make_named_type("Double", nil, c.arena)
+						if lh == "ULong" || rh == "ULong" do return make_named_type("ULong", nil, c.arena)
+						if lh == "Long" || rh == "Long" do return make_named_type("Long", nil, c.arena)
+						if lh == "Int" && rh == "Int" do return lt
 					}
 				}
 			}
@@ -821,11 +837,30 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 			if lt != nil && rt != nil {
 				if lnt, ok1 := lt^.(ast.StNamedType); ok1 {
 					if rnt, ok2 := rt^.(ast.StNamedType); ok2 {
-						if lnt.Name == "Double" || rnt.Name == "Double" do return make_named_type("Double", nil, c.arena)
-						if lnt.Name == "Int" && rnt.Name == "Int" do return lt
+						lh := canonicalize_type_head(c, fs, lnt.Name)
+						rh := canonicalize_type_head(c, fs, rnt.Name)
+						if e.Op == "-" {
+							if lh == "Duration" && rh == "Duration" do return make_named_type("Duration", nil, c.arena)
+							if lh == "DateTime" && rh == "Duration" do return make_named_type("DateTime", nil, c.arena)
+							if lh == "DateTime" && rh == "DateTime" do return make_named_type("Duration", nil, c.arena)
+						}
+						if e.Op == "*" {
+							if lh == "Duration" && (rh == "Int" || rh == "Long" || rh == "Double") do return make_named_type("Duration", nil, c.arena)
+							if (lh == "Int" || lh == "Long" || lh == "Double") && rh == "Duration" do return make_named_type("Duration", nil, c.arena)
+						}
+						if e.Op == "/" {
+							if lh == "Duration" && rh == "Duration" do return make_named_type("Double", nil, c.arena)
+							if lh == "Duration" && (rh == "Int" || rh == "Long" || rh == "Double") do return make_named_type("Duration", nil, c.arena)
+						}
+						if lh == "Double" || rh == "Double" do return make_named_type("Double", nil, c.arena)
+						if lh == "ULong" || rh == "ULong" do return make_named_type("ULong", nil, c.arena)
+						if lh == "Long" || rh == "Long" do return make_named_type("Long", nil, c.arena)
+						if lh == "Int" && rh == "Int" do return lt
 					}
 				}
 			}
+		case "&", "|", "^", "<<", ">>", ">>>":
+			return lt
 		}
 	case ast.StMember:
 		if id, is_id := e.Object^.(ast.StIdent); is_id {
@@ -833,6 +868,13 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 				q := pkg_qual(tpkg, e.Member, c.arena)
 				if fd, ok := c.top_vars[q]; ok && fd.Type != nil {
 					return qualify_def_site_type(c, c.decl_sites[q], fd.Type)
+				}
+			}
+			if !is_shadowed(c, fs, id.Name) {
+				if mod_tag, is_mod := resolve_stdlib_module_handle(fs, id.Name); is_mod {
+					if mod_prop_t := infer_stdlib_module_call_type(c, fs, mod_tag, e.Member, ast.StCall{}, false); mod_prop_t != nil {
+						return mod_prop_t
+					}
 				}
 			}
 		}
@@ -870,6 +912,9 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 			if md, msite, ok_m := find_method_on_qtype(c, owner_q, e.Member); ok_m && !md.HasParens && md.ReturnType != nil {
 				return qualify_def_site_type(c, msite, md.ReturnType)
 			}
+		}
+		if prop_t := infer_builtin_member_call_type(c, fs, ot, e.Member, ast.StCall{}, false); prop_t != nil {
+			return prop_t
 		}
 		if ext, ok_ext := find_extension_for_expr(c, fs, e.Object, e.Member); ok_ext && !ext.method.HasParens {
 			return infer_extension_return_type(c, fs, ext, e.Object, nil, nil, nil, emit_diagnostics)
@@ -1119,6 +1164,9 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 				if ft, is_ft := callee_r^.(ast.StFuncType); is_ft {
 					return ft.ReturnType
 				}
+				if nt_c, is_nt_c := callee_r^.(ast.StNamedType); is_nt_c && canonicalize_type_head(c, fs, nt_c.Name) == "Json" && len(e.Args) == 1 {
+					return callee_r
+				}
 			}
 		}
 	case ast.StBlock:
@@ -1212,7 +1260,10 @@ are_types_compatible :: proc(c: ^StCompiler, fs: ^FuncScope, expected: ^ast.StTy
 			}
 			return true
 		}
-		if exp_head == "Long" && act_head == "Int" {
+		if exp_head == "Long" && (act_head == "Int" || act_head == "UInt" || act_head == "Byte") {
+			return true
+		}
+		if exp_head == "ULong" && (act_head == "Int" || act_head == "Long" || act_head == "UInt" || act_head == "Byte") {
 			return true
 		}
 		if exp_head == "Double" && (act_head == "Int" || act_head == "Long" || act_head == "Float") {
@@ -1267,7 +1318,7 @@ check_type_assignable :: proc(
 		if _, is_null := expr^.(ast.StNullLit); is_null {
 			// `null` inhabits every reference type, but not the value primitives
 			switch exp_head {
-			case "Int", "Long", "Short", "Byte", "Double", "Float", "Boolean", "Char":
+			case "Int", "Long", "Short", "Byte", "UInt", "ULong", "Double", "Float", "Boolean", "Char":
 			case:
 				return
 			}
@@ -1727,8 +1778,205 @@ infer_stdlib_module_call_type :: proc(
 		case "continually", "fill", "unfold", "fromNext":
 			return make_named_type("Iterator", call.TypeArgs, c.arena)
 		}
+	case "Bytes#Module":
+		switch member {
+		case "fromHex", "fromBase64":
+			return make_result_type("Bytes", "String", c.arena)
+		case "empty", "alloc", "of", "fromString", "fromSeq", "fromList", "fromArray":
+			return make_named_type("Bytes", nil, c.arena)
+		}
+	case "ULong#Module":
+		switch member {
+		case "MaxValue", "MAX_VALUE", "MinValue", "MIN_VALUE", "of", "apply", "fromBits", "divide", "div", "remainder", "rem", "mod":
+			return make_named_type("ULong", nil, c.arena)
+		case "ordering":
+			targs := make([]^ast.StType, 1, c.arena)
+			targs[0] = make_named_type("ULong", nil, c.arena)
+			return make_named_type("Ordering", targs, c.arena)
+		case "parse":
+			return make_result_type("ULong", "String", c.arena)
+		case "parseOpt":
+			return make_option_type("ULong", c.arena)
+		case "toString", "toHex", "toHexString":
+			return make_named_type("String", nil, c.arena)
+		case "toDouble":
+			return make_named_type("Double", nil, c.arena)
+		case "compare":
+			return make_named_type("Int", nil, c.arena)
+		case "lt", "le", "gt", "ge":
+			return make_named_type("Boolean", nil, c.arena)
+		}
+	case "Duration#Module":
+		switch member {
+		case "parse":
+			return make_result_type("Duration", "String", c.arena)
+		case "zero", "Zero", "ZERO", "ofNanos", "nanos", "ofMicros", "micros", "ofMillis", "millis",
+		     "apply", "of", "ofSeconds", "seconds", "ofMinutes", "minutes", "ofHours", "hours", "ofDays", "days", "between":
+			return make_named_type("Duration", nil, c.arena)
+		}
+	case "DateTime#Module":
+		switch member {
+		case "of", "apply", "parseIso8601", "parseFormat":
+			return make_result_type("DateTime", "String", c.arena)
+		case "fromUnixMillis", "fromUnixSeconds":
+			return make_named_type("DateTime", nil, c.arena)
+		case "between":
+			return make_named_type("Duration", nil, c.arena)
+		}
+	case "Time#Module":
+		switch member {
+		case "parseIso8601":
+			return make_result_type("DateTime", "String", c.arena)
+		case "nowUtc", "nowLocal", "fromUnixMillis", "fromUnixSeconds":
+			return make_named_type("DateTime", nil, c.arena)
+		case "monoNanos", "monoMillis", "unixSeconds", "unixMillis", "unixNanos":
+			return make_named_type("Int", nil, c.arena)
+		case "sleepMs", "sleep", "sleepNanos":
+			return make_named_type("Unit", nil, c.arena)
+		}
+	case "Crypto#Module":
+		switch member {
+		case "randomBytes", "sha256Bytes", "sha384Bytes", "sha512Bytes", "sha3_256Bytes", "blake2bBytes", "blake3Bytes", "hmacSha256Bytes", "hmacSha512Bytes":
+			return make_named_type("Bytes", nil, c.arena)
+		case "blake3Keyed", "hmac":
+			return make_result_type("String", "String", c.arena)
+		case "blake3KeyedBytes", "hmacBytes":
+			return make_result_type("Bytes", "String", c.arena)
+		case "randomHex", "randomUuid", "uuid4", "crc32Hex", "sha256", "sha384", "sha512", "sha3_256", "blake2b", "blake3", "hmacSha256", "hmacSha512":
+			return make_named_type("String", nil, c.arena)
+		case "randomInt", "crc32", "adler32":
+			return make_named_type("Int", nil, c.arena)
+		case "constantTimeEquals", "secureEquals":
+			return make_named_type("Boolean", nil, c.arena)
+		}
+	case "Base64#Module":
+		switch member {
+		case "encode", "encodeUrl":
+			return make_named_type("String", nil, c.arena)
+		case "decode", "decodeUrl":
+			return make_result_type("Bytes", "String", c.arena)
+		case "decodeString", "decodeUrlString":
+			return make_result_type("String", "String", c.arena)
+		}
+	case "Url#Module":
+		switch member {
+		case "encode", "encodeComponent", "encodeForm", "encodeQuery":
+			return make_named_type("String", nil, c.arena)
+		case "decode", "decodeComponent", "decodeForm":
+			return make_result_type("String", "String", c.arena)
+		case "decodeQuery":
+			margs := make([]^ast.StType, 2, c.arena)
+			margs[0] = make_named_type("String", nil, c.arena)
+			margs[1] = make_named_type("String", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("Map", margs, c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "parse":
+			return make_result_type("ParsedUrl", "String", c.arena)
+		}
+	case "Json#Module":
+		switch member {
+		case "decode":
+			if len(call.TypeArgs) == 1 {
+				rargs := make([]^ast.StType, 2, c.arena)
+				rargs[0] = call.TypeArgs[0]
+				rargs[1] = make_named_type("String", nil, c.arena)
+				return make_named_type("Result", rargs, c.arena)
+			}
+			return make_result_type("Any", "String", c.arena)
+		case "parse":
+			return make_result_type("Json", "String", c.arena)
+		case "stringify", "encode", "pretty":
+			return make_named_type("String", nil, c.arena)
+		case "Null", "null", "emptyObj", "emptyArr", "Bool", "bool", "Num", "num", "Str", "str", "Arr", "Obj", "arr", "obj", "from", "toJson":
+			return make_named_type("Json", nil, c.arena)
+		}
+	case "Csv#Module":
+		switch member {
+		case "parse":
+			s_arg := make([]^ast.StType, 1, c.arena)
+			s_arg[0] = make_named_type("String", nil, c.arena)
+			row_t := make_named_type("List", s_arg, c.arena)
+			r_arg := make([]^ast.StType, 1, c.arena)
+			r_arg[0] = row_t
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("List", r_arg, c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "parseWithHeaders":
+			margs := make([]^ast.StType, 2, c.arena)
+			margs[0] = make_named_type("String", nil, c.arena)
+			margs[1] = make_named_type("String", nil, c.arena)
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("Map", margs, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("List", largs, c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "format", "stringify", "formatWithHeaders":
+			return make_named_type("String", nil, c.arena)
+		}
+	case "Toml#Module":
+		switch member {
+		case "parse":
+			return make_result_type("Json", "String", c.arena)
+		case "parseMap":
+			margs := make([]^ast.StType, 2, c.arena)
+			margs[0] = make_named_type("String", nil, c.arena)
+			margs[1] = make_named_type("Any", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("Map", margs, c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "stringify", "encode":
+			return make_named_type("String", nil, c.arena)
+		}
+	case "Args#Module", "Cli#Module":
+		switch member {
+		case "parse", "parseSys":
+			return make_named_type("ParsedArgs", nil, c.arena)
+		case "spec", "app":
+			return make_named_type("CliSpec", nil, c.arena)
+		}
+	case "Net#Module":
+		switch member {
+		case "resolve":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("String", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("List", largs, c.arena)
+			rargs[1] = make_named_type("NetError", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "resolveIp4", "resolveIp6":
+			return make_result_type("String", "NetError", c.arena)
+		case "connect", "dialTcp", "connectTls", "dialTls":
+			return make_result_type("TcpStream", "NetError", c.arena)
+		case "listen", "listenTcp":
+			return make_result_type("TcpListener", "NetError", c.arena)
+		case "bindUdp":
+			return make_result_type("UdpSocket", "NetError", c.arena)
+		}
+	case "Http#Module":
+		switch member {
+		case "get", "delete", "head", "post", "put", "patch", "postJson", "putJson", "request":
+			return make_result_type("HttpResponse", "NetError", c.arena)
+		}
 	}
 	return nil
+}
+
+make_option_type :: proc(inner_name: string, arena: mem.Allocator) -> ^ast.StType {
+	targs := make([]^ast.StType, 1, arena)
+	targs[0] = make_named_type(inner_name, nil, arena)
+	return make_named_type("Option", targs, arena)
+}
+
+make_result_type :: proc(ok_name: string, err_name: string, arena: mem.Allocator) -> ^ast.StType {
+	targs := make([]^ast.StType, 2, arena)
+	targs[0] = make_named_type(ok_name, nil, arena)
+	targs[1] = make_named_type(err_name, nil, arena)
+	return make_named_type("Result", targs, arena)
 }
 
 infer_builtin_member_call_type :: proc(
@@ -1774,6 +2022,279 @@ infer_builtin_member_call_type :: proc(
 			targs := make([]^ast.StType, 1, c.arena)
 			targs[0] = make_named_type("Double", nil, c.arena)
 			return make_named_type("Option", targs, c.arena)
+		case "toULongOpt":
+			return make_option_type("ULong", c.arena)
+		case "toULong":
+			return make_named_type("ULong", nil, c.arena)
+		}
+	}
+	if head == "Int" || head == "Long" || head == "Byte" || head == "UInt" || head == "ULong" {
+		switch member {
+		case "toULong":
+			return make_named_type("ULong", nil, c.arena)
+		case "toUnsignedString", "toHexString", "toBinaryString":
+			return make_named_type("String", nil, c.arena)
+		}
+	}
+	if head == "Bytes" {
+		switch member {
+		case "readF32LE", "readF32BE", "readF64LE", "readF64BE":
+			return make_named_type("Double", nil, c.arena)
+		case "readU64LE", "readU64BE":
+			return make_named_type("ULong", nil, c.arena)
+		case "readU8", "readI8", "readU16LE", "readU16BE", "readI16LE", "readI16BE", "readU32LE", "readU32BE", "readI32LE", "readI32BE", "readI64LE", "readI64BE", "length", "size":
+			return make_named_type("Int", nil, c.arena)
+		case "toBase64", "toBase64Url", "toHex", "toUtf8":
+			return make_named_type("String", nil, c.arena)
+		case "slice", "concat", "clone":
+			return make_named_type("Bytes", nil, c.arena)
+		}
+	}
+	if head == "Duration" {
+		switch member {
+		case "nanos", "toNanos", "toMicros", "toMillis", "toSeconds", "toMinutes", "toHours", "toDays", "compareTo":
+			return make_named_type("Int", nil, c.arena)
+		case "toSecondsDouble":
+			return make_named_type("Double", nil, c.arena)
+		case "isZero", "isNegative", "isPositive":
+			return make_named_type("Boolean", nil, c.arena)
+		case "toIso8601", "formatHuman", "toString":
+			return make_named_type("String", nil, c.arena)
+		case "abs", "negated", "plus", "minus", "plusNanos", "plusMicros", "plusMillis", "plusSeconds", "plusMinutes", "plusHours", "plusDays",
+		     "minusNanos", "minusMicros", "minusMillis", "minusSeconds", "minusMinutes", "minusHours", "minusDays", "multipliedBy":
+			return make_named_type("Duration", nil, c.arena)
+		case "dividedBy":
+			if len(call.Args) == 1 {
+				at := infer_concrete_expr_type(c, fs, call.Args[0], false)
+				if at != nil {
+					if ant, ok_a := at^.(ast.StNamedType); ok_a && canonicalize_type_head(c, fs, ant.Name) == "Duration" {
+						return make_named_type("Double", nil, c.arena)
+					}
+				}
+			}
+			return make_named_type("Duration", nil, c.arena)
+		}
+	}
+	if head == "DateTime" {
+		switch member {
+		case "year", "month", "day", "hour", "minute", "second", "millis", "offsetMinutes", "unixMillis", "unixSeconds", "weekday", "dayOfWeek", "isoDayOfWeek", "dayOfYear", "compareTo":
+			return make_named_type("Int", nil, c.arena)
+		case "isLeapYear", "isBefore", "isAfter":
+			return make_named_type("Boolean", nil, c.arena)
+		case "toIso8601", "toRfc2822", "format", "toString":
+			return make_named_type("String", nil, c.arena)
+		case "diff", "until":
+			return make_named_type("Duration", nil, c.arena)
+		case "minus":
+			if len(call.Args) == 1 {
+				at := infer_concrete_expr_type(c, fs, call.Args[0], false)
+				if at != nil {
+					if ant, ok_a := at^.(ast.StNamedType); ok_a && canonicalize_type_head(c, fs, ant.Name) == "DateTime" {
+						return make_named_type("Duration", nil, c.arena)
+					}
+				}
+			}
+			return make_named_type("DateTime", nil, c.arena)
+		case "toUtc", "plus", "plusMillis", "addMillis", "minusMillis", "plusSeconds", "addSeconds", "minusSeconds",
+		     "plusMinutes", "addMinutes", "minusMinutes", "plusHours", "addHours", "minusHours",
+		     "plusDays", "addDays", "minusDays", "plusWeeks", "addWeeks", "minusWeeks",
+		     "plusMonths", "addMonths", "minusMonths", "plusYears", "addYears", "minusYears",
+		     "withYear", "withMonth", "withDay", "withHour", "withMinute", "withSecond", "withMillis", "withOffsetMinutes":
+			return make_named_type("DateTime", nil, c.arena)
+		}
+	}
+	if head == "ParsedUrl" {
+		switch member {
+		case "scheme", "host", "path", "query", "fragment", "userInfo", "origin":
+			return make_named_type("String", nil, c.arena)
+		case "port":
+			return make_option_type("Int", c.arena)
+		case "effectivePort":
+			return make_named_type("Int", nil, c.arena)
+		case "queryParams":
+			margs := make([]^ast.StType, 2, c.arena)
+			margs[0] = make_named_type("String", nil, c.arena)
+			margs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Map", margs, c.arena)
+		}
+	}
+	if head == "Json" {
+		switch member {
+		case "isNull", "isBool", "isNumber", "isString", "isArray", "isObject", "containsKey":
+			return make_named_type("Boolean", nil, c.arena)
+		case "kind", "stringify", "pretty", "toString":
+			return make_named_type("String", nil, c.arena)
+		case "size", "length":
+			return make_named_type("Int", nil, c.arena)
+		case "asBool", "getBool":
+			return make_option_type("Boolean", c.arena)
+		case "asInt", "asLong", "getInt":
+			return make_option_type("Int", c.arena)
+		case "asDouble", "getDouble":
+			return make_option_type("Double", c.arena)
+		case "asString", "getString":
+			return make_option_type("String", c.arena)
+		case "asList", "asArray":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("Json", nil, c.arena)
+			oargs := make([]^ast.StType, 1, c.arena)
+			oargs[0] = make_named_type("List", largs, c.arena)
+			return make_named_type("Option", oargs, c.arena)
+		case "asMap", "asObject":
+			margs := make([]^ast.StType, 2, c.arena)
+			margs[0] = make_named_type("String", nil, c.arena)
+			margs[1] = make_named_type("Json", nil, c.arena)
+			oargs := make([]^ast.StType, 1, c.arena)
+			oargs[0] = make_named_type("Map", margs, c.arena)
+			return make_named_type("Option", oargs, c.arena)
+		case "get", "at":
+			return make_option_type("Json", c.arena)
+		case "apply", "getOrElse":
+			return make_named_type("Json", nil, c.arena)
+		case "keys":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("String", nil, c.arena)
+			return make_named_type("List", largs, c.arena)
+		case "values":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("Json", nil, c.arena)
+			return make_named_type("List", largs, c.arena)
+		}
+	}
+	if head == "CliSpec" {
+		switch member {
+		case "version", "description", "flag", "option", "requiredOption", "intOption", "doubleOption", "multiOption", "positional", "restPositionals", "subcommand":
+			return make_named_type("CliSpec", nil, c.arena)
+		case "parse", "parseSys":
+			return make_result_type("ParsedArgs", "String", c.arena)
+		case "helpText", "formatHelp", "name":
+			return make_named_type("String", nil, c.arena)
+		}
+	}
+	if head == "ParsedArgs" {
+		switch member {
+		case "hasFlag", "flag", "helpRequested", "versionRequested":
+			return make_named_type("Boolean", nil, c.arena)
+		case "get", "positional", "subcommand":
+			return make_option_type("String", c.arena)
+		case "subArgs":
+			return make_option_type("ParsedArgs", c.arena)
+		case "getOrElse", "helpText":
+			return make_named_type("String", nil, c.arena)
+		case "getAll", "positionals":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("String", nil, c.arena)
+			return make_named_type("List", largs, c.arena)
+		case "getInt":
+			oargs := make([]^ast.StType, 1, c.arena)
+			oargs[0] = make_named_type("Int", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("Option", oargs, c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "getIntOrElse":
+			return make_result_type("Int", "String", c.arena)
+		case "getDouble":
+			oargs := make([]^ast.StType, 1, c.arena)
+			oargs[0] = make_named_type("Double", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("Option", oargs, c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "getDoubleOrElse":
+			return make_result_type("Double", "String", c.arena)
+		}
+	}
+	if head == "HttpResponse" {
+		switch member {
+		case "status":
+			return make_named_type("Int", nil, c.arena)
+		case "statusText", "url", "body":
+			return make_named_type("String", nil, c.arena)
+		case "bodyBytes":
+			return make_named_type("Bytes", nil, c.arena)
+		case "isOk", "ok", "isRedirect", "isClientError", "isServerError":
+			return make_named_type("Boolean", nil, c.arena)
+		case "headers":
+			margs := make([]^ast.StType, 2, c.arena)
+			margs[0] = make_named_type("String", nil, c.arena)
+			margs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Map", margs, c.arena)
+		case "header":
+			return make_option_type("String", c.arena)
+		case "json":
+			return make_result_type("Json", "String", c.arena)
+		}
+	}
+	if head == "TcpListener" {
+		switch member {
+		case "accept":
+			return make_result_type("TcpStream", "NetError", c.arena)
+		case "close", "setTimeoutMs":
+			return make_result_type("Unit", "NetError", c.arena)
+		case "localAddr", "localHost":
+			return make_named_type("String", nil, c.arena)
+		case "localPort":
+			return make_named_type("Int", nil, c.arena)
+		case "isClosed":
+			return make_named_type("Boolean", nil, c.arena)
+		}
+	}
+	if head == "TcpStream" {
+		switch member {
+		case "read", "readExact", "readAll":
+			return make_result_type("Bytes", "NetError", c.arena)
+		case "readString":
+			return make_result_type("String", "NetError", c.arena)
+		case "readLine":
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_option_type("String", c.arena)
+			rargs[1] = make_named_type("NetError", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "write":
+			return make_result_type("Int", "NetError", c.arena)
+		case "writeLine", "shutdownWrite", "close", "setTimeoutMs", "setNoDelay":
+			return make_result_type("Unit", "NetError", c.arena)
+		case "localAddr", "localHost", "peerAddr", "peerHost", "remoteAddr", "remoteHost":
+			return make_named_type("String", nil, c.arena)
+		case "localPort", "peerPort", "remotePort":
+			return make_named_type("Int", nil, c.arena)
+		case "isClosed", "isTls":
+			return make_named_type("Boolean", nil, c.arena)
+		}
+	}
+	if head == "UdpSocket" {
+		switch member {
+		case "sendTo":
+			return make_result_type("Int", "NetError", c.arena)
+		case "recvFrom":
+			elems := make([]^ast.StType, 2, c.arena)
+			elems[0] = make_named_type("Bytes", nil, c.arena)
+			elems[1] = make_named_type("String", nil, c.arena)
+			tup := new(ast.StType, c.arena)
+			tup^ = ast.StTupleType{ElemTypes = elems}
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = tup
+			rargs[1] = make_named_type("NetError", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "recvStringFrom":
+			elems := make([]^ast.StType, 2, c.arena)
+			elems[0] = make_named_type("String", nil, c.arena)
+			elems[1] = make_named_type("String", nil, c.arena)
+			tup := new(ast.StType, c.arena)
+			tup^ = ast.StTupleType{ElemTypes = elems}
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = tup
+			rargs[1] = make_named_type("NetError", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "close", "setTimeoutMs":
+			return make_result_type("Unit", "NetError", c.arena)
+		case "localAddr", "localHost":
+			return make_named_type("String", nil, c.arena)
+		case "localPort":
+			return make_named_type("Int", nil, c.arena)
+		case "isClosed":
+			return make_named_type("Boolean", nil, c.arena)
 		}
 	}
 	if head == "Iterator" {
@@ -2063,7 +2584,7 @@ does_type_satisfy_bound :: proc(
 		case ast.StNamedType:
 			act_head := canonicalize_type_head(c, fs, ax.Name)
 			switch act_head {
-			case "Int", "Long", "Byte", "UInt", "Double", "Float", "Boolean", "Char", "String":
+			case "Int", "Long", "Byte", "UInt", "ULong", "Double", "Float", "Boolean", "Char", "String", "Duration", "DateTime":
 				return true
 			}
 			if _, _, has_cmp_to := find_method_on_qtype(c, act_head, "compareTo"); has_cmp_to {
@@ -2080,7 +2601,7 @@ does_type_satisfy_bound :: proc(
 		if _, is_user_tr := c.traits[b_head]; !is_user_tr {
 			if ac_nt, is_ac_nt := act_r^.(ast.StNamedType); is_ac_nt {
 				switch canonicalize_type_head(c, fs, ac_nt.Name) {
-				case "Int", "Long", "Byte", "UInt", "Double", "Float":
+				case "Int", "Long", "Byte", "UInt", "ULong", "Double", "Float":
 					return true
 				}
 			}
