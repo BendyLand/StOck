@@ -17,15 +17,15 @@ Browse **[https://bendyland.github.io/StOck/](https://bendyland.github.io/StOck/
 Prefer reading right in your editor or on GitHub? Follow the guide in order:
 
 1. **[Getting Started](01-getting-started.md)**
-   Build `stock`, run a one-line `hello.st`, pass command-line arguments with `@main`, and enable editor autocomplete with `stock lsp`.
+   Build `stock`, run a one-line `hello.st` or `-e` expression, explore interactively in `stock repl`, format code with `stock fmt`, accept CLI arguments with `@main`, and enable editor tooling with `stock lsp`.
 2. **[Language Basics](02-language-basics.md)**
-   Learn `val` vs `var`, basic types, `s"..."` string interpolation, indentation rules, `if`/`for`/`while`, and functions & lambdas.
+   Learn `val` vs `var`, everyday types (including `ULong`), `s"..."` & `s"""..."""` string interpolation, indentation and brace blocks, `if`/`for`/`while`, and functions & lambdas.
 3. **[Data Modeling & Pattern Matching](03-data-and-matching.md)**
-   Group data with tuples, `case class` records, and `enum` variants, then unpack them cleanly with `match`, classes, traits, and `object`s.
+   Group data with tuples, generic `case class` records, `enum` variants, and `type` aliases, then unpack and extend them with `match`, `unapply` extractors, `extension` methods, type bounds, classes, traits, and `object`s.
 4. **[Collections, Errors & Files](04-collections-and-errors.md)**
-   Work with `List`, `Map`, `Set`, and `ArrayBuffer`, handle missing values or errors safely with `Option` and `Result`, and clean up files with `defer`.
-5. **[Packages, Testing & Bytecode](05-modules-testing-and-more.md)**
-   Split projects across multiple files with `package` and `import`, run built-in `@test` suites, compile `.star` archives, and precompute constants with `comptime`.
+   Work with `List`, `Map`, `Set`, `ArrayBuffer`, and lazy `Iterator` streams, chain `Option` and `Result` cleanly with `?` and `for ... yield`, and guarantee file cleanup with `defer`.
+5. **[Packages, Testing & Distribution](05-modules-testing-and-more.md)**
+   Organize multi-file packages and `stock.toml` manifests, run `@test` suites, link/inspect/merge `.star` libraries, bundle standalone native binaries with `stock bundle`, spawn multi-core `Task`s & `Channel`s, bind C libraries via `std.ffi`, and precompute constants with `comptime`.
 
 ---
 

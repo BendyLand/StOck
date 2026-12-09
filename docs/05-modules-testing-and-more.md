@@ -1,8 +1,8 @@
-# 5. Packages, Testing & Bytecode
+# 5. Packages, Testing & Distribution
 
 [← 4. Collections, Errors & Files](04-collections-and-errors.md) · [Docs Home](README.md) · **API Reference:** [`index.html`](index.html)
 
-Once your script grows into a larger project, StOck makes it straightforward to split code across files, write unit tests, ship single-file `.star` archives, and even run calculations at compile time.
+Once your script grows into a larger project, StOck makes it straightforward to split code across packages and `stock.toml` manifests, write unit tests, link or combine `.star` archives, ship standalone native executables, run multi-core tasks, bind C libraries, and fold constants at compile time.
 
 ---
 
@@ -94,9 +94,9 @@ Common assertions in `std.test`:
 
 ---
 
-## 3. Portable `.star` Archives & Single-File Native Executables (`stock bundle`)
+## 3. `.star` Archives, Library Linking & Standalone Executables (`stock bundle`)
 
-Want to distribute a compiled program without shipping your `.st` source tree, or produce a true zero-dependency native binary for machines that don't have `stock` installed?
+Want to distribute a compiled program without shipping your `.st` source tree, link precompiled `.star` libraries, or produce a zero-dependency native binary for machines that don't have `stock` installed?
 
 ```sh
 # 1. Produce a zero-dependency standalone native executable
@@ -106,23 +106,57 @@ stock bundle main.st -o my_app
 # Cross-bundle using another target's stock binary (from `build_releases.sh`)
 stock bundle main.st --target-bin dist/stock-linux-arm64 -o dist/my_app-arm64
 
-# 2. Or compile into a portable .star bytecode archive (~few KB)
+# 2. Compile an application or reusable library package into a .star archive
 stock main.st -o app.star
-stock app.star --port 9000
+stock --emit mylib/ -o dist/mylib.star
+
+# 3. Import a precompiled .star library via -L (or stock.toml / STOCK_LIB_PATH / ~/.stock/lib)
+stock -L dist/ consumer.st
+
+# 4. Inspect exported package stubs or combine multiple .star archives into one bundle
+stock --info dist/mylib.star
+stock --merge dist/geom.star dist/physics.star -o dist/engine.star
 ```
 
-Curious how the virtual machine executes your code? Pass `--disasm` to inspect the constant pool and bytecode instructions, or `--info` to inspect exported package interfaces:
+Curious how the virtual machine executes your code? Pass `--disasm` to inspect the constant pool and bytecode instructions:
 
 ```sh
 stock --disasm main.st
-stock --info app.star
 ```
 
 ---
 
-## 4. Calling External C Libraries (`std.ffi`)
+## 4. Multi-Core Concurrency, Channels & OS Signals (`std.concurrent`, `std.signal`)
 
-Need to bind a native C shared library (such as `libc`, `libm`, SQLite, curl, or SDL) at runtime without modifying the VM? Use `std.ffi`:
+StOck runs parallel tasks across isolated OS worker-VM threads with zero GC lock contention (`Task`, `Future`), coordinates messages over bounded/unbounded/rendezvous `Channel`s (plus `Mutex`, `AtomicInt`, and non-blocking `Poll`), and traps OS signals safely at VM safe points (`Signal`):
+
+```st
+import std.concurrent.{Task, Channel}
+import std.signal.{Signal}
+
+@main def run(): Unit =
+	val _ = Signal.on("SIGINT", sig => println(s"Caught $sig — shutting down cleanly"))
+
+	// Data-parallel map across CPU cores (preserving input order)
+	val squares = Task.parMap(1 to 8, n => n * n)
+	println(squares) // List(1, 4, 9, 16, 25, 36, 49, 64)
+
+	// Message passing between an isolated worker VM and the main thread
+	val ch = Channel.bounded[String](4)
+	val worker = Task.spawn(() => {
+		val _ = ch.send("work complete")
+		ch.close()
+	})
+	for msg <- ch do
+		println(msg)
+	worker.await()
+```
+
+---
+
+## 5. Calling External C Libraries (`std.ffi`)
+
+Need to bind a native C shared library (such as `libc`, `libm`, SQLite, curl, or SDL) at runtime without modifying the VM? Use `std.ffi` (`Ffi.open`, `Ffi.libc`, `Ffi.libm`, `Ffi.nullPtr`, `Ffi.withBuffer`, `Ffi.withCString`):
 
 ```st
 import std.ffi.{Ffi}
@@ -144,7 +178,7 @@ import std.ffi.{Ffi}
 
 ---
 
-## 5. Compile-Time Evaluation (`comptime`)
+## 6. Compile-Time Evaluation (`comptime`)
 
 When you have lookup tables, pre-compiled regular expressions, or binary headers that don't depend on runtime input, wrap them in **`comptime`**.
 

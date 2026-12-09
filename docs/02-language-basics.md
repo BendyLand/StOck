@@ -33,24 +33,30 @@ val active: Boolean = true
 
 | Type | Description | Examples |
 | --- | --- | --- |
-| `Int` | 64-bit signed integer (default integer type; underscores allowed) | `42`, `-7`, `1_000_000`, `0xFF`, `0b1010` |
-| `Long` | Explicit long integer literal (`L` suffix) | `9_000_000_000L` |
-| `Double` | 64-bit floating-point number | `3.14`, `0.5`, `1.2e-4` |
+| `Int` | 64-bit signed integer (default integer type; `_` separators allowed) | `42`, `-7`, `1_000_000`, `0xFF`, `0b1010` |
+| `Long` | Explicit signed 64-bit integer literal (`L` suffix) | `9_000_000_000L` |
+| `ULong` | Unsigned 64-bit integer (`uL` / `ul` suffix; full `0..2^64-1` range) | `0uL`, `18_446_744_073_709_551_615uL`, `0xFFFF_FFFF_FFFF_FFFFuL` |
+| `Double` | 64-bit IEEE-754 floating-point number (also `Float` alias) | `3.14`, `0.5`, `1.2e-4` |
 | `Boolean` | Logical truth value (`&&`, `\|\|`, `!`) | `true`, `false` |
-| `Char` | Single Unicode character (single quotes) | `'a'`, `'\n'`, `'\u0041'` |
+| `Char` | Single Unicode scalar value (single quotes) | `'a'`, `'\n'`, `'\u0041'` |
 | `String` | Immutable UTF-8 text (double quotes) | `"hello"` |
 | `Unit` | "No meaningful return value" (similar to `void`) | `()` |
+
+*(Fixed-width numeric type names `Byte`, `Short`, `UInt`, and `Float` are also recognized in type annotations and conversions like `.toByte` / `.toUInt`.)*
 
 Convert between numbers and strings safely using built-in helpers:
 
 ```st
 val n = 42
 println(n.toDouble)       // 42.0
-println(n.toString)       // "42"
+println(n.toULong)        // 42
+println(n.toHexString)    // "2a"
 
-// Safe string parsing returns Option[Int] (Some(123) or None) instead of crashing:
-println("123".toIntOpt)   // Some(123)
-println("abc".toIntOpt)   // None
+// Safe string parsing returns Option[T] (Some(...) or None) instead of crashing:
+println("123".toIntOpt)    // Some(123)
+println("99".toULongOpt)   // Some(99)
+println("3.5".toDoubleOpt) // Some(3.5)
+println("abc".toIntOpt)    // None
 ```
 
 ---
@@ -70,19 +76,21 @@ println(s"$qty x $item costs $$${qty * price}")
 
 *(Use `$$` inside an `s"..."` string whenever you want a literal `$` character.)*
 
-Use triple quotes `"""..."""` for raw or multi-line strings where backslashes like `\n` are kept literally:
+Use triple quotes `"""..."""` for raw or multi-line strings where backslashes like `\n` are kept literally, or `s"""..."""` to combine raw multi-line text with `$expr` interpolation:
 
 ```st
 val regexPattern = """\d{4}-\d{2}-\d{2}"""
+val host = "localhost"
+val snippet = s"""{"host": "$host", "path": "C:\temp"}"""
 ```
 
-Comments use `//` for single lines and `/* ... */` for block comments (which can be nested!).
+Comments use `//` for single lines and `/* ... */` for block comments (which can be nested!). If you ever need an identifier that matches a reserved keyword (like `type` or `match`), wrap it in backticks: `` val `type` = "user" ``.
 
 ---
 
 ## Indentation & Everything Is an Expression
 
-StOck uses indentation (tabs or spaces—just stay consistent within a block) after `:`, `=`, `then`, `else`, `do`, or `=>`.
+StOck uses indentation (tabs or spaces—just stay consistent within a block) after `:`, `=`, `then`, `else`, `do`, `yield`, `=>`, `match`, `comptime`, or `defer`. Optional `{ ... }` curly braces and `;` statement separators are also supported whenever you prefer compact single-line blocks (such as in `stock -e '...'` or multi-statement lambdas).
 
 Almost every block in StOck is an **expression** whose value is its last line:
 
@@ -146,11 +154,20 @@ for c <- colors do
 	println(s"Color: $c")
 ```
 
-Want to build a new list instead of running side effects? Use **`for ... yield`**:
+Want to build a new list instead of running side effects? Use **`for ... yield`** (which also supports multiple `<-` generators, inline `name = expr` bindings, and `if` filters):
 
 ```st
 val squares = for n <- 1 to 5 if n % 2 == 1 yield n * n
 println(squares) // List(1, 9, 25)
+
+val coords =
+	for
+		r <- 1 to 2
+		c <- 1 to 2
+		sum = r + c
+		if sum >= 3
+	yield (r, c)
+println(coords) // List((1, 2), (2, 1), (2, 2))
 ```
 
 ### `while` Loops
@@ -181,11 +198,20 @@ println(greet("Ada", "?"))                   // Hello, Ada?
 println(greet(punctuation = ".", name = "Ada")) // Named arguments in any order
 ```
 
-Notice that you don't need a `return` keyword for the final expression of a function (though `return value` is supported whenever you want an early exit).
+Notice that you don't need a `return` keyword for the final expression of a function (though `return value` is supported whenever you want an early exit). Functions can also take generic type parameters (`[T]`), multiple curried parameter lists, or be nested inside another function:
+
+```st
+def firstOr[T](items: List[T], fallback: T): T =
+	if items.isEmpty then fallback else items.head
+
+def multiplyBy(factor: Int)(x: Int): Int = factor * x
+val doubleIt = multiplyBy(2)
+println(doubleIt(21)) // 42
+```
 
 ### Anonymous Functions (Lambdas)
 
-Functions are first-class values. Write short lambdas with `=>`, or use `_` for ultra-concise single-expression callbacks:
+Functions are first-class values. Write short lambdas with `=>`, unpack tuple elements directly in parameters, or use `_` for ultra-concise single-expression callbacks:
 
 ```st
 val nums = List(1, 2, 3, 4)
@@ -193,10 +219,12 @@ val nums = List(1, 2, 3, 4)
 val doubled = nums.map(x => x * 2)
 val tripled = nums.map(_ * 3)          // Equivalent to: x => x * 3
 val total   = nums.foldLeft(0, _ + _)  // Equivalent to: (a, b) => a + b
+val labeled = nums.zipWithIndex.map((n, idx) => s"#$idx=$n")
 
 println(doubled) // List(2, 4, 6, 8)
 println(tripled) // List(3, 6, 9, 12)
 println(total)   // 10
+println(labeled) // List(#0=1, #1=2, #2=3, #3=4)
 ```
 
 ---

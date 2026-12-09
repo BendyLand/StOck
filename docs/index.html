@@ -1227,8 +1227,9 @@
           <ul class="nav-list">
             <li><a href="#guide-data">5. Records, Enums &amp; Classes</a></li>
             <li><a href="#guide-matching">6. Pattern Matching (<code>match</code>)</a></li>
-            <li><a href="#guide-errors">7. Collections, Errors &amp; <code>defer</code></a></li>
-            <li><a href="#guide-packages">8. Packages, <code>@test</code> &amp; <code>comptime</code></a></li>
+            <li><a href="#guide-errors">7. Collections, Iterators, Errors &amp; <code>defer</code></a></li>
+            <li><a href="#guide-packages">8. Packages, <code>@test</code>, Bundle &amp; <code>comptime</code></a></li>
+            <li><a href="#guide-concurrency-ffi">9. Concurrency, Signals &amp; C FFI</a></li>
           </ul>
         </div>
 
@@ -1278,6 +1279,8 @@
             <li><a href="#mod-pq"><code>PriorityQueue[T]</code> <span class="nav-pkg">collections</span></a></li>
             <li><a href="#mod-map"><code>Map</code> &amp; <code>MutableMap</code> <span class="nav-pkg">collections</span></a></li>
             <li><a href="#mod-set"><code>Set</code> &amp; <code>MutableSet</code> <span class="nav-pkg">collections</span></a></li>
+            <li><a href="#mod-iter"><code>Iterator</code> &amp; <code>View</code> <span class="nav-pkg">collections</span></a></li>
+            <li><a href="#mod-ordering"><code>Ordering[T]</code> <span class="nav-pkg">collections</span></a></li>
           </ul>
         </details>
 
@@ -1316,7 +1319,7 @@
           <span class="hero-eyebrow">Welcome to StOck</span>
           <h1>Clean, expressive code that runs like a script.</h1>
           <p>
-            <strong>StOck</strong> (<code>.st</code>) blends readable indentation-based syntax with helpful static types, pattern matching, and a batteries-included standard library. Run single-line scripts right away, or scale up to multi-file packages and standalone <code>.star</code> bytecode binaries.
+            <strong>StOck</strong> (<code>.st</code>) blends readable indentation-based syntax with helpful static types, pattern matching, and a batteries-included standard library. Run <code>.st</code> files or <code>-e</code> one-liners right away, explore interactively in <code>stock repl</code>, or scale up to <code>stock.toml</code> packages, portable <code>.star</code> libraries, and standalone native binaries via <code>stock bundle</code>.
           </p>
           <div class="hero-actions">
             <a class="btn-primary" href="#guide">Read the Language Guide &rarr;</a>
@@ -1374,15 +1377,17 @@ println(<span class="st">s"Hello, $name!"</span>)</code></pre>
               <pre><code>odin build . -o:speed -out:stock</code></pre>
             </div>
             <div class="step-box">
-              <h4><span class="step-num">2</span> Run any <code>.st</code> script</h4>
-              <p>Execute a source file directly (and pass optional arguments after the path):</p>
+              <h4><span class="step-num">2</span> Run, eval, REPL or format</h4>
+              <p>Execute a <code>.st</code> file, evaluate a one-liner, open the REPL, or format code:</p>
               <pre><code>./stock hello.st
-./stock examples/example1.st</code></pre>
+./stock -e 'println(1 + 2)'
+./stock repl    <span class="cm"># or ./stock fmt</span></code></pre>
             </div>
             <div class="step-box">
-              <h4><span class="step-num">3</span> Test or bundle</h4>
-              <p>Run built-in <code>@test</code> suites or compile a standalone <code>.star</code> bytecode file:</p>
+              <h4><span class="step-num">3</span> Test, archive or bundle</h4>
+              <p>Run <code>@test</code> suites, emit a <code>.star</code> archive, or bundle a standalone native binary:</p>
               <pre><code>./stock test
+./stock bundle app.st -o my_app
 ./stock app.st -o app.star</code></pre>
             </div>
           </div>
@@ -1403,8 +1408,8 @@ println(<span class="st">s"Hello, $name!"</span>)</code></pre>
             </a>
             <a class="path-card" href="#guide-packages">
               <span class="path-card-tag" style="background:var(--purple-soft); color:var(--purple);">Projects &amp; Tooling</span>
-              <h3>Packages, <code>@test</code> &amp; Bytecode &rarr;</h3>
-              <p>Organize multi-file packages, write unit tests with <code>stock test</code>, and precompute constants with <code>comptime</code>.</p>
+              <h3>Packages, <code>@test</code>, Bundle &amp; FFI &rarr;</h3>
+              <p>Use <code>stock.toml</code> manifests, link/merge <code>.star</code> libraries, ship single-file binaries with <code>stock bundle</code>, spawn multi-core <code>Task</code>s, and bind C via <code>std.ffi</code>.</p>
             </a>
           </div>
         </div>
@@ -1452,8 +1457,8 @@ println(<span class="st">s"Count: $count / ${limit * 2}"</span>)</code></pre>
 
             <div class="info-box">
               <h4>Lists, Maps &amp; Sets</h4>
-              <pre><code><span class="kw">val</span> items = List(<span class="st">"a"</span>, <span class="st">"b"</span>)
-<span class="kw">val</span> scores = Map((<span class="st">"alice"</span>, <span class="nu">95</span>), (<span class="st">"bob"</span>, <span class="nu">88</span>))
+              <pre><code><span class="kw">val</span> items = List(<span class="st">"a"</span>, <span class="st">"b"</span>) ++ List(<span class="st">"c"</span>)
+<span class="kw">val</span> scores = Map(<span class="st">"alice"</span> -&gt; <span class="nu">95</span>, <span class="st">"bob"</span> -&gt; <span class="nu">88</span>)
 <span class="kw">val</span> flags = Set(<span class="st">"read"</span>, <span class="st">"write"</span>)</code></pre>
             </div>
 
@@ -1466,12 +1471,10 @@ println(<span class="st">s"Count: $count / ${limit * 2}"</span>)</code></pre>
             </div>
 
             <div class="info-box">
-              <h4>Safe Errors (<code>Option</code> &amp; <code>Result</code>)</h4>
+              <h4>Safe Errors (<code>Option</code>, <code>Result</code> &amp; <code>?</code>)</h4>
               <pre><code><span class="kw">val</span> port = <span class="st">"8080"</span>.toIntOpt.getOrElse(<span class="nu">3000</span>)
-
-Fs.readString(<span class="st">"notes.txt"</span>) <span class="kw">match</span>
-  <span class="kw">case</span> Ok(text) =&gt; println(text)
-  <span class="kw">case</span> Err(err) =&gt; eprintln(err.message)</code></pre>
+<span class="kw">def</span> load(p: <span class="ty">String</span>): <span class="ty">Result</span>[<span class="ty">Int</span>, <span class="ty">IoError</span>] =
+  Ok(Fs.readString(p)?.length)</code></pre>
             </div>
           </div>
         </section>
@@ -1492,8 +1495,8 @@ Fs.readString(<span class="st">"notes.txt"</span>) <span class="kw">match</span>
         <!-- Chapter 1 -->
         <section class="doc-section guide-prose" id="guide-running" data-skip-index="true"
                  data-guide-title="1. Running Scripts &amp; @main"
-                 data-guide-keywords="main args cli shebang script run hello"
-                 data-guide-desc="Run top-level .st scripts, executable #! scripts, or @main functions with CLI arguments.">
+                 data-guide-keywords="main args cli shebang script run eval repl fmt bundle hello"
+                 data-guide-desc="Run top-level .st scripts, -e one-liners, stock repl, stock fmt, or @main functions with CLI arguments.">
           <div class="module-header">
             <div class="module-title-block">
               <h2>1. Running Scripts &amp; <code>@main</code> <a class="anchor-link" href="#guide-running">#</a></h2>
@@ -1501,9 +1504,9 @@ Fs.readString(<span class="st">"notes.txt"</span>) <span class="kw">match</span>
             <span class="badge badge-comptime">Chapter 1</span>
           </div>
           <p>
-            In StOck, you can start small: any top-level statements in a <code>.st</code> file run directly from top to bottom. You can even put <code>#!/usr/bin/env stock</code> on line 1 to run a <code>.st</code> file as an executable shell script.
+            In StOck, you can start small: any top-level statements in a <code>.st</code> file run directly from top to bottom. Put <code>#!/usr/bin/env stock</code> on line 1 for executable shell scripts, evaluate inline expressions with <code>stock -e '...'</code>, experiment in the persistent multi-turn <code>stock repl</code> (<code>:help</code>, <code>:type expr</code>, <code>:reset</code>), or format files canonically with <code>stock fmt</code> (<code>--check</code>).
           </p>
-          <pre><code><span class="cm">// hello.st — run with: stock hello.st</span>
+          <pre><code><span class="cm">// hello.st — run with: stock hello.st  (or: stock -e 'println("Hello!")')</span>
 println(<span class="st">"Hello from StOck!"</span>)</code></pre>
 
           <h3>Accepting Command-Line Arguments with <code>@main</code></h3>
@@ -1517,15 +1520,15 @@ println(<span class="st">"Hello from StOck!"</span>)</code></pre>
     <span class="kw">for</span> person &lt;- args <span class="kw">do</span>
       println(<span class="st">s"Welcome, $person!"</span>)</code></pre>
           <div class="callout tip">
-            <strong>Tip:</strong> If your program accepts its own flags like <code>--port 8080</code> or <code>--help</code>, pass <code>--</code> so <code>stock</code> forwards every remaining flag directly to your script: <code>stock app.st -- --help</code>.
+            <strong>Tip:</strong> If your program accepts its own flags like <code>--port 8080</code> or <code>--help</code>, pass <code>--</code> when running via <code>stock</code> (<code>stock app.st -- --help</code>). Standalone binaries created with <code>stock bundle app.st -o app</code> forward all flags directly (<code>./app --help</code>) without needing <code>--</code>.
           </div>
         </section>
 
         <!-- Chapter 2 -->
         <section class="doc-section guide-prose" id="guide-basics" data-skip-index="true"
                  data-guide-title="2. Variables, Types &amp; Strings"
-                 data-guide-keywords="val var int double boolean string char interpolation toIntOpt comments"
-                 data-guide-desc="Immutable val vs mutable var, everyday primitive types, type inference, and s-string interpolation.">
+                 data-guide-keywords="val var int long ulong double float short byte uint boolean string char interpolation toIntOpt toULongOpt backtick comments"
+                 data-guide-desc="Immutable val vs mutable var, everyday primitive types including ULong, type inference, and s-string interpolation.">
           <div class="module-header">
             <div class="module-title-block">
               <h2>2. Variables, Types &amp; Strings <a class="anchor-link" href="#guide-basics">#</a></h2>
@@ -1542,14 +1545,14 @@ score += <span class="nu">10</span></code></pre>
 
           <h3>Core Built-In Types</h3>
           <ul>
-            <li><strong>Numbers:</strong> <code>Int</code> (e.g. <code>42</code>, <code>1_000_000</code>, <code>0xFF</code>), <code>Long</code> (<code>9000000000L</code>), <code>Double</code> (<code>3.14</code>, <code>2.5e-3</code>), <code>Byte</code>, <code>UInt</code></li>
-            <li><strong>Booleans &amp; Text:</strong> <code>Boolean</code> (<code>true</code>, <code>false</code> with short-circuit <code>&amp;&amp;</code>, <code>||</code>, <code>!</code>), <code>Char</code> (<code>'A'</code>), <code>String</code> (<code>"UTF-8 text"</code>)</li>
-            <li><strong>No meaningful value:</strong> <code>Unit</code> (returned by side-effecting functions like <code>println</code>)</li>
+            <li><strong>Numbers:</strong> <code>Int</code> (e.g. <code>42</code>, <code>1_000_000</code>, <code>0xFF</code>, <code>0b1010</code>), <code>Long</code> (<code>9000000000L</code>), <code>ULong</code> (unsigned 64-bit <code>0uL</code>, <code>0xFFFF_FFFF_FFFF_FFFFuL</code>), <code>Double</code> (<code>3.14</code>, <code>2.5e-3</code>, plus <code>Float</code>, <code>Short</code>, <code>Byte</code>, <code>UInt</code>)</li>
+            <li><strong>Booleans &amp; Text:</strong> <code>Boolean</code> (<code>true</code>, <code>false</code> with short-circuit <code>&amp;&amp;</code>, <code>||</code>, <code>!</code>), <code>Char</code> (<code>'A'</code>, <code>'\u0041'</code>), <code>String</code> (<code>"UTF-8 text"</code>)</li>
+            <li><strong>No meaningful value:</strong> <code>Unit</code> (returned by side-effecting functions like <code>println</code>). Reserved keywords can be escaped as identifiers using backticks (<code>val `type` = "json"</code>).</li>
           </ul>
 
           <h3>String Interpolation &amp; Safe Parsing</h3>
           <p>
-            Prefix strings with <code>s</code> to splice variables (<code>$name</code>) or expressions (<code>${a + b}</code>). Use triple quotes <code>&quot;&quot;&quot;...&quot;&quot;&quot;</code> for raw or multi-line strings.
+            Prefix strings with <code>s</code> to splice variables (<code>$name</code>) or expressions (<code>${a + b}</code>). Use triple quotes <code>&quot;&quot;&quot;...&quot;&quot;&quot;</code> for raw multi-line strings, or <code>s&quot;&quot;&quot;...&quot;&quot;&quot;</code> for raw multi-line strings with <code>$expr</code> interpolation.
           </p>
           <pre><code><span class="kw">val</span> item = <span class="st">"coffee"</span>
 <span class="kw">val</span> cups = <span class="nu">2</span>
@@ -1557,6 +1560,7 @@ println(<span class="st">s"Ordered $cups x $item (total = $$${cups * 4})"</span>
 
 <span class="cm">// Safe string-to-number parsing returns Option (Some or None) instead of crashing:</span>
 <span class="kw">val</span> parsed = <span class="st">"42"</span>.toIntOpt       <span class="cm">// Some(42)</span>
+<span class="kw">val</span> u64Val = <span class="st">"99"</span>.toULongOpt     <span class="cm">// Some(99)</span>
 <span class="kw">val</span> invalid = <span class="st">"oops"</span>.toIntOpt    <span class="cm">// None</span></code></pre>
         </section>
 
@@ -1572,7 +1576,7 @@ println(<span class="st">s"Ordered $cups x $item (total = $$${cups * 4})"</span>
             <span class="badge badge-comptime">Chapter 3</span>
           </div>
           <p>
-            Blocks in StOck are indented (tabs or spaces both work—just be consistent inside a block). Almost everything is an <strong>expression</strong> whose value is the last expression evaluated in the block:
+            Blocks in StOck are indented (tabs or spaces both work—just be consistent inside a block), with optional <code>{ ... }</code> braces and <code>;</code> separators for compact one-liners. Almost everything is an <strong>expression</strong> whose value is the last expression evaluated in the block:
           </p>
           <pre><code><span class="kw">val</span> tempC = <span class="nu">14</span>
 <span class="kw">val</span> advice =
@@ -1611,7 +1615,7 @@ println(<span class="st">s"Ordered $cups x $item (total = $$${cups * 4})"</span>
             <span class="badge badge-comptime">Chapter 4</span>
           </div>
           <p>
-            Declare functions with <code>def</code>. Parameters can declare default values, and callers can pass arguments by position or by name. The last expression in the body is returned automatically:
+            Declare functions with <code>def</code> (supporting generic <code>[T]</code> type parameters, multiple curried parameter lists, and nested local <code>def</code>s). Parameters can declare default values, and callers can pass arguments by position or by name:
           </p>
           <pre><code><span class="kw">def</span> formatBadge(label: <span class="ty">String</span>, prefix: <span class="ty">String</span> = <span class="st">"["</span>, suffix: <span class="ty">String</span> = <span class="st">"]"</span>): <span class="ty">String</span> =
   <span class="st">s"$prefix$label$suffix"</span>
@@ -1635,23 +1639,23 @@ println(formatBadge(<span class="st">"WARN"</span>, suffix = <span class="st">"!
         <!-- Chapter 5 -->
         <section class="doc-section guide-prose" id="guide-data" data-skip-index="true"
                  data-guide-title="5. Records, Enums &amp; Classes"
-                 data-guide-keywords="tuple case class copy enum adt class trait extends with object companion private"
-                 data-guide-desc="Model domain data with tuples, immutable case classes, algebraic enums, classes, traits, and singleton objects.">
+                 data-guide-keywords="tuple case class copy enum adt class trait extends with object companion private generic type alias extension bounds apply update"
+                 data-guide-desc="Model domain data with tuples, generic case classes, algebraic enums, type aliases, extension methods, classes, traits, and singleton objects.">
           <div class="module-header">
             <div class="module-title-block">
               <h2>5. Records, Enums &amp; Classes <a class="anchor-link" href="#guide-data">#</a></h2>
             </div>
             <span class="badge badge-alias">Chapter 5</span>
           </div>
-          <p>StOck gives you three main tools for structuring data—pick the lightest one that fits:</p>
+          <p>StOck gives you expressive tools for structuring data—all supporting generic type parameters (<code>[T]</code>, <code>[T &lt;: Bound]</code>) and parameterized <code>type</code> aliases:</p>
           <ul>
             <li><strong><code>case class</code></strong> — Immutable record with automatic value equality (<code>==</code>), hashing, <code>.toString</code>, <code>.copy(...)</code>, and pattern destructuring.</li>
             <li><strong><code>enum</code></strong> — A closed set of variants (each variant can carry its own fields!), great for states, commands, or tree nodes.</li>
-            <li><strong><code>class</code>, <code>trait</code>, and <code>object</code></strong> — Stateful objects with <code>private</code> members, shared interfaces with default methods (<code>extends A with B</code>), and singletons/companions.</li>
+            <li><strong><code>class</code>, <code>trait</code>, <code>object</code>, and <code>extension</code></strong> — Stateful objects with companion-aware <code>private</code> members and <code>apply</code>/<code>update</code> indexing sugar, mixin interfaces (<code>extends A with B</code>), singletons/companions, and Scala 3 <code>extension</code> methods &amp; custom infix operators.</li>
           </ul>
           <pre><code><span class="cm">// 1. Immutable record</span>
-<span class="kw">case class</span> <span class="ty">Task</span>(title: <span class="ty">String</span>, done: <span class="ty">Boolean</span> = <span class="kw">false</span>):
-  <span class="kw">def</span> complete: <span class="ty">Task</span> = this.copy(done = <span class="kw">true</span>)
+<span class="kw">case class</span> <span class="ty">TodoItem</span>(title: <span class="ty">String</span>, done: <span class="ty">Boolean</span> = <span class="kw">false</span>):
+  <span class="kw">def</span> complete: <span class="ty">TodoItem</span> = this.copy(done = <span class="kw">true</span>)
 
 <span class="cm">// 2. Enum with data-carrying variants</span>
 <span class="kw">enum</span> <span class="ty">Payment</span>:
@@ -1731,25 +1735,30 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
 
         <!-- Chapter 8 -->
         <section class="doc-section guide-prose" id="guide-packages" data-skip-index="true"
-                 data-guide-title="8. Packages, @test &amp; comptime"
-                 data-guide-keywords="package import test assertEq stock test star bytecode comptime"
-                 data-guide-desc="Split code into multi-file packages, run built-in @test unit tests, compile .star bytecode, and precompute with comptime.">
+                 data-guide-title="8. Packages, @test, Bundle &amp; comptime"
+                 data-guide-keywords="package import stock.toml manifest test assertEq stock test star library info merge bundle executable bytecode comptime"
+                 data-guide-desc="Organize multi-file packages and stock.toml manifests, run @test suites, link/merge .star libraries, bundle standalone executables, and precompute with comptime.">
           <div class="module-header">
             <div class="module-title-block">
-              <h2>8. Packages, <code>@test</code> &amp; <code>comptime</code> <a class="anchor-link" href="#guide-packages">#</a></h2>
+              <h2>8. Packages, <code>@test</code>, Bundle &amp; <code>comptime</code> <a class="anchor-link" href="#guide-packages">#</a></h2>
             </div>
             <span class="badge badge-alias">Chapter 8</span>
           </div>
-          <h3>Multi-File Packages</h3>
+          <h3>Multi-File Packages &amp; <code>stock.toml</code> Manifests</h3>
           <p>
-            Place related <code>.st</code> files in a subdirectory with <code>package mypkg</code> at the top of each file, then import from other files using wildcards, selective braces, or aliases:
+            Place related <code>.st</code> files in a subdirectory with <code>package mypkg</code> at the top of each file, or declare a <code>stock.toml</code> manifest at your project root (with <code>[package]</code> and cross-repository <code>[dependencies]</code>) so <code>stock run</code>, <code>stock test</code>, <code>stock bundle</code>, and <code>stock lsp</code> resolve imports automatically:
           </p>
           <pre><code><span class="kw">import</span> geometry.*
 <span class="kw">import</span> geometry.{Vec2, Box <span class="kw">as</span> Rect}
 <span class="kw">import</span> geo <span class="st">"geometry"</span></code></pre>
 
+          <h3><code>.star</code> Libraries &amp; Standalone Native Binaries (<code>stock bundle</code>)</h3>
+          <p>
+            Emit portable <code>.star</code> libraries (<code>stock --emit mylib/ -o mylib.star</code>), inspect or combine archives (<code>stock --info</code>, <code>stock --merge</code>), link libraries via <code>-L</code> / <code>stock.toml</code> / <code>STOCK_LIB_PATH</code>, or produce zero-dependency single-file executables with <code>stock bundle main.st -o my_app</code>.
+          </p>
+
           <h3>Built-In Unit Testing (<code>stock test</code>)</h3>
-          <p>Import <code>std.test.*</code>, annotate zero-argument functions with <code>@test</code>, and run <code>stock test</code>:</p>
+          <p>Import <code>std.test.*</code>, annotate zero-argument functions with <code>@test</code>, and run <code>stock test</code> (add <code>--star</code> to test compiled <code>.star</code> archives):</p>
           <pre><code><span class="kw">import</span> std.test.*
 
 <span class="kw">@test</span>(<span class="st">"list filtering and summing"</span>)
@@ -1762,6 +1771,44 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
             Wrap pure setup work (like compiling a <code>Regex</code> or building a lookup <code>Map</code>) in <code>comptime</code>. The compiler executes it during compilation and embeds the finished object directly into your <code>.star</code> bytecode file:
           </p>
           <pre><code><span class="kw">val</span> TAG_RE: <span class="ty">Regex</span> = <span class="kw">comptime</span> Regex.compile(<span class="st">"^#([a-z0-9_]+)$"</span>).unwrap</code></pre>
+        </section>
+
+        <!-- Chapter 9 -->
+        <section class="doc-section guide-prose" id="guide-concurrency-ffi" data-skip-index="true"
+                 data-guide-title="9. Concurrency, Signals &amp; C FFI"
+                 data-guide-keywords="task future parMap channel select poll mutex atomicint signal sigint ffi dlopen dlsym cptr libc"
+                 data-guide-desc="Run multi-core worker-VM Tasks and Channels, trap OS Signals safely, and call external C shared libraries via std.ffi.">
+          <div class="module-header">
+            <div class="module-title-block">
+              <h2>9. Concurrency, Signals &amp; C FFI <a class="anchor-link" href="#guide-concurrency-ffi">#</a></h2>
+            </div>
+            <span class="badge badge-runtime">Chapter 9</span>
+          </div>
+          <h3>Multi-Core Tasks, Channels &amp; OS Signals</h3>
+          <p>
+            <code>std.concurrent</code> spawns isolated worker-VM threads across CPU cores with zero GC lock contention, coordinates work over bounded/unbounded/rendezvous <code>Channel</code>s (plus <code>Mutex</code>, <code>AtomicInt</code>, and non-blocking <code>Poll</code>), and <code>std.signal</code> delivers async-signal-safe OS signal callbacks at VM safe points:
+          </p>
+          <pre><code><span class="kw">import</span> std.concurrent.{Task, Channel}
+<span class="kw">import</span> std.signal.{Signal}
+
+<span class="kw">val</span> _ = Signal.on(<span class="st">"SIGINT"</span>, sig =&gt; println(<span class="st">s"Caught $sig"</span>))
+<span class="kw">val</span> squares = Task.parMap(<span class="nu">1</span> to <span class="nu">8</span>, n =&gt; n * n)
+
+<span class="kw">val</span> ch = Channel.bounded[<span class="ty">String</span>](<span class="nu">4</span>)
+<span class="kw">val</span> worker = Task.spawn(() =&gt; { <span class="kw">val</span> _ = ch.send(<span class="st">"done"</span>); ch.close() })
+<span class="kw">for</span> msg &lt;- ch <span class="kw">do</span> println(msg)
+worker.await()</code></pre>
+
+          <h3>Native C Shared Libraries (<code>std.ffi</code>)</h3>
+          <p>
+            Load external <code>.so</code> / <code>.dylib</code> / <code>.dll</code> libraries dynamically and invoke exported C ABI functions without modifying the VM:
+          </p>
+          <pre><code><span class="kw">import</span> std.ffi.{Ffi}
+
+<span class="kw">val</span> libc = Ffi.libc().unwrap
+<span class="kw">defer</span> libc.close()
+<span class="kw">val</span> strlen = libc.bind(<span class="st">"strlen"</span>, List(<span class="st">"cstring"</span>), <span class="st">"usize"</span>).unwrap
+println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 9</span></code></pre>
         </section>
 
         <div class="guide-footer-cta">
@@ -1803,11 +1850,11 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
 
           <div class="cat-card">
             <h4>Errors &amp; Optional Values</h4>
-            <p>Typed error handling without null or surprise exceptions.</p>
+            <p>Typed error handling, <code>?</code> propagation, and monadic <code>for ... yield</code>.</p>
             <div class="cat-links">
               <a class="method-chip" href="#mod-option">Option[T]</a>
               <a class="method-chip" href="#mod-result">Result[T, E]</a>
-              <a class="method-chip" href="#error-adts">IoError</a>
+              <a class="method-chip" href="#error-adts">IoError &amp; NetError</a>
             </div>
           </div>
 
@@ -1825,8 +1872,8 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
           </div>
 
           <div class="cat-card">
-            <h4>Lists, Maps &amp; Queues</h4>
-            <p>Immutable &amp; mutable sequences, heaps, maps, and sets.</p>
+            <h4>Lists, Maps, Queues &amp; Iterators</h4>
+            <p>Immutable &amp; mutable sequences, lazy <code>O(1)</code> streams, comparators, maps &amp; sets.</p>
             <div class="cat-links">
               <a class="method-chip" href="#mod-seq">List &amp; Array</a>
               <a class="method-chip" href="#mod-arraybuffer">ArrayBuffer</a>
@@ -1834,6 +1881,8 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
               <a class="method-chip" href="#mod-set">Set</a>
               <a class="method-chip" href="#mod-deque">Deque</a>
               <a class="method-chip" href="#mod-pq">PriorityQueue</a>
+              <a class="method-chip" href="#mod-iter">Iterator &amp; View</a>
+              <a class="method-chip" href="#mod-ordering">Ordering</a>
             </div>
           </div>
 
@@ -1933,9 +1982,9 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
               </tr>
               <tr>
                 <td><code>std.collections</code></td>
-                <td><a href="#mod-arraybuffer"><code>ArrayBuffer</code></a>, <a href="#mod-deque"><code>Deque</code></a>, <a href="#mod-pq"><code>PriorityQueue</code></a>, <a href="#mod-map"><code>Map</code>, <code>MutableMap</code></a>, <a href="#mod-set"><code>Set</code>, <code>MutableSet</code></a></td>
+                <td><a href="#mod-arraybuffer"><code>ArrayBuffer</code></a>, <a href="#mod-deque"><code>Deque</code></a>, <a href="#mod-pq"><code>PriorityQueue</code></a>, <a href="#mod-map"><code>Map</code>, <code>MutableMap</code></a>, <a href="#mod-set"><code>Set</code>, <code>MutableSet</code></a>, <a href="#mod-iter"><code>Iterator</code>, <code>View</code></a>, <a href="#mod-ordering"><code>Ordering</code></a></td>
                 <td><span class="badge badge-comptime">Comptime-safe</span></td>
-                <td>Dynamic arrays, ring-buffer deques, binary heaps, hash maps, and hash sets</td>
+                <td>Dynamic arrays, ring-buffer deques, binary heaps, hash maps/sets, lazy <code>O(1)</code> iterators, and comparators</td>
               </tr>
               <tr>
                 <td><code>std.math</code></td>
@@ -2093,8 +2142,8 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
       <section class="doc-section" id="primitives">
         <div class="module-header">
           <div class="module-title-block">
-            <h2>Primitives, Tuples, <code>case class</code>, &amp; Ranges <a class="anchor-link" href="#primitives">#</a></h2>
-            <div class="module-import-line"><span class="lbl">Types:</span> <code>Int</code>, <code>Long</code>, <code>Byte</code>, <code>UInt</code>, <code>Double</code>, <code>Boolean</code>, <code>Char</code>, <code>Tuple</code></div>
+            <h2>Primitives, <code>ULong</code>, Tuples, <code>case class</code>, &amp; Ranges <a class="anchor-link" href="#primitives">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Types:</span> <code>Int</code>, <code>Long</code>, <code>ULong</code>, <code>Short</code>, <code>Byte</code>, <code>UInt</code>, <code>Double</code>, <code>Float</code>, <code>Boolean</code>, <code>Char</code>, <code>Tuple</code></div>
           </div>
           <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
         </div>
@@ -2108,12 +2157,20 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
             <p class="api-desc">Formats any runtime value as a <code>String</code>, respecting custom <code>def toString: String</code> overrides on classes, enums, and singleton objects.</p>
           </article>
 
-          <article class="api-card" id="prim-numeric-conv" data-name="toInt / toLong / toDouble / toByte / toUInt / toChar" data-module="Primitives" data-aliases="toInt toLong toDouble toByte toUInt toChar">
+          <article class="api-card" id="prim-numeric-conv" data-name="toInt / toLong / toULong / toDouble / toByte / toUInt / toChar / toHexString / toBinaryString / toUnsignedString" data-module="Primitives" data-aliases="toInt toLong toULong toDouble toByte toUInt toChar toHexString toBinaryString toUnsignedString">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">x.</span><span class="fn-name">toInt</span> / <span class="fn-name">toLong</span> &nbsp;|&nbsp; <span class="fn-owner">x.</span><span class="fn-name">toDouble</span> &nbsp;|&nbsp; <span class="fn-owner">x.</span><span class="fn-name">toByte</span> &nbsp;|&nbsp; <span class="fn-owner">x.</span><span class="fn-name">toUInt</span> &nbsp;|&nbsp; <span class="fn-owner">x.</span><span class="fn-name">toChar</span></div>
+              <div class="api-sig"><span class="fn-owner">x.</span><span class="fn-name">toInt</span> / <span class="fn-name">toLong</span> / <span class="fn-name">toULong</span> &nbsp;|&nbsp; <span class="fn-owner">x.</span><span class="fn-name">toDouble</span> &nbsp;|&nbsp; <span class="fn-name">toByte</span> / <span class="fn-name">toUInt</span> / <span class="fn-name">toChar</span> &nbsp;|&nbsp; <span class="fn-name">toUnsignedString</span> / <span class="fn-name">toHexString</span> / <span class="fn-name">toBinaryString</span></div>
               <div class="badges"><span class="badge badge-prop">Property / 0-arg</span><span class="badge badge-comptime">Comptime-safe</span></div>
             </div>
-            <p class="api-desc">Primitive numeric &amp; character conversions. For non-panicking string parsing, prefer <a href="#str-opt-parsers"><code>s.toIntOpt</code> / <code>s.toDoubleOpt</code></a>.</p>
+            <p class="api-desc">Primitive numeric, unsigned 64-bit, radix string, and character conversions. For non-panicking string parsing, prefer <a href="#str-opt-parsers"><code>s.toIntOpt</code> / <code>s.toULongOpt</code> / <code>s.toDoubleOpt</code></a>.</p>
+          </article>
+
+          <article class="api-card" id="prim-ulong" data-name="ULong.MaxValue / MinValue / parse / parseOpt / compare / divide / remainder / toHex / ordering" data-module="ULong" data-aliases="0uL ULong parse parseOpt divide remainder ordering">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">ULong.</span><span class="fn-name">MaxValue</span> / <span class="fn-name">MinValue</span> &nbsp;|&nbsp; <span class="fn-name">parse</span>(s[, radix]): <span class="fn-ret">Result[ULong, String]</span> &nbsp;|&nbsp; <span class="fn-name">parseOpt</span>(s) &nbsp;|&nbsp; <span class="fn-name">compare</span> / <span class="fn-name">divide</span> / <span class="fn-name">remainder</span>(a, b) &nbsp;|&nbsp; <span class="fn-name">ordering</span></div>
+              <div class="badges"><span class="badge badge-comptime">Unsigned u64</span></div>
+            </div>
+            <p class="api-desc">Unsigned 64-bit integer literals (<code>0uL</code>..<code>18446744073709551615uL</code>, <code>0xFFFF_FFFF_FFFF_FFFFuL</code>) with unsigned division, remainder, relational predicates (<code>lt</code>, <code>le</code>, <code>gt</code>, <code>ge</code>), base-2..36 radix formatting, and <code>ULong.ordering</code>.</p>
           </article>
 
           <article class="api-card" id="prim-ranges" data-name="Int.until / Int.to / by" data-module="Primitives" data-aliases="until to by range">
@@ -2175,11 +2232,18 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
             <p class="api-desc">Unwraps the inner value of <code>Some(v)</code>; halts if called on <code>None</code>.</p>
           </article>
 
-          <article class="api-card" id="opt-getOrElse" data-name="Option.getOrElse / orElse / toList" data-module="Option" data-aliases="getOrElse orElse toList">
+          <article class="api-card" id="opt-getOrElse" data-name="Option.getOrElse / orElse / toList / iterator" data-module="Option" data-aliases="getOrElse orElse toList iterator">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">opt.</span><span class="fn-name">getOrElse</span>(default: T): <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="fn-owner">opt.</span><span class="fn-name">orElse</span>(alt: Option[T]): <span class="fn-ret">Option[T]</span> &nbsp;|&nbsp; <span class="fn-owner">opt.</span><span class="fn-name">toList</span>: <span class="fn-ret">List[T]</span></div>
+              <div class="api-sig"><span class="fn-owner">opt.</span><span class="fn-name">getOrElse</span>(default: T): <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="fn-owner">opt.</span><span class="fn-name">orElse</span>(alt: Option[T]): <span class="fn-ret">Option[T]</span> &nbsp;|&nbsp; <span class="fn-owner">opt.</span><span class="fn-name">toList</span>: <span class="fn-ret">List[T]</span> &nbsp;|&nbsp; <span class="fn-owner">opt.</span><span class="fn-name">iterator</span>: <span class="fn-ret">Iterator[T]</span></div>
             </div>
-            <p class="api-desc"><code>getOrElse</code> returns <code>v</code> or <code>default</code>; <code>orElse</code> falls back to <code>alt</code> when <code>None</code>; <code>toList</code> returns a 0- or 1-element <code>List[T]</code>.</p>
+            <p class="api-desc"><code>getOrElse</code> returns <code>v</code> or <code>default</code>; <code>orElse</code> falls back to <code>alt</code> when <code>None</code>; <code>toList</code> / <code>iterator</code> expose a 0- or 1-element sequence or lazy stream.</p>
+          </article>
+
+          <article class="api-card" id="opt-try-for" data-name="opt? / for x <- opt yield" data-module="Option" data-aliases="question mark early return monadic for yield">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">opt</span><span class="fn-name">?</span>: <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="kw">for</span> x &lt;- opt1; y &lt;- opt2 <span class="kw">yield</span> expr: <span class="fn-ret">Option[U]</span></div>
+            </div>
+            <p class="api-desc">Postfix <code>opt?</code> unwraps <code>Some(v)</code> or unwinds active <code>defer</code>s and returns <code>None</code> from the enclosing <code>Option</code>-returning function; <code>for ... yield</code> chains multiple <code>Option</code>s cleanly.</p>
           </article>
         </div>
 
@@ -2262,23 +2326,23 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
             <p class="api-desc">Transforms the success value, transforms the error value, chains fallible computations, or reduces either branch into <code>R</code>.</p>
           </article>
 
-          <article class="api-card" id="res-options" data-name="Result.toOption / errOption / contains / exists" data-module="Result" data-aliases="toOption errOption foreach">
+          <article class="api-card" id="res-options" data-name="Result.toOption / errOption / contains / exists / res? / for x <- res yield" data-module="Result" data-aliases="toOption errOption foreach andThen question try monadic for yield">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">res.</span><span class="fn-name">toOption</span>: <span class="fn-ret">Option[T]</span> &nbsp;|&nbsp; <span class="fn-owner">res.</span><span class="fn-name">errOption</span>: <span class="fn-ret">Option[E]</span> &nbsp;|&nbsp; <span class="fn-owner">res.</span><span class="fn-name">contains</span>(x: T) &nbsp;|&nbsp; <span class="fn-owner">res.</span><span class="fn-name">exists</span>(p: T =&gt; Boolean)</div>
+              <div class="api-sig"><span class="fn-owner">res</span><span class="fn-name">?</span>: <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="kw">for</span> x &lt;- r1; y &lt;- r2 <span class="kw">yield</span> expr &nbsp;|&nbsp; <span class="fn-owner">res.</span><span class="fn-name">toOption</span>: <span class="fn-ret">Option[T]</span> &nbsp;|&nbsp; <span class="fn-name">errOption</span>: <span class="fn-ret">Option[E]</span> &nbsp;|&nbsp; <span class="fn-name">contains</span>(x) / <span class="fn-name">exists</span>(p)</div>
             </div>
-            <p class="api-desc">Converts success or error payloads to <code>Option</code>, or checks predicates against <code>Ok(v)</code>.</p>
+            <p class="api-desc">Postfix <code>res?</code> unwraps <code>Ok(v)</code> or unwinds active <code>defer</code>s and returns <code>Err(e)</code> early; monadic <code>for ... yield</code> sequences multiple <code>Result</code> values; <code>toOption</code>/<code>errOption</code> project into <code>Option</code>.</p>
           </article>
         </div>
 
         <h3 class="subsection-title" id="error-adts">Types <code>IoError</code> &amp; <code>NetError</code> <a class="anchor-link" href="#error-adts">#</a></h3>
         <div class="api-grid">
-          <article class="api-card" id="err-io-net" data-name="IoError / NetError (.kind, .message)" data-module="std.errors" data-aliases="IoError.NotFound IoError.PermissionDenied IoError.AlreadyExists IoError.InvalidInput NetError.ConnectionRefused NetError.TimedOut">
+          <article class="api-card" id="err-io-net" data-name="IoError / NetError (.kind, .message)" data-module="std.errors" data-aliases="IoError.NotFound IoError.PermissionDenied IoError.AlreadyExists IoError.InvalidInput NetError.ConnectionRefused NetError.TimedOut NetError.DnsFailed NetError.TlsFailed NetError.InvalidUrl NetError.ProtocolError">
             <div class="api-card-head">
               <div class="api-sig"><span class="fn-owner">err.</span><span class="fn-name">kind</span>: <span class="fn-ret">String</span> &nbsp;|&nbsp; <span class="fn-owner">err.</span><span class="fn-name">message</span>: <span class="fn-ret">String</span></div>
               <div class="badges"><span class="badge badge-prop">Property</span></div>
             </div>
             <p class="api-desc">
-              Structured error variants constructed via <code>IoError.&lt;Kind&gt;(msg)</code> (e.g. <code>NotFound</code>, <code>PermissionDenied</code>, <code>AlreadyExists</code>, <code>IsDirectory</code>, <code>InvalidInput</code>, <code>UnexpectedEof</code>, <code>BrokenPipe</code>, <code>TimedOut</code>, <code>Closed</code>, <code>Other</code>) and <code>NetError.&lt;Kind&gt;(msg)</code>. Matchable via <code>case IoError.NotFound(msg) =&gt;</code>.
+              Structured error ADTs matchable by variant: <code>IoError</code> (<code>NotFound</code>, <code>PermissionDenied</code>, <code>AlreadyExists</code>, <code>IsDirectory</code>, <code>InvalidInput</code>, <code>UnexpectedEof</code>, <code>BrokenPipe</code>, <code>TimedOut</code>, <code>Closed</code>, <code>Other</code>) and <code>NetError</code> (<code>ConnectionRefused</code>, <code>ConnectionReset</code>, <code>TimedOut</code>, <code>DnsFailed</code>, <code>InvalidAddress</code>, <code>InvalidUrl</code>, <code>TlsFailed</code>, <code>ProtocolError</code>, <code>Closed</code>, <code>Other</code>).
             </p>
           </article>
         </div>
@@ -2327,33 +2391,33 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
             <p class="api-desc">Strips leading/trailing whitespace or removes an exact prefix/suffix if present.</p>
           </article>
 
-          <article class="api-card" id="str-split-lines" data-name="String.split / lines" data-module="String" data-aliases="split lines">
+          <article class="api-card" id="str-split-lines" data-name="String.split / lines / linesIter / charsIter / iterator / r" data-module="String" data-aliases="split lines linesIter charsIter iterator toRegex">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">split</span>(delim: String): <span class="fn-ret">List[String]</span> &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">lines</span>: <span class="fn-ret">List[String]</span></div>
+              <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">split</span>(delim: String): <span class="fn-ret">List[String]</span> &nbsp;|&nbsp; <span class="fn-name">lines</span>: <span class="fn-ret">List[String]</span> &nbsp;|&nbsp; <span class="fn-name">linesIter</span>: <span class="fn-ret">Iterator[String]</span> &nbsp;|&nbsp; <span class="fn-name">charsIter</span> / <span class="fn-name">iterator</span>: <span class="fn-ret">Iterator[Char]</span> &nbsp;|&nbsp; <span class="fn-name">r</span>: <span class="fn-ret">Regex</span></div>
             </div>
-            <p class="api-desc">Splits by literal delimiter <code>delim</code> or breaks text into lines along <code>\n</code> / <code>\r\n</code>.</p>
+            <p class="api-desc">Splits by literal delimiter, materializes or lazily streams lines/characters in <code>O(1)</code> memory (<code>linesIter</code>, <code>charsIter</code>), or compiles the string into a <code>Regex</code> via <code>"pattern".r</code>.</p>
           </article>
 
-          <article class="api-card" id="str-replace-case" data-name="String.replace / replaceFirst / toLowerCase / toUpperCase" data-module="String" data-aliases="replace replaceFirst toLowerCase toUpperCase">
+          <article class="api-card" id="str-replace-case" data-name="String.replace / replaceFirst / toLowerCase / toUpperCase" data-module="String" data-aliases="replace replaceFirst toLowerCase toUpperCase toLower toUpper">
             <div class="api-card-head">
               <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">replace</span>(old, new) &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">replaceFirst</span>(old, new) &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">toLowerCase</span> / <span class="fn-name">toUpperCase</span>: <span class="fn-ret">String</span></div>
             </div>
-            <p class="api-desc">Replaces all or first occurrence of literal substring <code>old</code>, or converts case.</p>
+            <p class="api-desc">Replaces all or first occurrence of literal substring <code>old</code>, or converts case (aliases <code>toLower</code> / <code>toUpper</code>).</p>
           </article>
 
-          <article class="api-card" id="str-pad-repeat" data-name="String.padLeft / padRight / repeat / bytes / runes" data-module="String" data-aliases="padLeft padStart padRight padEnd repeat bytes runes">
+          <article class="api-card" id="str-pad-repeat" data-name="String.padLeft / padRight / repeat / bytes / runes" data-module="String" data-aliases="padLeft padStart padRight padEnd repeat bytes runes chars">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">padLeft</span>(len[, ch]) / <span class="fn-name">padRight</span>(len[, ch]) &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">repeat</span>(count: Int) &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">bytes</span>: <span class="fn-ret">Bytes</span> &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">runes</span>: <span class="fn-ret">List[Char]</span></div>
+              <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">padLeft</span>(len[, ch]) / <span class="fn-name">padRight</span>(len[, ch]) &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">repeat</span>(count: Int) &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">bytes</span>: <span class="fn-ret">Bytes</span> &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">runes</span> / <span class="fn-name">chars</span>: <span class="fn-ret">List[Char]</span></div>
             </div>
             <p class="api-desc">Pads to target rune width (default pad <code>' '</code>), repeats <code>s</code> <code>count</code> times, copies UTF-8 bytes into a <code>Bytes</code> buffer, or decodes into a <code>List[Char]</code>.</p>
           </article>
 
-          <article class="api-card" id="str-opt-parsers" data-name="String.toIntOpt / toLongOpt / toDoubleOpt / toBooleanOpt" data-module="String" data-aliases="toIntOpt toLongOpt toDoubleOpt toBooleanOpt">
+          <article class="api-card" id="str-opt-parsers" data-name="String.toIntOpt / toLongOpt / toULongOpt / toDoubleOpt / toBooleanOpt" data-module="String" data-aliases="toIntOpt toLongOpt toULongOpt toDoubleOpt toBooleanOpt toInt toULong toDouble">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">toIntOpt</span> / <span class="fn-name">toLongOpt</span>: <span class="fn-ret">Option[Int]</span> &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">toDoubleOpt</span>: <span class="fn-ret">Option[Double]</span> &nbsp;|&nbsp; <span class="fn-owner">s.</span><span class="fn-name">toBooleanOpt</span>: <span class="fn-ret">Option[Boolean]</span></div>
+              <div class="api-sig"><span class="fn-owner">s.</span><span class="fn-name">toIntOpt</span> / <span class="fn-name">toLongOpt</span>: <span class="fn-ret">Option[Int]</span> &nbsp;|&nbsp; <span class="fn-name">toULongOpt</span>: <span class="fn-ret">Option[ULong]</span> &nbsp;|&nbsp; <span class="fn-name">toDoubleOpt</span>: <span class="fn-ret">Option[Double]</span> &nbsp;|&nbsp; <span class="fn-name">toBooleanOpt</span>: <span class="fn-ret">Option[Boolean]</span></div>
               <div class="badges"><span class="badge badge-prop">Property / 0-arg</span></div>
             </div>
-            <p class="api-desc">Safe trimmed string parsers returning <code>Some(value)</code> on valid syntax or <code>None</code> otherwise.</p>
+            <p class="api-desc">Safe trimmed string parsers returning <code>Some(value)</code> on valid syntax or <code>None</code> otherwise (plus unwrapping <code>toInt</code>, <code>toULong</code>, <code>toDouble</code>).</p>
           </article>
         </div>
 
@@ -2420,28 +2484,28 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
       <section class="doc-section" id="mod-bytes">
         <div class="module-header">
           <div class="module-title-block">
-            <h2><code>Bytes</code> <a class="anchor-link" href="#mod-bytes">#</a></h2>
-            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.bytes</code> &middot; <code>import Bytes.*</code> (also global <code>Bytes</code>)</div>
+            <h2><code>Bytes</code> &amp; <code>ULong</code> <a class="anchor-link" href="#mod-bytes">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.bytes</code> &middot; <code>import Bytes.*</code> (also global <code>Bytes</code>, <code>ULong</code>)</div>
           </div>
           <div class="badges"><span class="badge badge-mut">Dense [u8]</span><span class="badge badge-comptime">Comptime &amp; .star</span></div>
         </div>
-        <p class="section-desc">Contiguous raw byte buffer supporting 0-based indexing (<code>b(i): Int</code>, <code>b(i) = byte</code>), hex/UTF-8 codecs, and fixed-width endian binary readers &amp; writers.</p>
+        <p class="section-desc">Contiguous raw byte buffer supporting 0-based indexing (<code>b(i): Int</code>, <code>b(i) = byte</code>), hex/Base64/UTF-8 codecs, and fixed-width endian binary readers &amp; writers (including unsigned 64-bit <code>ULong</code>).</p>
 
         <h3 class="subsection-title" id="bytes-factories">Companion Factories &amp; Buffer Operations <a class="anchor-link" href="#bytes-factories">#</a></h3>
         <div class="api-grid">
-          <article class="api-card" id="bytes-create" data-name="Bytes / Bytes.empty / alloc / fromString / fromSeq / fromHex" data-module="Bytes" data-aliases="Bytes.alloc Bytes.fromString Bytes.fromHex Bytes.fromSeq">
+          <article class="api-card" id="bytes-create" data-name="Bytes / Bytes.empty / alloc / fromUtf8 / fromString / fromSeq / fromList / fromHex / fromBase64" data-module="Bytes" data-aliases="Bytes.alloc Bytes.fromUtf8 Bytes.fromString Bytes.fromHex Bytes.fromBase64 Bytes.fromSeq Bytes.fromList">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-name">Bytes</span>(b: Int*) &nbsp;|&nbsp; <span class="fn-owner">Bytes.</span><span class="fn-name">alloc</span>(n: Int[, fill: Int]) &nbsp;|&nbsp; <span class="fn-owner">Bytes.</span><span class="fn-name">fromString</span>(s: String) &nbsp;|&nbsp; <span class="fn-owner">Bytes.</span><span class="fn-name">fromHex</span>(hex: String): <span class="fn-ret">Result[Bytes, String]</span></div>
+              <div class="api-sig"><span class="fn-name">Bytes</span>(b: Int*) &nbsp;|&nbsp; <span class="fn-owner">Bytes.</span><span class="fn-name">alloc</span>(n[, fill]) &nbsp;|&nbsp; <span class="fn-name">fromUtf8</span>(s) / <span class="fn-name">fromString</span>(s) &nbsp;|&nbsp; <span class="fn-name">fromHex</span>(hex) / <span class="fn-name">fromBase64</span>(b64): <span class="fn-ret">Result[Bytes, String]</span></div>
             </div>
-            <p class="api-desc">Creates byte buffers from literal byte arguments, zero/fill-initialized length, raw UTF-8 string bytes, sequences (<code>fromSeq</code>), or hex strings (accepting optional <code>0x</code> prefix).</p>
+            <p class="api-desc">Creates byte buffers from literal byte arguments, zero/fill-initialized length, raw UTF-8 string bytes (<code>fromUtf8</code> / <code>fromString</code>), sequences (<code>fromSeq</code> / <code>fromList</code>), hex strings, or Base64.</p>
           </article>
 
-          <article class="api-card" id="bytes-codecs" data-name="Bytes.toHex / decodeUtf8 / asString" data-module="Bytes" data-aliases="toHex decodeUtf8 asString toUtf8">
+          <article class="api-card" id="bytes-codecs" data-name="Bytes.toHex / toBase64 / toBase64Url / toUtf8 / decodeUtf8 / asString" data-module="Bytes" data-aliases="toHex toBase64 toBase64Url toUtf8 decodeUtf8 asString iterator">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">b.</span><span class="fn-name">toHex</span>: <span class="fn-ret">String</span> &nbsp;|&nbsp; <span class="fn-owner">b.</span><span class="fn-name">decodeUtf8</span>: <span class="fn-ret">Result[String, String]</span> &nbsp;|&nbsp; <span class="fn-owner">b.</span><span class="fn-name">asString</span>: <span class="fn-ret">String</span></div>
+              <div class="api-sig"><span class="fn-owner">b.</span><span class="fn-name">toHex</span> / <span class="fn-name">toBase64</span> / <span class="fn-name">toBase64Url</span>: <span class="fn-ret">String</span> &nbsp;|&nbsp; <span class="fn-owner">b.</span><span class="fn-name">decodeUtf8</span>: <span class="fn-ret">Result[String, String]</span> &nbsp;|&nbsp; <span class="fn-owner">b.</span><span class="fn-name">toUtf8</span> / <span class="fn-name">asString</span>: <span class="fn-ret">String</span></div>
               <div class="badges"><span class="badge badge-prop">Property / 0-arg</span></div>
             </div>
-            <p class="api-desc">Encodes lowercase hexadecimal, validates &amp; decodes strict UTF-8 into <code>Ok(str)</code> / <code>Err(msg)</code>, or copies raw bytes into a <code>String</code>.</p>
+            <p class="api-desc">Encodes lowercase hex or standard/URL-safe Base64, validates &amp; decodes strict UTF-8 into <code>Ok(str)</code> / <code>Err(msg)</code>, or copies raw UTF-8 bytes into a <code>String</code>.</p>
           </article>
 
           <article class="api-card" id="bytes-mut" data-name="Bytes.slice / concat / append / appendBytes / resize / fill / clear" data-module="Bytes" data-aliases="slice concat append appendBytes resize fill clear toList toArray">
@@ -2615,11 +2679,11 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
             <p class="api-desc">Element counts, endpoints (plus safe <code>Option[T]</code> variants), tail/init slices, and reversed copy.</p>
           </article>
 
-          <article class="api-card" id="seq-slice-concat" data-name="Seq.take / drop / takeRight / dropRight / takeWhile / dropWhile / slice / concat / appended / prepended" data-module="List & Array" data-aliases="take drop takeRight dropRight takeWhile dropWhile slice concat appended prepended">
+          <article class="api-card" id="seq-slice-concat" data-name="Seq.take / drop / takeRight / dropRight / takeWhile / dropWhile / slice / concat / ++ / appended / prepended" data-module="List & Array" data-aliases="take drop takeRight dropRight takeWhile dropWhile slice concat ++ appended prepended">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">take</span>(n) / <span class="fn-name">drop</span>(n) / <span class="fn-name">takeRight</span>(n) / <span class="fn-name">dropRight</span>(n) &nbsp;|&nbsp; <span class="fn-name">takeWhile</span>(p) / <span class="fn-name">dropWhile</span>(p) &nbsp;|&nbsp; <span class="fn-name">slice</span>(from, until) &nbsp;|&nbsp; <span class="fn-name">concat</span>(other) &nbsp;|&nbsp; <span class="fn-name">appended</span>(x) / <span class="fn-name">prepended</span>(x)</div>
+              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">take</span>(n) / <span class="fn-name">drop</span>(n) / <span class="fn-name">takeRight</span>(n) / <span class="fn-name">dropRight</span>(n) &nbsp;|&nbsp; <span class="fn-name">takeWhile</span>(p) / <span class="fn-name">dropWhile</span>(p) &nbsp;|&nbsp; <span class="fn-name">slice</span>(from, until) &nbsp;|&nbsp; <span class="fn-name">concat</span>(other) / <code>seq ++ other</code> &nbsp;|&nbsp; <span class="fn-name">appended</span>(x) / <span class="fn-name">prepended</span>(x)</div>
             </div>
-            <p class="api-desc">Non-mutating prefix/suffix slicing, range extraction, concatenation, and single-element append/prepend.</p>
+            <p class="api-desc">Non-mutating prefix/suffix slicing, range extraction, universal <code>++</code> concatenation, and single-element append/prepend.</p>
           </article>
         </div>
 
@@ -2639,18 +2703,18 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
             <p class="api-desc">Left/right reductions (supporting both 2-arg and curried <code>foldLeft(z)(op)</code> / <code>foldRight(z)(op)</code> forms) and short-circuiting predicate quantifiers.</p>
           </article>
 
-          <article class="api-card" id="seq-sort-group" data-name="Seq.sorted / sortBy / sortWith / distinct / groupBy / zip / zipWithIndex" data-module="List & Array" data-aliases="sorted sortBy sortWith distinct groupBy zip zipWithIndex">
+          <article class="api-card" id="seq-sort-group" data-name="Seq.sorted / sortBy / sortWith / distinct / groupBy / zip / zipWithIndex" data-module="List & Array" data-aliases="sorted Ordering sortBy sortWith distinct groupBy zip zipWithIndex">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">sorted</span> / <span class="fn-name">sortBy</span>(keyFn) / <span class="fn-name">sortWith</span>(ltFn) &nbsp;|&nbsp; <span class="fn-name">distinct</span> &nbsp;|&nbsp; <span class="fn-name">groupBy</span>(keyFn): <span class="fn-ret">Map[K, List[T]]</span> &nbsp;|&nbsp; <span class="fn-name">zip</span>(other) / <span class="fn-name">zipWithIndex</span></div>
+              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">sorted</span> / <span class="fn-name">sorted</span>(ord: Ordering[T]) / <span class="fn-name">sortBy</span>(keyFn) / <span class="fn-name">sortWith</span>(ltFn) &nbsp;|&nbsp; <span class="fn-name">distinct</span> &nbsp;|&nbsp; <span class="fn-name">groupBy</span>(keyFn): <span class="fn-ret">Map[K, List[T]]</span> &nbsp;|&nbsp; <span class="fn-name">zip</span>(other) / <span class="fn-name">zipWithIndex</span></div>
             </div>
-            <p class="api-desc">Stable <code>O(n log n)</code> merge sort (natural, key-extracted, or comparator), hash-based deduplication, key grouping into an immutable <code>Map</code>, and tuple pairing.</p>
+            <p class="api-desc">Stable <code>O(n log n)</code> merge sort (natural, custom <a href="#mod-ordering"><code>Ordering[T]</code></a>, key-extracted, or comparator), hash-based deduplication, key grouping into an immutable <code>Map</code>, and tuple pairing.</p>
           </article>
 
-          <article class="api-card" id="seq-agg-conv" data-name="Seq.sum / min / max / minOpt / maxOpt / minBy / maxBy / mkString / toList / toArray / toArrayBuffer / toDeque / toSet / toMap" data-module="List & Array" data-aliases="sum min max minOpt maxOpt minBy maxBy mkString toList toArray toArrayBuffer toDeque toSet toMap">
+          <article class="api-card" id="seq-agg-conv" data-name="Seq.sum / min / max / minOpt / maxOpt / minBy / maxBy / mkString / iterator / view / toList / toArray / toArrayBuffer / toDeque / toSet / toMap" data-module="List & Array" data-aliases="sum min max minOpt maxOpt minBy maxBy mkString iterator view toList toArray toArrayBuffer toDeque toSet toMap">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">sum</span> &nbsp;|&nbsp; <span class="fn-name">min</span> / <span class="fn-name">max</span> / <span class="fn-name">minOpt</span> / <span class="fn-name">maxOpt</span> / <span class="fn-name">minBy</span>(keyFn) / <span class="fn-name">maxBy</span>(keyFn) &nbsp;|&nbsp; <span class="fn-name">mkString</span>([sep] | start, sep, end) &nbsp;|&nbsp; <span class="fn-name">toList</span> / <span class="fn-name">toArray</span> / <span class="fn-name">toArrayBuffer</span> / <span class="fn-name">toDeque</span> / <span class="fn-name">toSet</span> / <span class="fn-name">toMap</span></div>
+              <div class="api-sig"><span class="fn-owner">seq.</span><span class="fn-name">sum</span> &nbsp;|&nbsp; <span class="fn-name">min</span> / <span class="fn-name">max</span> / <span class="fn-name">minOpt</span> / <span class="fn-name">maxOpt</span> / <span class="fn-name">minBy</span>(keyFn) / <span class="fn-name">maxBy</span>(keyFn) &nbsp;|&nbsp; <span class="fn-name">mkString</span>([sep] | start, sep, end) &nbsp;|&nbsp; <span class="fn-name">iterator</span> / <span class="fn-name">view</span>: <span class="fn-ret">Iterator[T]</span> &nbsp;|&nbsp; <span class="fn-name">toList</span> / <span class="fn-name">toArray</span> / <span class="fn-name">toArrayBuffer</span> / <span class="fn-name">toDeque</span> / <span class="fn-name">toSet</span> / <span class="fn-name">toMap</span></div>
             </div>
-            <p class="api-desc">Numeric summation, natural and key-projected extrema, string joining, and collection conversions (including <code>toMap</code> on <code>(K, V)</code> tuple sequences).</p>
+            <p class="api-desc">Numeric summation, natural and key-projected extrema, string joining, lazy <code>O(1)</code>-memory <a href="#mod-iter"><code>Iterator[T]</code></a> views, and collection conversions (including <code>toMap</code> on <code>(K, V)</code> tuple sequences).</p>
           </article>
         </div>
       </section>
@@ -2753,25 +2817,25 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
         <p class="section-desc">Insertion-ordered structural hash tables. Supports arbitrary keys (primitives, tuples, <code>case class</code>, <code>enum</code>, <code>Bytes</code>) and <code>for (k, v) &lt;- m do</code> iteration.</p>
 
         <div class="api-grid">
-          <article class="api-card" id="map-ctors" data-name="Map / MutableMap / empty / fromSeq" data-module="Map" data-aliases="Map.empty MutableMap.empty fromList">
+          <article class="api-card" id="map-ctors" data-name="Map / MutableMap / empty / fromSeq / ->" data-module="Map" data-aliases="Map.empty MutableMap.empty fromList arrow pair">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-name">Map</span>((k, v), ...) &nbsp;|&nbsp; <span class="fn-name">MutableMap</span>((k, v), ...) &nbsp;|&nbsp; <span class="fn-name">.empty</span> &nbsp;|&nbsp; <span class="fn-name">.fromSeq</span>(pairs)</div>
+              <div class="api-sig"><span class="fn-name">Map</span>(k -&gt; v, ...) &nbsp;|&nbsp; <span class="fn-name">MutableMap</span>(k -&gt; v, ...) &nbsp;|&nbsp; <span class="fn-name">.empty</span> &nbsp;|&nbsp; <span class="fn-name">.fromSeq</span>(pairs)</div>
             </div>
-            <p class="api-desc">Constructs an immutable <code>Map</code> or mutable <code>MutableMap</code> from 2-element tuples.</p>
+            <p class="api-desc">Constructs an immutable <code>Map</code> or mutable <code>MutableMap</code> from <code>k -&gt; v</code> pairs or <code>(k, v)</code> tuples.</p>
           </article>
 
-          <article class="api-card" id="map-lookup" data-name="Map.get / getOrElse / contains / keys / values / entries" data-module="Map" data-aliases="size isEmpty toList toMap toMutableMap">
+          <article class="api-card" id="map-lookup" data-name="Map.get / getOrElse / contains / keys / values / entries / iterator" data-module="Map" data-aliases="size isEmpty toList toMap toMutableMap iterator">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">m</span>(k): <span class="fn-ret">V</span> &nbsp;|&nbsp; <span class="fn-owner">m.</span><span class="fn-name">get</span>(k): <span class="fn-ret">Option[V]</span> &nbsp;|&nbsp; <span class="fn-name">getOrElse</span>(k, def) &nbsp;|&nbsp; <span class="fn-name">contains</span>(k): <span class="fn-ret">Boolean</span> &nbsp;|&nbsp; <span class="fn-name">keys</span> / <span class="fn-name">values</span> / <span class="fn-name">entries</span></div>
+              <div class="api-sig"><span class="fn-owner">m</span>(k): <span class="fn-ret">V</span> &nbsp;|&nbsp; <span class="fn-owner">m.</span><span class="fn-name">get</span>(k): <span class="fn-ret">Option[V]</span> &nbsp;|&nbsp; <span class="fn-name">getOrElse</span>(k, def) &nbsp;|&nbsp; <span class="fn-name">contains</span>(k): <span class="fn-ret">Boolean</span> &nbsp;|&nbsp; <span class="fn-name">keys</span> / <span class="fn-name">values</span> / <span class="fn-name">entries</span> / <span class="fn-name">iterator</span></div>
             </div>
-            <p class="api-desc">Key lookup, membership testing, and insertion-ordered views of keys, values, and <code>(k, v)</code> pairs.</p>
+            <p class="api-desc">Key lookup, membership testing, insertion-ordered views of keys, values, and <code>(k, v)</code> pairs, and lazy <code>Iterator[(K, V)]</code> streaming.</p>
           </article>
 
-          <article class="api-card" id="map-functional" data-name="Map.updated / removed / merge / mapValues / filter" data-module="Map" data-aliases="updated removed merge mapValues">
+          <article class="api-card" id="map-functional" data-name="Map.updated / removed / merge / ++ / mapValues / filter" data-module="Map" data-aliases="updated removed merge ++ mapValues">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">m.</span><span class="fn-name">updated</span>(k, v) &nbsp;|&nbsp; <span class="fn-name">removed</span>(k) &nbsp;|&nbsp; <span class="fn-name">merge</span>(other) &nbsp;|&nbsp; <span class="fn-name">mapValues</span>(fn: V =&gt; W) &nbsp;|&nbsp; <span class="fn-name">filter</span>((k, v) =&gt; Boolean)</div>
+              <div class="api-sig"><span class="fn-owner">m.</span><span class="fn-name">updated</span>(k, v) &nbsp;|&nbsp; <span class="fn-name">removed</span>(k) &nbsp;|&nbsp; <span class="fn-name">merge</span>(other) / <code>m ++ other</code> &nbsp;|&nbsp; <span class="fn-name">mapValues</span>(fn: V =&gt; W) &nbsp;|&nbsp; <span class="fn-name">filter</span>((k, v) =&gt; Boolean)</div>
             </div>
-            <p class="api-desc">Returns a new immutable <code>Map</code> with updated/removed keys or transformed entries.</p>
+            <p class="api-desc">Returns a new immutable <code>Map</code> with updated/removed keys, merged entries, or transformed values.</p>
           </article>
 
           <article class="api-card" id="map-mutable-ops" data-name="MutableMap.put / remove / getOrUpdate / clear / m(k) = v" data-module="MutableMap" data-aliases="put remove getOrUpdate clear">
@@ -2796,11 +2860,11 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
           <div class="badges"><span class="badge badge-comptime">Set Comptime &amp; .star</span></div>
         </div>
         <div class="api-grid">
-          <article class="api-card" id="set-algebra" data-name="Set / contains / incl / excl / union / intersect / diff / subsetOf" data-module="Set" data-aliases="Set.empty fromSeq isSubsetOf toList">
+          <article class="api-card" id="set-algebra" data-name="Set / contains / incl / excl / union / ++ / intersect / diff / subsetOf / iterator" data-module="Set" data-aliases="Set.empty fromSeq isSubsetOf toList iterator ++">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-name">Set</span>(elems*) &nbsp;|&nbsp; <span class="fn-owner">s</span>(x) / <span class="fn-owner">s.</span><span class="fn-name">contains</span>(x): <span class="fn-ret">Boolean</span> &nbsp;|&nbsp; <span class="fn-name">incl</span>(x) / <span class="fn-name">excl</span>(x) &nbsp;|&nbsp; <span class="fn-name">union</span>(b) / <span class="fn-name">intersect</span>(b) / <span class="fn-name">diff</span>(b) &nbsp;|&nbsp; <span class="fn-name">subsetOf</span>(b): <span class="fn-ret">Boolean</span></div>
+              <div class="api-sig"><span class="fn-name">Set</span>(elems*) &nbsp;|&nbsp; <span class="fn-owner">s</span>(x) / <span class="fn-owner">s.</span><span class="fn-name">contains</span>(x): <span class="fn-ret">Boolean</span> &nbsp;|&nbsp; <span class="fn-name">incl</span>(x) / <span class="fn-name">excl</span>(x) &nbsp;|&nbsp; <span class="fn-name">union</span>(b) / <code>s ++ b</code> / <span class="fn-name">intersect</span>(b) / <span class="fn-name">diff</span>(b) &nbsp;|&nbsp; <span class="fn-name">subsetOf</span>(b): <span class="fn-ret">Boolean</span> &nbsp;|&nbsp; <span class="fn-name">iterator</span></div>
             </div>
-            <p class="api-desc">Immutable structural hash set algebra, plus <code>.map</code>, <code>.filter</code>, <code>.foreach</code>, and <code>for x &lt;- s do</code> iteration.</p>
+            <p class="api-desc">Immutable structural hash set algebra, plus <code>.map</code>, <code>.filter</code>, <code>.foreach</code>, <code>.iterator</code>, and <code>for x &lt;- s do</code> iteration.</p>
           </article>
 
           <article class="api-card" id="set-mutable-ops" data-name="MutableSet.add / remove / clear" data-module="MutableSet" data-aliases="MutableSet.empty add remove clear toSet">
@@ -2809,6 +2873,73 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
               <div class="badges"><span class="badge badge-mut">MutableSet Only</span></div>
             </div>
             <p class="api-desc">Mutates membership in place (returning <code>true</code> when the set changed) or freezes into an immutable <code>Set</code>.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- MODULE: ITERATOR & VIEW                                          -->
+      <!-- ================================================================ -->
+      <section class="doc-section" id="mod-iter">
+        <div class="module-header">
+          <div class="module-title-block">
+            <h2><code>Iterator[T]</code> &amp; <code>View[T]</code> <a class="anchor-link" href="#mod-iter">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.collections.{Iterator, View}</code> (also global <code>Iterator</code>, <code>View</code>, and <code>.iterator</code> / <code>.view</code>)</div>
+          </div>
+          <div class="badges"><span class="badge badge-comptime">Lazy O(1) Memory</span></div>
+        </div>
+        <p class="section-desc">Pull-based lazy streaming iterators over collections, ranges, infinite generators, strings (<code>linesIter</code>, <code>charsIter</code>), files (<code>Fs.lines</code>, <code>Fs.walkDirIter</code>, <code>File.lines</code>), channels, and user types defining <code>iterator</code> or <code>hasNext</code>/<code>next</code>.</p>
+
+        <div class="api-grid">
+          <article class="api-card" id="iter-factories" data-name="Iterator / Iterator.empty / range / rangeInclusive / from / iterate / continually / fill / unfold / fromNext" data-module="Iterator" data-aliases="View Iterator.of Iterator.from Iterator.iterate Iterator.unfold Iterator.fromNext">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-name">Iterator</span>(elems*) &nbsp;|&nbsp; <span class="fn-owner">Iterator.</span><span class="fn-name">range</span>(s, e[, step]) / <span class="fn-name">rangeInclusive</span>(s, e[, step]) &nbsp;|&nbsp; <span class="fn-name">from</span>(start[, step]) &nbsp;|&nbsp; <span class="fn-name">iterate</span>(seed, next) &nbsp;|&nbsp; <span class="fn-name">continually</span>(fn) / <span class="fn-name">fill</span>(n, fn) &nbsp;|&nbsp; <span class="fn-name">unfold</span>(init, step) / <span class="fn-name">fromNext</span>(pull)</div>
+            </div>
+            <p class="api-desc">Constructs finite or infinite lazy streams from literals, arithmetic progressions, state machines returning <code>Option[(T, S)]</code>, or stateful <code>() =&gt; Option[T]</code> producers.</p>
+          </article>
+
+          <article class="api-card" id="iter-transforms" data-name="Iterator.map / filter / filterNot / flatMap / take / drop / takeWhile / dropWhile / zip / zipWithIndex / concat / ++ / distinct / tapEach" data-module="Iterator" data-aliases="View map filter flatMap take drop takeWhile dropWhile zip zipWithIndex concat ++ distinct tapEach">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">it.</span><span class="fn-name">map</span>(fn) / <span class="fn-name">filter</span>(p) / <span class="fn-name">filterNot</span>(p) / <span class="fn-name">flatMap</span>(fn) &nbsp;|&nbsp; <span class="fn-name">take</span>(n) / <span class="fn-name">drop</span>(n) / <span class="fn-name">takeWhile</span>(p) / <span class="fn-name">dropWhile</span>(p) &nbsp;|&nbsp; <span class="fn-name">zip</span>(other) / <span class="fn-name">zipWithIndex</span> &nbsp;|&nbsp; <span class="fn-name">concat</span>(other) / <code>it ++ other</code> &nbsp;|&nbsp; <span class="fn-name">distinct</span> / <span class="fn-name">tapEach</span>(fn)</div>
+            </div>
+            <p class="api-desc">Composes lazy <code>O(1)</code>-memory pipeline stages without allocating intermediate lists.</p>
+          </article>
+
+          <article class="api-card" id="iter-consumers" data-name="Iterator.hasNext / next / nextOpt / foreach / foldLeft / reduce / reduceOpt / find / exists / forall / count / sum / minOpt / maxOpt / mkString / toList / toArray / toSet / toMap" data-module="Iterator" data-aliases="hasNext next nextOpt foldLeft reduce reduceOpt find exists forall count sum minOpt maxOpt mkString toList toArray toSet toMap">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">it.</span><span class="fn-name">hasNext</span> / <span class="fn-name">next</span>() / <span class="fn-name">nextOpt</span>() &nbsp;|&nbsp; <span class="fn-name">foldLeft</span>(z, op) / <span class="fn-name">reduceOpt</span>(op) &nbsp;|&nbsp; <span class="fn-name">find</span>(p) / <span class="fn-name">exists</span>(p) / <span class="fn-name">forall</span>(p) &nbsp;|&nbsp; <span class="fn-name">count</span> / <span class="fn-name">sum</span> / <span class="fn-name">minOpt</span> / <span class="fn-name">maxOpt</span> / <span class="fn-name">mkString</span>([sep]) &nbsp;|&nbsp; <span class="fn-name">toList</span> / <span class="fn-name">toArray</span> / <span class="fn-name">toSet</span> / <span class="fn-name">toMap</span></div>
+            </div>
+            <p class="api-desc">Short-circuiting consumers, streaming reductions, collection materializers, and direct <code>for x &lt;- it do</code> / <code>for x &lt;- it yield</code> loop support.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- MODULE: ORDERING                                                 -->
+      <!-- ================================================================ -->
+      <section class="doc-section" id="mod-ordering">
+        <div class="module-header">
+          <div class="module-title-block">
+            <h2><code>Ordering[T]</code> <a class="anchor-link" href="#mod-ordering">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.collections.{Ordering}</code> (also global <code>Ordering</code>)</div>
+          </div>
+          <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
+        </div>
+        <p class="section-desc">Composable multi-key comparators accepted directly by <code>seq.sorted(ord)</code> and usable with type bounds (<code>[T &lt;: Comparable]</code>, <code>[T &lt;: Numeric]</code>).</p>
+
+        <div class="api-grid">
+          <article class="api-card" id="ord-factories" data-name="Ordering.natural / reverse / by / fromLessThan / compare" data-module="Ordering" data-aliases="Ordering.by Ordering.natural Ordering.reverse Ordering.fromLessThan Comparable">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Ordering.</span><span class="fn-name">natural</span> &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">reverse</span>([ord]) &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">by</span>(keyFn[, ord]) &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">fromLessThan</span>(ltFn) &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">compare</span>(a, b): <span class="fn-ret">Int</span></div>
+            </div>
+            <p class="api-desc">Builds natural ascending, descending, key-projected, or custom predicate orderings (honoring custom <code>compareTo</code> methods on user classes).</p>
+          </article>
+
+          <article class="api-card" id="ord-combinators" data-name="Ordering.thenBy / andThen / reverse / compare / lt / le / gt / ge / min / max" data-module="Ordering" data-aliases="thenBy andThen lt gt min max">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">ord.</span><span class="fn-name">thenBy</span>(keyFn) / <span class="fn-name">andThen</span>(tieBreaker) &nbsp;|&nbsp; <span class="fn-owner">ord.</span><span class="fn-name">reverse</span> &nbsp;|&nbsp; <span class="fn-owner">ord.</span><span class="fn-name">compare</span>(a, b) &nbsp;|&nbsp; <span class="fn-name">lt</span> / <span class="fn-name">le</span> / <span class="fn-name">gt</span> / <span class="fn-name">ge</span>(a, b) &nbsp;|&nbsp; <span class="fn-name">min</span> / <span class="fn-name">max</span>(a, b)</div>
+            </div>
+            <p class="api-desc">Chains lexicographic tie-breakers, inverts sort direction, or evaluates relational comparisons and extrema under <code>ord</code>.</p>
           </article>
         </div>
       </section>
@@ -3438,7 +3569,7 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
           <div class="badges"><span class="badge badge-runtime">Native C FFI</span></div>
         </div>
         <p class="section-desc">
-          Dynamically load external C shared libraries (<code>.so</code>, <code>.dylib</code>, <code>.dll</code>) at runtime and invoke exported C ABI functions (`i8`..`i64`, `u8`..`u64`, `usize`, `bool`, `f32`, `f64`, `cstring`, `ptr`, `void`) with zero external VM dependencies.
+          Dynamically load external C shared libraries (<code>.so</code>, <code>.dylib</code>, <code>.dll</code>) at runtime and invoke exported C ABI functions (<code>i8</code>..<code>i64</code>, <code>u8</code>..<code>u64</code>, <code>usize</code>, <code>bool</code>, <code>f32</code>, <code>f64</code>, <code>cstring</code>, <code>ptr</code>, <code>void</code>) with zero external VM dependencies.
         </p>
 
         <div class="api-grid">
@@ -3459,40 +3590,50 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
       </section>
 
 
-        <div class="tier-banner">V. Runtime, <code>comptime</code> &amp; Resource Notes</div>
+        <div class="tier-banner">V. Tooling, Distribution, <code>comptime</code> &amp; Resource Notes</div>
       <section class="doc-section" id="overview" data-skip-index="true">
         <div class="module-header">
           <div class="module-title-block">
-            <h2>Runtime, <code>comptime</code>, &amp; Block-Scoped <code>defer</code> <a class="anchor-link" href="#overview">#</a></h2>
+            <h2>Tooling, <code>.star</code> Libraries, <code>stock bundle</code>, <code>comptime</code> &amp; <code>defer</code> <a class="anchor-link" href="#overview">#</a></h2>
           </div>
-          <div class="badges"><span class="badge badge-alias">.star Bytecode VM</span><span class="badge badge-comptime">Mark &amp; Sweep GC</span></div>
+          <div class="badges"><span class="badge badge-alias">.star &amp; Native Bundle</span><span class="badge badge-comptime">Mark &amp; Sweep GC</span></div>
         </div>
         <p class="section-desc">
-          StOck compiles multi-package <code>.st</code> programs into standalone <code>.star</code> bytecode archives executed by a garbage-collected stack VM.
+          StOck compiles multi-package <code>.st</code> programs and <code>stock.toml</code> projects into portable <code>.star</code> bytecode archives or single-file native executables executed by a garbage-collected stack VM.
         </p>
 
         <div class="info-grid">
           <div class="info-box">
-            <h4>Entrypoints &amp; CLI Arguments</h4>
-            <p>Declare <code>@main def run(): Unit</code> or accept CLI arguments directly with <code>@main def run(args: List[String]): Unit</code>:</p>
-            <pre><code><span class="cm"># Pass script arguments directly or after --</span>
-stock app.st --port 8080 input.txt
-stock app.star -- --flag target.st</code></pre>
+            <h4>Entrypoints, REPL, Formatter &amp; CLI</h4>
+            <p>Run <code>.st</code> files, <code>-e</code> expressions, <code>stock repl</code>, or <code>stock fmt</code>; declare <code>@main def run(args: List[String]): Unit</code> for CLI tools:</p>
+            <pre><code>stock -e 'println(1 + 2)'   <span class="cm"># inline eval</span>
+stock repl                  <span class="cm"># multi-turn REPL</span>
+stock fmt --check src/      <span class="cm"># canonical formatter</span>
+stock app.st -- --port 8080 <span class="cm"># forward script flags</span></code></pre>
+          </div>
+
+          <div class="info-box" id="distribution">
+            <h4><code>.star</code> Libraries &amp; <code>stock bundle</code></h4>
+            <p>Link precompiled <code>.star</code> libraries via <code>-L</code> or <code>stock.toml</code>, inspect/merge archives, or bundle standalone native binaries:</p>
+            <pre><code>stock --emit mylib/ -o mylib.star
+stock --info mylib.star
+stock --merge a.star b.star -o all.star
+stock bundle app.st -o my_app</code></pre>
           </div>
 
           <div class="info-box" id="comptime">
             <h4>Sandboxed <code>comptime</code> Evaluation</h4>
-            <p>Pure <code>val</code> initializers and <code>comptime</code> blocks run at compile time and serialize constants (primitives, <code>List</code>, immutable <code>Map</code>/<code>Set</code>, <code>Bytes</code>, <code>Regex</code>, <code>DateTime</code>) into the <code>.star</code> pool:</p>
+            <p>Pure <code>val</code> initializers and <code>comptime</code> blocks run at compile time and serialize constants (primitives, <code>List</code>, immutable <code>Map</code>/<code>Set</code>, <code>Bytes</code>, <code>Regex</code>, <code>Duration</code>, <code>DateTime</code>) into the <code>.star</code> pool:</p>
             <pre><code><span class="kw">val</span> KV_RE = <span class="kw">comptime</span> Regex.compile(<span class="st">"([a-z]+)=([0-9]+)"</span>).unwrap
 <span class="kw">val</span> MAGIC = <span class="kw">comptime</span> Bytes.fromHex(<span class="st">"CAFEBABE"</span>).unwrap</code></pre>
           </div>
 
           <div class="info-box" id="defer-overview">
             <h4>Deterministic Cleanup with <code>defer</code></h4>
-            <p><code>defer &lt;expr | block&gt;</code> schedules cleanup in LIFO order when exiting the enclosing lexical block — across normal completion, early <code>return</code>, <code>break</code>, and <code>continue</code>:</p>
-            <pre><code><span class="kw">val</span> f = Fs.open(path, <span class="st">"w"</span>).unwrap
+            <p><code>defer &lt;expr | block&gt;</code> schedules cleanup in LIFO order when exiting the enclosing lexical block — across normal completion, postfix <code>?</code> early-return, <code>return</code>, <code>break</code>, and <code>continue</code>:</p>
+            <pre><code><span class="kw">val</span> f = Fs.open(path, <span class="st">"w"</span>)?
 <span class="kw">defer</span> { <span class="kw">val</span> _ = f.close() }
-<span class="kw">val</span> _ = f.writeLine(<span class="st">"saved safely"</span>)</code></pre>
+<span class="kw">val</span> _ = f.writeLine(<span class="st">"saved safely"</span>)?</code></pre>
           </div>
         </div>
       </section>

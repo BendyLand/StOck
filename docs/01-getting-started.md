@@ -3,9 +3,9 @@
 [Docs Home](README.md) · **Next:** [2. Language Basics →](02-language-basics.md)
 
 StOck is a statically typed, indentation-based language (`.st`). If you have ever used Python, Scala, Rust, or Kotlin, most of it will feel immediately familiar:
-- **Clean indentation** instead of curly-brace clutter
+- **Clean indentation** instead of curly-brace clutter (with optional `{ ... }` braces when you want compact one-liners)
 - **Type inference** so you rarely have to spell out types on local variables
-- **Run directly like a script** (`stock hello.st`), or compile into a single portable `.star` bytecode file
+- **Run directly like a script** (`stock hello.st`, `stock -e '...'`, or `stock repl`), compile into portable `.star` bytecode archives, or bundle into zero-dependency native executables (`stock bundle`)
 
 ---
 
@@ -59,6 +59,25 @@ chmod +x script.st
 ./script.st
 ```
 
+### Quick One-Liners (`-e`), Interactive `repl` & Auto-Formatting (`fmt`)
+
+You don't even need a file to try an expression—use `-e` (`--eval`) or open the persistent multi-turn REPL:
+
+```sh
+# Run an inline snippet from the shell
+./stock -e 'println((1 to 5).map(n => n * n))'
+
+# Launch the interactive REPL (:help, :type <expr>, :reset, :quit)
+./stock repl
+```
+
+And whenever you want consistent indentation and spacing across a file or project directory, run the built-in formatter:
+
+```sh
+./stock fmt              # Formats .st files in place (preserving all comments)
+./stock fmt --check src/ # Verifies formatting in CI without modifying files
+```
+
 ---
 
 ## 3. Using `@main` and Command-Line Arguments
@@ -88,6 +107,7 @@ Try running it with arguments:
 > ```sh
 > ./stock greet.st -- --verbose Alice
 > ```
+> *(When you compile a standalone native executable with `stock bundle greet.st -o greet`, `./greet --verbose Alice` forwards every flag directly to `@main`—no `--` needed!)*
 
 ---
 
@@ -104,6 +124,7 @@ You only need one command (`stock <file.st>`) to get going. Later on, these buil
 | Run `@test` unit tests | `stock test` |
 | Bundle a standalone native executable | `stock bundle app.st -o my_app` |
 | Compile to a portable `.star` archive | `stock app.st -o app.star` |
+| Inspect or combine `.star` archives | `stock --info app.star` / `stock --merge a.star b.star -o all.star` |
 | Start the Language Server for editors | `stock lsp` |
 | See all CLI flags | `stock --help` |
 

@@ -1,6 +1,6 @@
 # 4. Collections, Errors & Files
 
-[← 3. Data Modeling & Pattern Matching](03-data-and-matching.md) · [Docs Home](README.md) · **Next:** [5. Packages, Testing & Bytecode →](05-modules-testing-and-more.md)
+[← 3. Data Modeling & Pattern Matching](03-data-and-matching.md) · [Docs Home](README.md) · **Next:** [5. Packages, Testing & Distribution →](05-modules-testing-and-more.md)
 
 StOck comes with a batteries-included standard library so you can manipulate collections, handle missing data or I/O errors without surprise crashes, and read/write files right away.
 
@@ -32,7 +32,7 @@ println(tags.contains("fast")) // true
 println(tags.size)             // 2
 ```
 
-> **Tip:** `a -> b` constructs a 2-element `(a, b)` tuple anywhere—ideal for `Map("a" -> 1, "b" -> 2)`—and `++` concatenates collections, strings, bytes, and lazy iterators!
+> **Tip:** `a -> b` constructs a 2-element `(a, b)` tuple anywhere—ideal for `Map("a" -> 1, "b" -> 2)`—and `++` concatenates collections, strings, bytes, and lazy iterators! For custom multi-key sorting, pass a composable `Ordering` to `.sorted(...)`, e.g. `words.sorted(Ordering.by((w: String) => w.length).reverse.thenBy((w: String) => w))`.
 
 ### Lazy Streaming Views (`Iterator[T]`)
 
@@ -106,7 +106,22 @@ parsePort("8080") match
 
 Handy shortcuts on both `Option` and `Result`:
 - **`expr?` early-return operator** — unwraps `Some(v)` / `Ok(v)` or immediately unwinds active `defer`s and returns `None` / `Err(e)` from the enclosing function!
-- **Monadic `for ... yield`** — chains multiple `Option`s or `Result`s cleanly (`for a <- parsePort("80"); b <- parsePort("443") yield a + b`)!
+- **Monadic `for ... yield`** — chains multiple `Option`s or `Result`s cleanly without nested `match` blocks:
+
+```st
+def parseRange(loRaw: String, hiRaw: String): Result[(Int, Int), String] =
+	val lo = parsePort(loRaw)?
+	val hi = parsePort(hiRaw)?
+	if lo <= hi then Ok((lo, hi)) else Err("lo must be <= hi")
+
+val sumRes =
+	for
+		a <- parsePort("80")
+		b <- parsePort("443")
+	yield a + b
+println(sumRes) // Ok(523)
+```
+
 - `.getOrElse(default)` — unwrap the value or fall back to `default`
 - `.map(fn)` / `.flatMap(fn)` — transform the success value if present
 - `.unwrap` — extract the value immediately (aborts the program if `None` / `Err`; handy in quick scripts)
@@ -136,6 +151,8 @@ Fs.readLines(readmePath) match
 	case Err(err)  => eprintln(s"Could not read file: ${err.message}")
 ```
 
+*(Working with structured files, CLI flags, or web APIs? The standard library also includes `Json` & typed `Json.decode[T]`, `Toml`, `Csv`, `Base64`, `Url`, `Cli.spec`, `Net`, and `Http`—browse [`index.html`](index.html#stdlib) for examples!)*
+
 ---
 
-**Previous:** [← 3. Data Modeling & Pattern Matching](03-data-and-matching.md) · **Next:** [5. Packages, Testing & Bytecode →](05-modules-testing-and-more.md)
+**Previous:** [← 3. Data Modeling & Pattern Matching](03-data-and-matching.md) · **Next:** [5. Packages, Testing & Distribution →](05-modules-testing-and-more.md)

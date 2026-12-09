@@ -92,17 +92,17 @@ Start with the [interactive browser docs](https://bendyland.github.io/StOck/) or
 | Guide | What You'll Learn |
 | --- | --- |
 | **[Interactive Browser Docs](https://bendyland.github.io/StOck/)** | Full site (also available offline at [`docs/index.html`](docs/index.html)) with **Start Here**, **Language Guide**, **Standard Library Reference**, light/dark themes, and `/` (`Ctrl+K`) fuzzy search |
-| **[1. Getting Started](docs/01-getting-started.md)** | Building `stock`, running one-line or `#!` scripts, `@main` CLI arguments, and editor setup |
-| **[2. Language Basics](docs/02-language-basics.md)** | `val` vs `var`, everyday types, `s"..."` strings, indentation blocks, `if` / `for` / `while`, functions & lambdas |
-| **[3. Data Modeling & Pattern Matching](docs/03-data-and-matching.md)** | Tuples, `case class` records, `enum` variants, exhaustive `match` expressions, `class`, `trait`, and `object` |
-| **[4. Collections, Errors & Files](docs/04-collections-and-errors.md)** | `List`, `Map`, `Set`, `ArrayBuffer`, `Option[T]`, `Result[T, E]`, file I/O (`Fs`, `Path`), and `defer` |
-| **[5. Packages, Testing & Distribution](docs/05-modules-testing-and-more.md)** | Multi-file `package` / `import` & `stock.toml` manifests, `@test` suites, `.star` archives, `stock bundle` native executables, `std.ffi`, and `comptime` |
+| **[1. Getting Started](docs/01-getting-started.md)** | Building `stock`, running `.st` scripts, `-e` one-liners, `stock repl`, `stock fmt`, `@main` CLI arguments, and editor setup |
+| **[2. Language Basics](docs/02-language-basics.md)** | `val` vs `var`, everyday types (including `ULong`), `s"..."` & `s"""..."""` strings, indentation & brace blocks, `if` / `for` / `while`, functions & lambdas |
+| **[3. Data Modeling & Pattern Matching](docs/03-data-and-matching.md)** | Tuples, generic `case class` records & `enum` ADTs, `type` aliases, exhaustive `match` & `unapply` extractors, `extension` methods, type bounds, `class`, `trait`, and `object` |
+| **[4. Collections, Errors & Files](docs/04-collections-and-errors.md)** | `List`, `Map`, `Set`, lazy `Iterator`s, `Ordering`, `Option[T]`, `Result[T, E]`, `?` & monadic `for ... yield`, file I/O (`Fs`, `Path`), and `defer` |
+| **[5. Packages, Testing & Distribution](docs/05-modules-testing-and-more.md)** | Multi-file `package` / `import` & `stock.toml`, `@test` suites, `.star` libraries (`--info`, `--merge`), `stock bundle` native executables, multi-core `Task` / `Channel` / `Signal`, `std.ffi`, and `comptime` |
 
 ---
 
 ## CLI Cheat Sheet
 
-Flags (`--emit`, `-o`/`--output`, `-d`/`--disasm`, `-s`/`--star`, `-q`/`--quiet`, `-f`/`--filter`) can appear before or after the target path (anything after `--` is forwarded verbatim to your StOck program):
+Flags (`-e`/`--eval`, `-L`/`--lib`, `--emit`, `-o`/`--output`, `-d`/`--disasm`, `-i`/`--info`, `-m`/`--merge`, `-s`/`--star`, `-q`/`--quiet`, `-f`/`--filter`) can appear before or after the target path (anything after `--` is forwarded verbatim to your StOck program):
 
 ```sh
 # Run a .st file, stock.toml project directory, or -e one-liner
@@ -182,7 +182,7 @@ args = ["lsp"]
 name = "stock"
 scope = "source.stock"
 file-types = ["st"]
-roots = [".git"]
+roots = ["stock.toml", ".git"]
 comment-token = "//"
 block-comment-tokens = { start = "/*", end = "*/" }
 indent = { tab-width = 4, unit = "\t" }
@@ -201,7 +201,7 @@ vim.api.nvim_create_autocmd("FileType", {
     vim.lsp.start({
       name = "stock-lsp",
       cmd = { "stock", "lsp" },
-      root_dir = vim.fs.root(args.buf, { ".git" }) or vim.fn.getcwd(),
+      root_dir = vim.fs.root(args.buf, { "stock.toml", ".git" }) or vim.fn.getcwd(),
     })
   end,
 })
@@ -213,43 +213,45 @@ vim.api.nvim_create_autocmd("FileType", {
 
 For contributors or anyone curious about how StOck works internally:
 
-- **Expressive Type & Object System:** Generic `enum` ADTs, `class` & `case class` declarations (primary/auxiliary `def this` constructors, structural equality/hashing, `.copy`, `apply`/`update` indexing sugar, companion-aware `private` visibility), `trait` mixins (`extends ... with ...`), singleton `object`s, tuples, and parameterized `type` aliases.
-- **Closures & Control Flow:** Lexical closures with shared mutable upvalues, currying, `_` placeholder lambdas, automatic tuple untupling, `for ... yield` comprehensions, and LIFO `defer` unwinding across normal exits, `return`, `break`, and `continue`.
-- **Sandboxed `comptime` & `.star` Bytecode:** Pure initializers and `comptime` blocks run during compilation and serialize primitives, structs, enum variants, closures, `List`, `Map`, `Set`, `Bytes`, `Regex`, and `DateTime` directly into portable little-endian `.star` constant pools.
-- **VM Execution, Garbage Collection & Diagnostics:** Stack VM with decoded superinstructions, inline field caching, unboxed `Option`/`Result` tagged values, flat higher-order sequence continuations, and a contiguous call-frame local slab (`STOCK_MAX_CALL_DEPTH`, default 200,000) reporting clean `StackOverflowError` backtraces; paired with a per-VM mark-and-sweep GC (`vm/gc.odin`) with re-entrant `temp_roots` tracking and located `file:line:col` caret diagnostics.
+- **Expressive Type & Object System:** Generic `enum` ADTs, `class` & `case class` declarations (primary/auxiliary `def this` constructors, structural equality/hashing, `.copy`, `apply`/`update` indexing sugar, companion-aware `private` visibility), `trait` mixins (`extends ... with ...`), Scala 3 `extension` methods & custom infix operators, type bounds (`[T <: Bound]`) & `Ordering`, custom `unapply` pattern extractors, singleton `object`s, tuples, and parameterized `type` aliases.
+- **Closures, Error Propagation & Control Flow:** Lexical closures with shared mutable upvalues, currying, `_` placeholder lambdas, automatic tuple untupling, postfix `?` early-return & monadic `for ... yield` over `Option`/`Result`, lazy `O(1)`-memory `Iterator` pipelines, and LIFO `defer` unwinding across normal exits, `?`, `return`, `break`, and `continue`.
+- **Sandboxed `comptime`, RTA Pruning & `.star` Linking:** Pure initializers and `comptime` blocks run during compilation and serialize primitives, structs, enum variants, closures, `List`, `Map`, `Set`, `Bytes`, `Regex`, `Duration`, and `DateTime` directly into portable little-endian `.star` constant pools. Whole-program Rapid Type Analysis (RTA) prunes unreachable code in executables while preserving full package stubs in `.star` libraries (`--info`, `--merge`, `-L`, `stock.toml`), and `stock bundle` packages `.star` payloads into standalone single-file native executables.
+- **VM Execution, Multi-Core Workers, C FFI & Diagnostics:** Stack VM with decoded superinstructions, static integer struct field slots (`0..13`), unboxed `Option`/`Result` tagged values, flat higher-order sequence continuations, and a contiguous call-frame local slab (`STOCK_MAX_CALL_DEPTH`, default 200,000); paired with a lock-free per-VM mark-and-sweep GC (`vm/gc.odin`), isolated multi-core OS worker-VM threads (`Task`, `Channel`, `Mutex`, `AtomicInt`, `Poll`, async-signal-safe `Signal`), a pure-Odin C-ABI dynamic library trampoline (`std.ffi`), and located `file:line:col` caret diagnostics.
 
 ### Repository Layout
 
 ```text
 .
-├── main.odin          # CLI entrypoint (run, --emit, --disasm, test, lsp)
+├── main.odin          # CLI entrypoint & self-bundled native executable runner
 ├── cli.odin           # Position-independent CLI option parser & usage help
 ├── tokens/            # Lexer, indentation layout tracker & string interpolation
 ├── ast/               # Front-end (.st) and IR AST node definitions
 ├── parser/            # Recursive-descent & Pratt expression/pattern parser
-├── compile/           # Package loader, generic type checker, comptime evaluator & codegen
+├── format/            # Comment-preserving, token-verified canonical formatter (`stock fmt`)
+├── compile/           # Manifest/package loader, type checker, comptime, RTA pruner, .star linker & codegen
 ├── ops/               # Stack VM opcode definitions
-├── instructions/      # Bytecode label resolver, disassembler & .star serializer/reader
-├── types/ & heap/     # Tagged runtime values & heap/constant-pool object schemas
+├── instructions/      # Bytecode label resolver, disassembler, .star archives & `STKBUNDL` trailer
+├── types/ & heap/     # Tagged runtime values & heap/constant-pool/concurrent/FFI object schemas
 ├── utils/             # Arena helpers & pure cross-platform lexical path utilities
-├── vm/                # Stack VM execution, mark-and-sweep GC & domain-split stdlib modules
+├── vm/                # Stack VM execution, mark-and-sweep GC & 20+ domain-split stdlib modules
+├── repl/              # Persistent multi-turn interactive REPL engine (`stock repl`)
 ├── testrunner/        # Discovery & execution runner for `stock test` (@test suites)
-├── lsp/               # Native JSON-RPC 2.0 Language Server
+├── lsp/               # Native JSON-RPC 2.0 Language Server (diagnostics, hover, rename, symbols, fmt)
 ├── editors/           # First-party Tree-sitter grammar & Helix editor queries
 ├── examples/          # Example programs, multi-file packages & logscope.st
-├── tests/             # Odin unit suites & 19 StOck (.st / .star) language test suites
+├── tests/             # Odin unit suites (44 tests) & 20 StOck (.st / .star) language test suites
 └── docs/              # Beginner Markdown guides & offline HTML docs (docs/index.html)
 ```
 
 ### Running the Compiler & Language Test Suites
 
 ```sh
-# Debug build
-odin build . -debug -out:stock
+# Debug or optimized build
+odin build . -o:speed -out:stock
 
-# 1. Run all 19 StOck language & stdlib suites (.st source + .star archive round-trip)
+# 1. Run all 20 StOck language & stdlib suites (.st source + .star archive round-trip)
 ./run_tests.sh
 
-# 2. Run Odin compiler, serializer, and VM suites with leak/bad-free detection
+# 2. Run Odin compiler, serializer, formatter, LSP, and VM suites with leak/bad-free detection
 odin test . -all-packages -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 ```

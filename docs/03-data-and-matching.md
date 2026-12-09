@@ -43,6 +43,16 @@ println(promoted)                             // User(Alice, admin, 50)
 println(promoted.isAdmin)                     // true
 ```
 
+Both `case class`es and `type` aliases can take generic type parameters (`[T]`):
+
+```st
+case class Box[T](value: T):
+	def map[U](fn: T => U): Box[U] = Box(fn(value))
+
+type Pair[A, B] = (A, B)
+val entry: Pair[String, Box[Int]] = ("score", Box(95))
+```
+
 ---
 
 ## 3. `enum` (Variants That Can Hold Data)
@@ -62,6 +72,8 @@ enum Shape:
 val s = Shape.Rectangle(4.0, 5.0)
 println(s.area) // 20.0
 ```
+
+*(Enums can also be generic—for example, `enum Tree[T]` with `case Leaf(value: T)` and `case Branch(left: Tree[T], right: Tree[T])`—just like built-in `Option[T]` and `Result[T, E]`!)*
 
 ---
 
@@ -101,12 +113,16 @@ extension (s: String):
 	def shout: String = s.toUpperCase() + "!"
 	def times(n: Int): String = s.repeat(n)
 
+extension [A](value: A):
+	def |>[B](fn: A => B): B = fn(value)
+
 def maxOf[T <: Comparable](a: T, b: T): T =
 	if Ordering.compare(a, b) >= 0 then a else b
 
-println("hello".shout)        // HELLO!
-println("ha" times 3)         // hahaha (same-line infix call)
-println(maxOf("pear", "fig")) // pear
+println("hello".shout)             // HELLO!
+println("ha" times 3)              // hahaha (same-line infix call)
+println("ada" |> (_.shout))        // ADA! (custom symbolic pipe operator)
+println(maxOf("pear", "fig"))      // pear
 ```
 
 ---
@@ -115,9 +131,9 @@ println(maxOf("pear", "fig")) // pear
 
 When you need mutable internal fields, `private` encapsulation, shared interfaces, or module-like singletons:
 
-- **`class`**: Supports `val` and `var` constructor fields, `private` helpers, auxiliary `def this(...)` constructors, and `apply`/`update` indexing sugar. (You don't need the `new` keyword to construct classes.)
-- **`trait`**: Defines an interface with abstract methods and optional concrete default implementations. Classes implement traits using `extends TraitA with TraitB`.
-- **`object`**: Declares a single global instance—great for grouping utility functions or acting as a companion factory next to a class of the same name.
+- **`class`**: Supports `val` and `var` constructor fields, companion-aware `private` encapsulation, auxiliary `def this(...)` constructors, and `def apply(...)` / `def update(...)` indexing sugar (so `obj(i)` calls `obj.apply(i)` and `obj(i) = v` calls `obj.update(i, v)`). You don't need the `new` keyword to construct classes.
+- **`trait`**: Defines an interface with abstract methods, optional initialized fields, and concrete default implementations. Classes implement traits using `extends TraitA with TraitB`.
+- **`object`**: Declares a single global instance—great for grouping utility functions or acting as a companion factory next to a class of the same name (a `class` and its companion `object` in the same file can access each other's `private` members).
 
 ```st
 trait Printable:
