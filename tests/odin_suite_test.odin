@@ -1865,3 +1865,121 @@ println(runFfi())
 		testing.expect_value(t, strings.trim_space(ffi_out), "Ok(9|42|9|0|445|12)")
 	}
 }
+
+@(test)
+test_generic_trait_and_enum_owner_type_substitution :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `trait Stage[A, B]:
+	def apply(x: A): B
+	def firstItem(xs: List[A]): List[B] = List(apply(xs.head))
+	def tagPair[C](x: A, tag: C): (B, C) = (apply(x), tag)
+
+trait EndoStage[T] extends Stage[T, T]:
+	def twice(x: T): T = apply(apply(x))
+
+trait BoxLike[T]:
+	def unbox: T
+
+class ListBox[T](val items: List[T]) extends BoxLike[List[T]]:
+	def unbox: List[T] = items
+	def defaultViaSelf(): List[T] = this.unbox
+
+enum MaybeVal[A]:
+	case Present(v: A)
+	case Absent
+	def fallback(defaultVal: A): A = this match
+		case Present(v) => v
+		case Absent     => defaultVal
+	def singletonList: List[A] = this match
+		case Present(v) => List(v)
+		case Absent     => Nil
+
+case class Job(id: Int, cost: Int)
+
+class JobScorer(val bonus: Int) extends Stage[Job, MaybeVal[(Int, Int)]]:
+	def apply(j: Job): MaybeVal[(Int, Int)] =
+		if j.cost > 0 then MaybeVal.Present((j.id, j.cost + bonus)) else MaybeVal.Absent
+
+object Doubler extends EndoStage[Int]:
+	def apply(x: Int): Int = x * 2
+
+def consumeOutcomes(xs: List[MaybeVal[(Int, Int)]]): Int =
+	xs.head match
+		case MaybeVal.Present((id, score)) => id * 100 + score
+		case MaybeVal.Absent               => -1
+
+def runStageGeneric[X, Y](s: Stage[X, Y], x: X): Y = s.apply(x)
+
+@main def run(): Unit = {
+	val s: Stage[Job, MaybeVal[(Int, Int)]] = JobScorer(5)
+	val viaTrait = consumeOutcomes(s.firstItem(List(Job(3, 20))))
+	val viaConcrete = consumeOutcomes(JobScorer(7).firstItem(List(Job(4, 10))))
+	val tagged: (MaybeVal[(Int, Int)], String) = s.tagPair(Job(2, 15), "ok")
+	val tagScore = tagged._1.fallback((0, 0))._2
+	val lb = ListBox(List(10, 20, 30))
+	val bRef: BoxLike[List[Int]] = lb
+	val boxSum = bRef.unbox.head + lb.defaultViaSelf().tail.head
+	val endoVal: Int = Doubler.firstItem(List(6)).head + Doubler.twice(3)
+	val mv = MaybeVal.Present(9)
+	val mvCheck: Int = mv.fallback(0) + mv.singletonList.head
+	val genOut: MaybeVal[(Int, Int)] = runStageGeneric(JobScorer(8), Job(1, 12))
+	val genScore = genOut.fallback((0, 0))._2
+	println(s"$viaTrait|$viaConcrete|$tagScore|${tagged._2}|$boxSum|$endoVal|$mvCheck|$genScore")
+}
+`
+	expected := "325|417|20|ok|30|24|18|20"
+	out_st := strings.trim_space(run_stock_snippet(t, &h, "gen_trait_subst.st", src, via_star = false))
+	testing.expect_value(t, out_st, expected)
+	out_star := strings.trim_space(run_stock_snippet(t, &h, "gen_trait_subst_star.st", src, via_star = true))
+	testing.expect_value(t, out_star, expected)
+
+	// Negative checks: wrong argument type to generic trait receiver & incompatible trait specialization
+	BadCase :: struct {
+		name: string,
+		code: string,
+		frag: string,
+	}
+	bad_cases := []BadCase{
+		{
+			name = "bad_trait_arg.st",
+			code = `trait Stage[A, B]:
+	def apply(x: A): B
+class IntToStr extends Stage[Int, String]:
+	def apply(x: Int): String = s"$x"
+@main def run(): Unit =
+	val s: Stage[Int, String] = IntToStr()
+	println(s.apply("not-an-int"))
+`,
+			frag = "expected 'Int', got 'String'",
+		},
+		{
+			name = "bad_trait_assign.st",
+			code = `trait Stage[A, B]:
+	def apply(x: A): B
+class IntToStr extends Stage[Int, String]:
+	def apply(x: Int): String = s"$x"
+@main def run(): Unit =
+	val s: Stage[String, Int] = IntToStr()
+	println(s)
+`,
+			frag = "expected 'Stage[String, Int]', got 'IntToStr'",
+		},
+	}
+	for bc in bad_cases {
+		p, _ := filepath.join({h.tmp_dir, bc.name}, h.alloc)
+		_ = os.write_entire_file_from_string(p, bc.code)
+		snap := compile.analyze_entry_for_lsp(p, h.alloc)
+		diags := snap.diagnostics[p]
+		testing.expectf(t, len(diags) > 0, "Expected diagnostic for %s, got 0", bc.name)
+		matched := false
+		for d in diags {
+			if strings.contains(d.message, bc.frag) {
+				matched = true
+				break
+			}
+		}
+		testing.expectf(t, matched, "Expected diagnostic containing '%s' for %s, got: %v", bc.frag, bc.name, diags)
+	}
+}

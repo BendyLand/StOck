@@ -184,12 +184,22 @@ write_stub_type_params :: proc(
 }
 
 @(private = "file")
-write_stub_extends :: proc(b: ^strings.Builder, extends_list: []string) {
+write_stub_extends :: proc(
+	b: ^strings.Builder,
+	extends_list: []string,
+	extend_types: []^ast.StType,
+	cur_pkg_id: string,
+	pkg_to_alias: map[string]string,
+) {
 	if len(extends_list) == 0 do return
 	strings.write_string(b, " extends ")
 	for ex, idx in extends_list {
 		if idx > 0 do strings.write_string(b, ", ")
-		strings.write_string(b, ex)
+		if idx < len(extend_types) && extend_types[idx] != nil {
+			write_stub_type(b, extend_types[idx], cur_pkg_id, pkg_to_alias)
+		} else {
+			strings.write_string(b, ex)
+		}
 	}
 }
 
@@ -604,7 +614,7 @@ generate_loaded_file_stub :: proc(
 				strings.write_string(&b, "trait ")
 				write_stub_ident(&b, d.Name)
 				write_stub_type_params(&b, d.TypeParams, d.TypeBounds, unit.id, pkg_to_alias)
-				write_stub_extends(&b, d.Extends)
+				write_stub_extends(&b, d.Extends, d.ExtendTypes, unit.id, pkg_to_alias)
 				if len(d.Fields) > 0 || len(d.Methods) > 0 {
 					strings.write_string(&b, ":\n")
 					for f in d.Fields {
@@ -646,7 +656,7 @@ generate_loaded_file_stub :: proc(
 				write_stub_params(&b, d.Params, raw_src, unit.id, pkg_to_alias)
 				strings.write_byte(&b, ')')
 			}
-			write_stub_extends(&b, d.Extends)
+			write_stub_extends(&b, d.Extends, d.ExtendTypes, unit.id, pkg_to_alias)
 			if len(d.Fields) > 0 || len(d.AuxCtors) > 0 || len(d.Methods) > 0 {
 				strings.write_string(&b, ":\n")
 				for f in d.Fields {
@@ -675,7 +685,7 @@ generate_loaded_file_stub :: proc(
 			if d.IsPrivate do strings.write_string(&b, "private ")
 			strings.write_string(&b, "object ")
 			write_stub_ident(&b, d.Name)
-			write_stub_extends(&b, d.Extends)
+			write_stub_extends(&b, d.Extends, d.ExtendTypes, unit.id, pkg_to_alias)
 			if len(d.Fields) > 0 || len(d.Methods) > 0 {
 				strings.write_string(&b, ":\n")
 				for f in d.Fields {
@@ -694,7 +704,7 @@ generate_loaded_file_stub :: proc(
 			strings.write_string(&b, "enum ")
 			write_stub_ident(&b, d.Name)
 			write_stub_type_params(&b, d.TypeParams, d.TypeBounds, unit.id, pkg_to_alias)
-			write_stub_extends(&b, d.Extends)
+			write_stub_extends(&b, d.Extends, d.ExtendTypes, unit.id, pkg_to_alias)
 			strings.write_string(&b, ":\n")
 			for ec in d.Cases {
 				strings.write_string(&b, indent)

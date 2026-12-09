@@ -344,21 +344,24 @@ parse_type_params_with_bounds :: proc(p: ^Parser) -> ([]string, []ast.StTypeBoun
 	return tparams[:], tbounds[:]
 }
 
-parse_extends_parent_name :: proc(p: ^Parser) -> string {
+parse_extends_parent_name :: proc(p: ^Parser) -> (string, ^ast.StType) {
 	first := consume(p, .Ident, "Expected parent trait/type name after 'extends'").lexeme
 	name := first
 	for match(p, .Dot) {
 		sub := consume(p, .Ident, "Expected type name after '.'").lexeme
 		name = fmt.aprintf("%s.%s", name, sub, allocator = p.arena)
 	}
+	var_targs: []^ast.StType = nil
 	if match(p, .LBracket) {
+		targs := make([dynamic]^ast.StType, 0, p.arena)
 		if !check(p, .RBracket) {
 			for {
-				_ = parse_type(p)
+				append(&targs, parse_type(p))
 				if !match(p, .Comma) do break
 			}
 		}
 		consume(p, .RBracket, "Expected ']' after parent type arguments")
+		var_targs = targs[:]
 	}
 	// Optional empty parent constructor args `extends Base()`
 	if match(p, .LParen) {
@@ -370,19 +373,26 @@ parse_extends_parent_name :: proc(p: ^Parser) -> string {
 		}
 		consume(p, .RParen, "Expected ')' after parent constructor arguments")
 	}
-	return name
+	pt := new(ast.StType, p.arena)
+	pt^ = ast.StNamedType{Name = name, TypeArgs = var_targs}
+	return name, pt
 }
 
-parse_extends_clause :: proc(p: ^Parser) -> []string {
+parse_extends_clause :: proc(p: ^Parser) -> ([]string, []^ast.StType) {
 	if !match(p, .KwExtends) {
-		return nil
+		return nil, nil
 	}
 	parents := make([dynamic]string, 0, p.arena)
-	append(&parents, parse_extends_parent_name(p))
+	ptypes := make([dynamic]^ast.StType, 0, p.arena)
+	nm, pt := parse_extends_parent_name(p)
+	append(&parents, nm)
+	append(&ptypes, pt)
 	for match(p, .Comma, .KwWith) {
-		append(&parents, parse_extends_parent_name(p))
+		nm2, pt2 := parse_extends_parent_name(p)
+		append(&parents, nm2)
+		append(&ptypes, pt2)
 	}
-	return parents[:]
+	return parents[:], ptypes[:]
 }
 
 parse_decl_annotations :: proc(p: ^Parser) -> (is_main: bool, is_test: bool, test_label: string) {
@@ -540,7 +550,7 @@ parse_class_decl :: proc(p: ^Parser, is_case: bool) -> ast.StClassDecl {
 		consume(p, .RParen, "Expected ')' after class parameters")
 	}
 
-	extends_list := parse_extends_clause(p)
+	extends_list, extend_types := parse_extends_clause(p)
 
 	fields := make([dynamic]ast.StFieldDecl, 0, p.arena)
 	aux_ctors := make([dynamic]ast.StMethodDecl, 0, p.arena)
@@ -559,6 +569,7 @@ parse_class_decl :: proc(p: ^Parser, is_case: bool) -> ast.StClassDecl {
 		TypeParams     = tparams,
 		TypeBounds     = tbounds,
 		Extends        = extends_list,
+		ExtendTypes    = extend_types,
 		Params         = params[:],
 		Fields         = fields[:],
 		AuxCtors       = aux_ctors[:],
@@ -574,7 +585,7 @@ parse_trait_decl :: proc(p: ^Parser) -> ast.StTraitDecl {
 	name_tok := consume(p, .Ident, "Expected trait name")
 	ns := tok_span(name_tok)
 	tparams, tbounds := parse_type_params_with_bounds(p)
-	extends_list := parse_extends_clause(p)
+	extends_list, extend_types := parse_extends_clause(p)
 
 	fields := make([dynamic]ast.StFieldDecl, 0, p.arena)
 	aux_ctors := make([dynamic]ast.StMethodDecl, 0, p.arena)
@@ -587,11 +598,12 @@ parse_trait_decl :: proc(p: ^Parser) -> ast.StTraitDecl {
 	}
 
 	return ast.StTraitDecl {
-		Name       = name_tok.lexeme,
-		TypeParams = tparams,
-		TypeBounds = tbounds,
-		Extends    = extends_list,
-		Fields     = fields[:],
+		Name        = name_tok.lexeme,
+		TypeParams  = tparams,
+		TypeBounds  = tbounds,
+		Extends     = extends_list,
+		ExtendTypes = extend_types,
+		Fields      = fields[:],
 		Methods    = methods[:],
 		NameSpan   = ns,
 		Span       = decl_full_span(p, start_byte, ns),
@@ -603,7 +615,7 @@ parse_object_decl :: proc(p: ^Parser) -> ast.StObjectDecl {
 	consume(p, .KwObject, "Expected 'object'")
 	name_tok := consume(p, .Ident, "Expected object name")
 	ns := tok_span(name_tok)
-	extends_list := parse_extends_clause(p)
+	extends_list, extend_types := parse_extends_clause(p)
 	fields := make([dynamic]ast.StFieldDecl, 0, p.arena)
 	aux_ctors := make([dynamic]ast.StMethodDecl, 0, p.arena)
 	methods := make([dynamic]ast.StMethodDecl, 0, p.arena)
@@ -613,9 +625,10 @@ parse_object_decl :: proc(p: ^Parser) -> ast.StObjectDecl {
 		parse_member_brace_suite(p, &fields, &aux_ctors, &methods, false, false)
 	}
 	return ast.StObjectDecl {
-		Name     = name_tok.lexeme,
-		Extends  = extends_list,
-		Fields   = fields[:],
+		Name        = name_tok.lexeme,
+		Extends     = extends_list,
+		ExtendTypes = extend_types,
+		Fields      = fields[:],
 		Methods  = methods[:],
 		NameSpan = ns,
 		Span     = decl_full_span(p, start_byte, ns),
@@ -717,7 +730,7 @@ parse_enum_decl :: proc(p: ^Parser) -> ast.StEnumDecl {
 	name_tok := consume(p, .Ident, "Expected enum name")
 	ns := tok_span(name_tok)
 	tparams, tbounds := parse_type_params_with_bounds(p)
-	extends_list := parse_extends_clause(p)
+	extends_list, extend_types := parse_extends_clause(p)
 	consume(p, .Colon, "Expected ':' after enum header")
 
 	cases := make([dynamic]ast.StEnumCase, 0, p.arena)
@@ -728,12 +741,13 @@ parse_enum_decl :: proc(p: ^Parser) -> ast.StEnumDecl {
 	if !check(p, .Indent) {
 		consume(p, .Indent, "Expected indented enum body")
 		return ast.StEnumDecl{
-			Name       = name_tok.lexeme,
-			TypeParams = tparams,
-			TypeBounds = tbounds,
-			Extends    = extends_list,
-			NameSpan   = ns,
-			Span       = decl_full_span(p, start_byte, ns),
+			Name        = name_tok.lexeme,
+			TypeParams  = tparams,
+			TypeBounds  = tbounds,
+			Extends     = extends_list,
+			ExtendTypes = extend_types,
+			NameSpan    = ns,
+			Span        = decl_full_span(p, start_byte, ns),
 		}
 	}
 	advance(p)
@@ -764,7 +778,7 @@ parse_enum_decl :: proc(p: ^Parser) -> ast.StEnumDecl {
 				}
 				// Optional GADT `extends EnumName[...]` on enum case
 				if match(p, .KwExtends) {
-					_ = parse_extends_parent_name(p)
+					_, _ = parse_extends_parent_name(p)
 				}
 				append(&cases, ast.StEnumCase{
 					Name      = ctok.lexeme,
@@ -788,11 +802,12 @@ parse_enum_decl :: proc(p: ^Parser) -> ast.StEnumDecl {
 	}
 	consume(p, .Dedent, "Expected dedent after enum body")
 	return ast.StEnumDecl {
-		Name       = name_tok.lexeme,
-		TypeParams = tparams,
-		TypeBounds = tbounds,
-		Extends    = extends_list,
-		Cases      = cases[:],
+		Name        = name_tok.lexeme,
+		TypeParams  = tparams,
+		TypeBounds  = tbounds,
+		Extends     = extends_list,
+		ExtendTypes = extend_types,
+		Cases       = cases[:],
 		Fields     = fields[:],
 		Methods    = methods[:],
 		NameSpan   = ns,

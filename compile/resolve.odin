@@ -719,10 +719,20 @@ infer_static_type_qkey :: proc(c: ^StCompiler, fs: ^FuncScope, explicit_t: ^ast.
 			if lb, ok := lookup_local(fs, e.Name); ok {
 				if lb.type_qkey != "" do return lb.type_qkey
 				if lb.static_type != nil do return infer_static_type_qkey(c, fs, lb.static_type, nil)
+				return ""
 			}
 			if _, is_ct := lookup_comptime_local(fs, e.Name); is_ct {
 				if cq, has_cq := fs.comptime_local_qkeys[e.Name]; has_cq && cq != "" do return cq
 				if ct, has_ct := fs.comptime_local_types[e.Name]; has_ct && ct != nil do return infer_static_type_qkey(c, fs, ct, nil)
+				return ""
+			}
+			if !is_shadowed(c, fs, e.Name) {
+				if qobj, ok_o := resolve_pkg_object(c, fs, e.Name); ok_o {
+					return qobj
+				}
+				if _, vd, ok_v := resolve_pkg_var(c, fs, e.Name); ok_v && vd.Type != nil {
+					return infer_static_type_qkey(c, fs, vd.Type, nil)
+				}
 			}
 		case ast.StMember:
 			if id, is_id := e.Object^.(ast.StIdent); is_id {
@@ -858,6 +868,28 @@ emit_load_this :: proc(c: ^StCompiler, fs: ^FuncScope) {
 // Owner Member & Method Lookup (Including Trait Hierarchy!)
 // ============================================================================
 
+find_method_in_traits_with_owner :: proc(
+	c: ^StCompiler,
+	pkg_id: string,
+	file_imports: ^FileImports,
+	extends_list: []string,
+	name: string,
+) -> (ast.StMethodDecl, DeclSiteInfo, string, bool) {
+	if len(extends_list) == 0 do return ast.StMethodDecl{}, DeclSiteInfo{}, "", false
+	trait_qkeys := make([dynamic]string, 0, c.arena)
+	collect_all_traits_rec(c, pkg_id, file_imports, extends_list, &trait_qkeys, "<lookup>")
+	for idx := len(trait_qkeys) - 1; idx >= 0; idx -= 1 {
+		qtr := trait_qkeys[idx]
+		rt := c.traits[qtr]
+		for m in rt.decl.Methods {
+			if m.Name == name {
+				return m, rt.site, qtr, true
+			}
+		}
+	}
+	return ast.StMethodDecl{}, DeclSiteInfo{}, "", false
+}
+
 find_method_in_traits :: proc(
 	c: ^StCompiler,
 	pkg_id: string,
@@ -865,18 +897,30 @@ find_method_in_traits :: proc(
 	extends_list: []string,
 	name: string,
 ) -> (ast.StMethodDecl, DeclSiteInfo, bool) {
-	if len(extends_list) == 0 do return ast.StMethodDecl{}, DeclSiteInfo{}, false
+	m, site, _, ok := find_method_in_traits_with_owner(c, pkg_id, file_imports, extends_list, name)
+	return m, site, ok
+}
+
+find_field_in_traits_with_owner :: proc(
+	c: ^StCompiler,
+	pkg_id: string,
+	file_imports: ^FileImports,
+	extends_list: []string,
+	name: string,
+) -> (ast.StFieldDecl, DeclSiteInfo, string, bool) {
+	if len(extends_list) == 0 do return ast.StFieldDecl{}, DeclSiteInfo{}, "", false
 	trait_qkeys := make([dynamic]string, 0, c.arena)
 	collect_all_traits_rec(c, pkg_id, file_imports, extends_list, &trait_qkeys, "<lookup>")
 	for idx := len(trait_qkeys) - 1; idx >= 0; idx -= 1 {
-		rt := c.traits[trait_qkeys[idx]]
-		for m in rt.decl.Methods {
-			if m.Name == name {
-				return m, rt.site, true
+		qtr := trait_qkeys[idx]
+		rt := c.traits[qtr]
+		for f in rt.decl.Fields {
+			if f.Name == name {
+				return f, rt.site, qtr, true
 			}
 		}
 	}
-	return ast.StMethodDecl{}, DeclSiteInfo{}, false
+	return ast.StFieldDecl{}, DeclSiteInfo{}, "", false
 }
 
 has_field_in_traits :: proc(
@@ -972,35 +1016,40 @@ owner_find_method :: proc(c: ^StCompiler, fs: ^FuncScope, name: string) -> (ast.
 	return ast.StMethodDecl{}, "", false
 }
 
-find_method_on_qtype :: proc(c: ^StCompiler, qtype: string, method_name: string) -> (ast.StMethodDecl, DeclSiteInfo, bool) {
+find_method_and_owner_on_qtype :: proc(c: ^StCompiler, qtype: string, method_name: string) -> (ast.StMethodDecl, DeclSiteInfo, string, bool) {
 	if cls, ok := c.classes[qtype]; ok {
 		site := c.decl_sites[qtype]
 		for m in cls.Methods {
-			if m.Name == method_name do return m, site, true
+			if m.Name == method_name do return m, site, qtype, true
 		}
-		return find_method_in_traits(c, site.pkg_id, site.file_imports, cls.Extends, method_name)
+		return find_method_in_traits_with_owner(c, site.pkg_id, site.file_imports, cls.Extends, method_name)
 	}
 	if obj, ok := c.objects[qtype]; ok {
 		site := c.decl_sites[qtype]
 		for m in obj.Methods {
-			if m.Name == method_name do return m, site, true
+			if m.Name == method_name do return m, site, qtype, true
 		}
-		return find_method_in_traits(c, site.pkg_id, site.file_imports, obj.Extends, method_name)
+		return find_method_in_traits_with_owner(c, site.pkg_id, site.file_imports, obj.Extends, method_name)
 	}
 	if en, ok := c.enum_decls[qtype]; ok {
 		site := c.decl_sites[qtype]
 		for m in en.Methods {
-			if m.Name == method_name do return m, site, true
+			if m.Name == method_name do return m, site, qtype, true
 		}
-		return find_method_in_traits(c, site.pkg_id, site.file_imports, en.Extends, method_name)
+		return find_method_in_traits_with_owner(c, site.pkg_id, site.file_imports, en.Extends, method_name)
 	}
 	if rt, ok := c.traits[qtype]; ok {
 		for m in rt.decl.Methods {
-			if m.Name == method_name do return m, rt.site, true
+			if m.Name == method_name do return m, rt.site, qtype, true
 		}
-		return find_method_in_traits(c, rt.site.pkg_id, rt.site.file_imports, rt.decl.Extends, method_name)
+		return find_method_in_traits_with_owner(c, rt.site.pkg_id, rt.site.file_imports, rt.decl.Extends, method_name)
 	}
-	return ast.StMethodDecl{}, DeclSiteInfo{}, false
+	return ast.StMethodDecl{}, DeclSiteInfo{}, "", false
+}
+
+find_method_on_qtype :: proc(c: ^StCompiler, qtype: string, method_name: string) -> (ast.StMethodDecl, DeclSiteInfo, bool) {
+	m, site, _, ok := find_method_and_owner_on_qtype(c, qtype, method_name)
+	return m, site, ok
 }
 
 lookup_comptime_local :: proc(fs: ^FuncScope, name: string) -> (int, bool) {

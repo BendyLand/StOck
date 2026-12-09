@@ -571,9 +571,21 @@ unify_param_type :: proc(
 			}
 			return
 		}
-		if at, is_at := resolved_a^.(ast.StNamedType); is_at && len(pt.TypeArgs) == len(at.TypeArgs) {
-			for idx in 0 ..< len(pt.TypeArgs) {
-				unify_param_type(c, fs, pt.TypeArgs[idx], at.TypeArgs[idx], tparam_set, bindings)
+		if at, is_at := resolved_a^.(ast.StNamedType); is_at && len(pt.TypeArgs) > 0 {
+			p_head := canonicalize_type_head(c, fs, pt.Name)
+			a_head := canonicalize_type_head(c, fs, at.Name)
+			if (p_head == a_head || (p_head == "Seq" && (a_head == "List" || a_head == "Array" || a_head == "ArrayBuffer" || a_head == "Deque"))) &&
+			   len(pt.TypeArgs) == len(at.TypeArgs) {
+				for idx in 0 ..< len(pt.TypeArgs) {
+					unify_param_type(c, fs, pt.TypeArgs[idx], at.TypeArgs[idx], tparam_set, bindings)
+				}
+			} else if tr_p, is_tr := c.traits[p_head]; is_tr && len(pt.TypeArgs) == len(tr_p.decl.TypeParams) && owner_implements_trait(c, a_head, p_head) {
+				ob := extract_owner_type_bindings_for_target(c, fs, a_head, resolved_a, p_head)
+				if len(ob) == len(tr_p.decl.TypeParams) {
+					for tp, idx in tr_p.decl.TypeParams {
+						unify_param_type(c, fs, pt.TypeArgs[idx], ob[tp], tparam_set, bindings)
+					}
+				}
 			}
 		}
 	case ast.StTupleType:
@@ -897,11 +909,19 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 			return make_named_type("Iterator", targs, c.arena)
 		}
 		ot := infer_concrete_expr_type(c, fs, e.Object, emit_diagnostics)
-		owner_q := infer_static_type_qkey(c, fs, ot, e.Object)
+		owner_q := ""
+		if id, is_id := e.Object^.(ast.StIdent); is_id && !is_shadowed(c, fs, id.Name) {
+			if qobj, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
+				owner_q = qobj
+			}
+		}
+		if owner_q == "" {
+			owner_q = infer_static_type_qkey(c, fs, ot, e.Object)
+		}
 		if owner_q != "" {
 			if cls, ok := c.classes[owner_q]; ok {
 				site := c.decl_sites[owner_q]
-				bindings := extract_owner_type_bindings(c, cls.TypeParams, ot)
+				bindings := extract_owner_type_bindings_for_target(c, fs, owner_q, ot, owner_q)
 				for p in cls.Params {
 					if p.Name == e.Member && p.Type != nil {
 						return substitute_type_params(qualify_def_site_type(c, site, p.Type), bindings, c.arena)
@@ -912,9 +932,52 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 						return substitute_type_params(qualify_def_site_type(c, site, f.Type), bindings, c.arena)
 					}
 				}
+				if tf, tsite, t_owner_q, ok_tf := find_field_in_traits_with_owner(c, site.pkg_id, site.file_imports, cls.Extends, e.Member); ok_tf && tf.Type != nil {
+					tb := extract_owner_type_bindings_for_target(c, fs, owner_q, ot, t_owner_q)
+					return substitute_type_params(qualify_def_site_type(c, tsite, tf.Type), tb, c.arena)
+				}
 			}
-			if md, msite, ok_m := find_method_on_qtype(c, owner_q, e.Member); ok_m && !md.HasParens && md.ReturnType != nil {
-				return qualify_def_site_type(c, msite, md.ReturnType)
+			if obj, ok := c.objects[owner_q]; ok {
+				site := c.decl_sites[owner_q]
+				for f in obj.Fields {
+					if f.Name == e.Member && f.Type != nil {
+						return qualify_def_site_type(c, site, f.Type)
+					}
+				}
+				if tf, tsite, t_owner_q, ok_tf := find_field_in_traits_with_owner(c, site.pkg_id, site.file_imports, obj.Extends, e.Member); ok_tf && tf.Type != nil {
+					tb := extract_owner_type_bindings_for_target(c, fs, owner_q, ot, t_owner_q)
+					return substitute_type_params(qualify_def_site_type(c, tsite, tf.Type), tb, c.arena)
+				}
+			}
+			if en, ok := c.enum_decls[owner_q]; ok {
+				site := c.decl_sites[owner_q]
+				bindings := extract_owner_type_bindings_for_target(c, fs, owner_q, ot, owner_q)
+				for f in en.Fields {
+					if f.Name == e.Member && f.Type != nil {
+						return substitute_type_params(qualify_def_site_type(c, site, f.Type), bindings, c.arena)
+					}
+				}
+				if tf, tsite, t_owner_q, ok_tf := find_field_in_traits_with_owner(c, site.pkg_id, site.file_imports, en.Extends, e.Member); ok_tf && tf.Type != nil {
+					tb := extract_owner_type_bindings_for_target(c, fs, owner_q, ot, t_owner_q)
+					return substitute_type_params(qualify_def_site_type(c, tsite, tf.Type), tb, c.arena)
+				}
+			}
+			if rt, ok := c.traits[owner_q]; ok {
+				bindings := extract_owner_type_bindings_for_target(c, fs, owner_q, ot, owner_q)
+				for f in rt.decl.Fields {
+					if f.Name == e.Member && f.Type != nil {
+						return substitute_type_params(qualify_def_site_type(c, rt.site, f.Type), bindings, c.arena)
+					}
+				}
+				if tf, tsite, t_owner_q, ok_tf := find_field_in_traits_with_owner(c, rt.site.pkg_id, rt.site.file_imports, rt.decl.Extends, e.Member); ok_tf && tf.Type != nil {
+					tb := extract_owner_type_bindings_for_target(c, fs, owner_q, ot, t_owner_q)
+					return substitute_type_params(qualify_def_site_type(c, tsite, tf.Type), tb, c.arena)
+				}
+			}
+			if md, msite, decl_owner_q, ok_m := find_method_and_owner_on_qtype(c, owner_q, e.Member); ok_m && !md.HasParens && md.ReturnType != nil {
+				q_ret := qualify_def_site_type(c, msite, md.ReturnType)
+				ob := extract_owner_type_bindings_for_target(c, fs, owner_q, ot, decl_owner_q)
+				return substitute_type_params(q_ret, ob, c.arena)
 			}
 		}
 		if prop_t := infer_builtin_member_call_type(c, fs, ot, e.Member, ast.StCall{}, false); prop_t != nil {
@@ -1103,6 +1166,22 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 				cur_site := DeclSiteInfo{pkg_id = fs.pkg_id, filepath = fs.filepath, file_imports = fs.file_imports}
 				return instantiate_callable_return_type(c, fs, ldef.TypeParams, ldef.Params, ldef.ReturnType, cur_site, e.Args, e.ArgNames, e.TypeArgs, false)
 			}
+			if fs.has_this {
+				_, has_loc := lookup_local(fs, id.Name)
+				_, has_ct := lookup_comptime_local(fs, id.Name)
+				_, has_uv := fs.upvalues[id.Name]
+				if !has_loc && !has_ct && !has_uv {
+					enc_q := fs.enclosing_class if fs.enclosing_class != "" else (fs.enclosing_object if fs.enclosing_object != "" else fs.enclosing_enum)
+					if enc_q != "" {
+						if md, msite, decl_owner_q, ok_m := find_method_and_owner_on_qtype(c, enc_q, id.Name); ok_m && md.ReturnType != nil {
+							ret_q := instantiate_callable_return_type(c, fs, md.TypeParams, md.Params, md.ReturnType, msite, e.Args, e.ArgNames, e.TypeArgs, false)
+							ob := extract_owner_type_bindings_for_target(c, fs, enc_q, nil, decl_owner_q)
+							for mtp in md.TypeParams do delete_key(&ob, mtp)
+							return substitute_type_params(ret_q, ob, c.arena)
+						}
+					}
+				}
+			}
 			if qfn, md, is_tf := resolve_pkg_func(c, fs, id.Name); is_tf && md.ReturnType != nil {
 				site := c.decl_sites[qfn]
 				return instantiate_callable_return_type(c, fs, md.TypeParams, md.Params, md.ReturnType, site, e.Args, e.ArgNames, e.TypeArgs, false)
@@ -1120,46 +1199,54 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 						return mod_ret
 					}
 				}
-				if qen, emap, is_en := resolve_pkg_enum(c, fs, id.Name); is_en {
-					en := c.enum_decls[qen]
-					if ec, has_ec := emap[mem_c.Member]; has_ec {
-						if len(en.TypeParams) == 0 {
-							return make_named_type(qen, nil, c.arena)
-						}
-						tparam_set := make(map[string]bool, allocator = c.arena)
-						for tp in en.TypeParams do tparam_set[tp] = true
-						bindings := make(map[string]^ast.StType, allocator = c.arena)
-						if len(e.TypeArgs) == len(en.TypeParams) {
-							for tp, idx in en.TypeParams do bindings[tp] = e.TypeArgs[idx]
-						} else if e.ArgNames == nil && len(e.Args) == len(ec.Params) {
-							for p, idx in ec.Params {
-								at := infer_concrete_expr_type(c, fs, e.Args[idx], emit_diagnostics)
-								unify_param_type(c, fs, p.Type, at, tparam_set, &bindings)
+				if !is_shadowed(c, fs, id.Name) {
+					if qen, emap, is_en := resolve_pkg_enum(c, fs, id.Name); is_en {
+						en := c.enum_decls[qen]
+						if ec, has_ec := emap[mem_c.Member]; has_ec {
+							if len(en.TypeParams) == 0 {
+								return make_named_type(qen, nil, c.arena)
 							}
+							tparam_set := make(map[string]bool, allocator = c.arena)
+							for tp in en.TypeParams do tparam_set[tp] = true
+							bindings := make(map[string]^ast.StType, allocator = c.arena)
+							if len(e.TypeArgs) == len(en.TypeParams) {
+								for tp, idx in en.TypeParams do bindings[tp] = e.TypeArgs[idx]
+							} else if e.ArgNames == nil && len(e.Args) == len(ec.Params) {
+								for p, idx in ec.Params {
+									at := infer_concrete_expr_type(c, fs, e.Args[idx], emit_diagnostics)
+									unify_param_type(c, fs, p.Type, at, tparam_set, &bindings)
+								}
+							}
+							if emit_diagnostics && len(en.TypeBounds) > 0 {
+								check_type_bounds(c, fs, en.TypeBounds, bindings, c.decl_sites[qen], en.Name)
+							}
+							targs := make([]^ast.StType, len(en.TypeParams), c.arena)
+							for tp, idx in en.TypeParams {
+								bound, has_b := bindings[tp]
+								if !has_b || bound == nil do return nil
+								targs[idx] = bound
+							}
+							return make_named_type(qen, targs, c.arena)
 						}
-						if emit_diagnostics && len(en.TypeBounds) > 0 {
-							check_type_bounds(c, fs, en.TypeBounds, bindings, c.decl_sites[qen], en.Name)
+					}
+					if qobj, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
+						if md, msite, decl_owner_q, ok_m := find_method_and_owner_on_qtype(c, qobj, mem_c.Member); ok_m && md.ReturnType != nil {
+							ret_q := instantiate_callable_return_type(c, fs, md.TypeParams, md.Params, md.ReturnType, msite, e.Args, e.ArgNames, e.TypeArgs, false)
+							ob := extract_owner_type_bindings_for_target(c, fs, qobj, nil, decl_owner_q)
+							for mtp in md.TypeParams do delete_key(&ob, mtp)
+							return substitute_type_params(ret_q, ob, c.arena)
 						}
-						targs := make([]^ast.StType, len(en.TypeParams), c.arena)
-						for tp, idx in en.TypeParams {
-							bound, has_b := bindings[tp]
-							if !has_b || bound == nil do return nil
-							targs[idx] = bound
-						}
-						return make_named_type(qen, targs, c.arena)
 					}
 				}
 			}
 			recv_t := infer_concrete_expr_type(c, fs, mem_c.Object, emit_diagnostics)
 			owner_q := infer_static_type_qkey(c, fs, recv_t, mem_c.Object)
 			if owner_q != "" {
-				if md, msite, ok_m := find_method_on_qtype(c, owner_q, mem_c.Member); ok_m && md.ReturnType != nil {
+				if md, msite, decl_owner_q, ok_m := find_method_and_owner_on_qtype(c, owner_q, mem_c.Member); ok_m && md.ReturnType != nil {
 					ret_q := instantiate_callable_return_type(c, fs, md.TypeParams, md.Params, md.ReturnType, msite, e.Args, e.ArgNames, e.TypeArgs, false)
-					if cls, is_cls := c.classes[owner_q]; is_cls && len(cls.TypeParams) > 0 {
-						ob := extract_owner_type_bindings(c, cls.TypeParams, recv_t)
-						ret_q = substitute_type_params(ret_q, ob, c.arena)
-					}
-					return ret_q
+					ob := extract_owner_type_bindings_for_target(c, fs, owner_q, recv_t, decl_owner_q)
+					for mtp in md.TypeParams do delete_key(&ob, mtp)
+					return substitute_type_params(ret_q, ob, c.arena)
 				}
 			}
 			if builtin_ret := infer_builtin_member_call_type(c, fs, recv_t, mem_c.Member, e, emit_diagnostics); builtin_ret != nil {
@@ -1303,7 +1390,17 @@ are_types_compatible :: proc(c: ^StCompiler, fs: ^FuncScope, expected: ^ast.StTy
 		}
 
 		if exp_head != act_head {
-			if _, is_tr := c.traits[exp_head]; is_tr && owner_implements_trait(c, act_head, exp_head) {
+			if tr_r, is_tr := c.traits[exp_head]; is_tr && owner_implements_trait(c, act_head, exp_head) {
+				if len(ex.TypeArgs) > 0 && len(ex.TypeArgs) == len(tr_r.decl.TypeParams) {
+					ob := extract_owner_type_bindings_for_target(c, fs, act_head, act_r, exp_head)
+					if len(ob) == len(tr_r.decl.TypeParams) {
+						for tp, idx in tr_r.decl.TypeParams {
+							if !are_types_compatible(c, fs, ex.TypeArgs[idx], ob[tp]) {
+								return false
+							}
+						}
+					}
+				}
 				return true
 			}
 			return false
@@ -1525,6 +1622,14 @@ collect_callee_type_params :: proc(
 		}
 		if en, ok := c.enum_decls[owner_enum]; ok {
 			for tp in en.TypeParams do append(out_tparams, tp)
+			if len(en.Extends) > 0 {
+				site := c.decl_sites[owner_enum]
+				tkeys := make([dynamic]string, 0, c.arena)
+				collect_all_traits_rec(c, site.pkg_id, site.file_imports, en.Extends, &tkeys, site.filepath)
+				for tk in tkeys {
+					for tp in c.traits[tk].decl.TypeParams do append(out_tparams, tp)
+				}
+			}
 		}
 	}
 	if ldef, is_ldef := lookup_local_def(caller_fs, callee_name); is_ldef {
@@ -1556,7 +1661,69 @@ check_resolved_call_arg_types :: proc(
 	for tp in tparams do tparam_set[tp] = true
 
 	bindings := make(map[string]^ast.StType, allocator = c.arena)
-	if len(call.TypeArgs) > 0 && len(call.TypeArgs) == len(tparams) {
+	owner_q := owner_class if owner_class != "" else (owner_object if owner_object != "" else owner_enum)
+	bound_explicit_targs := false
+	if call.Callee != nil && owner_q != "" {
+		if mem_c, is_mem := call.Callee^.(ast.StMember); is_mem {
+			is_static_enum_ctor := false
+			if owner_enum != "" {
+				if emap, has_en := c.enums[owner_enum]; has_en && (callee_name in emap) {
+					if id_o, is_id_o := mem_c.Object^.(ast.StIdent); is_id_o && !is_shadowed(c, caller_fs, id_o.Name) {
+						if qen, _, ok_e := resolve_pkg_enum(c, caller_fs, id_o.Name); ok_e && qen == owner_enum {
+							is_static_enum_ctor = true
+						}
+					} else if inner_m, is_im := mem_c.Object^.(ast.StMember); is_im {
+						if pkg_id_node, is_pid := inner_m.Object^.(ast.StIdent); is_pid {
+							if tpkg, is_p := resolve_import_alias(c, caller_fs, pkg_id_node.Name); is_p && pkg_qual(tpkg, inner_m.Member, c.arena) == owner_enum {
+								is_static_enum_ctor = true
+							}
+						}
+					}
+				}
+			}
+			if !is_static_enum_ctor {
+				if md, _, decl_owner_q, ok_m := find_method_and_owner_on_qtype(c, owner_q, callee_name); ok_m {
+					md_tp_set := make(map[string]bool, allocator = c.arena)
+					for mtp in md.TypeParams do md_tp_set[mtp] = true
+					if len(call.TypeArgs) > 0 && len(call.TypeArgs) == len(md.TypeParams) {
+						for mtp, idx in md.TypeParams {
+							bindings[mtp] = call.TypeArgs[idx]
+						}
+						bound_explicit_targs = true
+					}
+					recv_t := infer_concrete_expr_type(c, caller_fs, mem_c.Object, false)
+					ob := extract_owner_type_bindings_for_target(c, caller_fs, owner_q, recv_t, decl_owner_q)
+					for k, v in ob {
+						if !md_tp_set[k] && v != nil {
+							bindings[k] = v
+							delete_key(&tparam_set, k)
+						}
+					}
+				}
+			}
+		} else if _, is_id := call.Callee^.(ast.StIdent); is_id && caller_fs.has_this {
+			if owner_q == caller_fs.enclosing_class || owner_q == caller_fs.enclosing_object || owner_q == caller_fs.enclosing_enum {
+				if md, _, decl_owner_q, ok_m := find_method_and_owner_on_qtype(c, owner_q, callee_name); ok_m {
+					md_tp_set := make(map[string]bool, allocator = c.arena)
+					for mtp in md.TypeParams do md_tp_set[mtp] = true
+					if len(call.TypeArgs) > 0 && len(call.TypeArgs) == len(md.TypeParams) {
+						for mtp, idx in md.TypeParams {
+							bindings[mtp] = call.TypeArgs[idx]
+						}
+						bound_explicit_targs = true
+					}
+					ob := extract_owner_type_bindings_for_target(c, caller_fs, owner_q, nil, decl_owner_q)
+					for k, v in ob {
+						if !md_tp_set[k] && v != nil {
+							bindings[k] = v
+							delete_key(&tparam_set, k)
+						}
+					}
+				}
+			}
+		}
+	}
+	if !bound_explicit_targs && len(call.TypeArgs) > 0 && len(call.TypeArgs) == len(tparams) {
 		for tp, idx in tparams {
 			bindings[tp] = call.TypeArgs[idx]
 		}
@@ -1643,6 +1810,99 @@ extract_owner_type_bindings :: proc(c: ^StCompiler, tparams: []string, owner_t: 
 		}
 	}
 	return bindings
+}
+
+owner_decl_type_params :: proc(c: ^StCompiler, owner_q: string) -> []string {
+	if cls, ok := c.classes[owner_q]; ok do return cls.TypeParams
+	if tr, ok := c.traits[owner_q]; ok do return tr.decl.TypeParams
+	if en, ok := c.enum_decls[owner_q]; ok do return en.TypeParams
+	return nil
+}
+
+owner_extends_info :: proc(c: ^StCompiler, owner_q: string) -> (DeclSiteInfo, []string, []^ast.StType, bool) {
+	if cls, ok := c.classes[owner_q]; ok {
+		return c.decl_sites[owner_q], cls.Extends, cls.ExtendTypes, true
+	}
+	if tr, ok := c.traits[owner_q]; ok {
+		return tr.site, tr.decl.Extends, tr.decl.ExtendTypes, true
+	}
+	if obj, ok := c.objects[owner_q]; ok {
+		return c.decl_sites[owner_q], obj.Extends, obj.ExtendTypes, true
+	}
+	if en, ok := c.enum_decls[owner_q]; ok {
+		return c.decl_sites[owner_q], en.Extends, en.ExtendTypes, true
+	}
+	return DeclSiteInfo{}, nil, nil, false
+}
+
+walk_extends_type_bindings_rec :: proc(
+	c: ^StCompiler,
+	cur_owner_q: string,
+	cur_bindings: map[string]^ast.StType,
+	target_owner_q: string,
+	visited: ^map[string]bool,
+) -> (map[string]^ast.StType, bool) {
+	if visited[cur_owner_q] do return nil, false
+	visited[cur_owner_q] = true
+	site, ext_names, ext_types, ok_e := owner_extends_info(c, cur_owner_q)
+	if !ok_e || len(ext_names) == 0 do return nil, false
+	for idx := len(ext_names) - 1; idx >= 0; idx -= 1 {
+		parent_q, ok_tr := resolve_pkg_trait(c, site.pkg_id, site.file_imports, ext_names[idx])
+		if !ok_tr do continue
+		parent_tr := c.traits[parent_q]
+		pbindings := make(map[string]^ast.StType, allocator = c.arena)
+		if idx < len(ext_types) && ext_types[idx] != nil && len(parent_tr.decl.TypeParams) > 0 {
+			q_ext := qualify_def_site_type(c, site, ext_types[idx])
+			inst_ext := substitute_type_params(q_ext, cur_bindings, c.arena)
+			if nt, is_nt := inst_ext^.(ast.StNamedType); is_nt && len(nt.TypeArgs) == len(parent_tr.decl.TypeParams) {
+				for tp, ti in parent_tr.decl.TypeParams {
+					pbindings[tp] = nt.TypeArgs[ti]
+				}
+			}
+		}
+		if parent_q == target_owner_q {
+			return pbindings, true
+		}
+		if res, ok_rec := walk_extends_type_bindings_rec(c, parent_q, pbindings, target_owner_q, visited); ok_rec {
+			return res, true
+		}
+	}
+	return nil, false
+}
+
+extract_owner_type_bindings_for_target :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	recv_owner_q: string,
+	recv_t: ^ast.StType,
+	target_owner_q: string,
+) -> map[string]^ast.StType {
+	if recv_owner_q == "" || target_owner_q == "" {
+		return make(map[string]^ast.StType, allocator = c.arena)
+	}
+	resolved_recv := recv_t
+	if recv_t != nil && fs != nil {
+		resolved_recv = resolve_type_alias(c, fs.pkg_id, fs.file_imports, recv_t)
+	}
+	recv_tps := owner_decl_type_params(c, recv_owner_q)
+	cur_bindings := extract_owner_type_bindings(c, recv_tps, resolved_recv)
+	if len(cur_bindings) == 0 && len(recv_tps) > 0 && fs != nil {
+		if fs.enclosing_class == recv_owner_q || fs.enclosing_enum == recv_owner_q {
+			for tp in recv_tps {
+				if is_active_type_param(fs, tp) {
+					cur_bindings[tp] = make_named_type(tp, nil, c.arena)
+				}
+			}
+		}
+	}
+	if recv_owner_q == target_owner_q {
+		return cur_bindings
+	}
+	visited := make(map[string]bool, allocator = c.arena)
+	if found, ok := walk_extends_type_bindings_rec(c, recv_owner_q, cur_bindings, target_owner_q, &visited); ok {
+		return found
+	}
+	return make(map[string]^ast.StType, allocator = c.arena)
 }
 
 instantiate_callable_return_type :: proc(
