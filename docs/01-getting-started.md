@@ -67,7 +67,7 @@ You don't even need a file to try an expression—use `-e` (`--eval`) or open th
 # Run an inline snippet from the shell
 ./stock -e 'println((1 to 5).map(n => n * n))'
 
-# Launch the interactive REPL (:help, :type <expr>, :reset, :quit)
+# Launch the interactive REPL (Tab completion, Up/Down & Ctrl+R history, :help, :type, :doc, :disasm, :load)
 ./stock repl
 ```
 

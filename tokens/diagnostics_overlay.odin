@@ -97,6 +97,10 @@ remove_source_overlay :: proc(filepath: string) {
 		delete_key(&source_overlay, canon)
 		delete(key)
 		delete(val)
+		if len(source_overlay) == 0 {
+			delete(source_overlay)
+			source_overlay = nil
+		}
 	}
 }
 

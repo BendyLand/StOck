@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:mem"
 import "core:mem/virtual"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 
 import "../ast"
@@ -15,37 +16,31 @@ import "../utils"
 import "../vm"
 
 // ============================================================================
-// StOck Interactive & Scriptable REPL Engine (`stock repl`)
+// Layer-4 StOck Interactive & Scriptable REPL Engine (`stock repl`)
+// (Depends on `complete_inspect.odin`, `line_editor.odin`, and `term_*.odin`)
 // ============================================================================
 
-ReplDeclEntry :: struct {
-	key:  string, // e.g. "def:add", "type:User", "ext:0"
-	code: string,
-}
-
-ReplVarEntry :: struct {
-	name:     string,
-	type_str: string,
-	is_var:   bool,
-}
-
 ReplSession :: struct {
-	arena:        ^virtual.Arena,
-	alloc:        mem.Allocator,
-	vm_sess:      vm.ReplVmSession,
-	imports:      [dynamic]string,
-	decls:        [dynamic]ReplDeclEntry,
-	vars:         [dynamic]ReplVarEntry,
-	turn_counter: int,
-	res_counter:  int,
-	ext_counter:  int,
-	capture_mode: bool,
-	out_builder:  strings.Builder,
+	arena:         ^virtual.Arena,
+	alloc:         mem.Allocator,
+	vm_sess:       vm.ReplVmSession,
+	imports:       [dynamic]string,
+	decls:         [dynamic]ReplDeclEntry,
+	vars:          [dynamic]ReplVarEntry,
+	turn_counter:  int,
+	res_counter:   int,
+	ext_counter:   int,
+	capture_mode:  bool,
+	use_color:     bool,
+	pending_chunk: string,
+	editor:        ^LineEditor,
+	out_builder:   strings.Builder,
 }
 
 init_session :: proc(s: ^ReplSession, capture_mode: bool = false) {
 	arena := utils.make_arena()
 	alloc := virtual.arena_allocator(arena)
+	use_col := false if capture_mode else term_colors_enabled()
 	s^ = ReplSession {
 		arena        = arena,
 		alloc        = alloc,
@@ -53,6 +48,7 @@ init_session :: proc(s: ^ReplSession, capture_mode: bool = false) {
 		decls        = make([dynamic]ReplDeclEntry, 0, alloc),
 		vars         = make([dynamic]ReplVarEntry, 0, alloc),
 		capture_mode = capture_mode,
+		use_color    = use_col,
 	}
 	if capture_mode {
 		s.out_builder = strings.builder_make(alloc)
@@ -71,15 +67,28 @@ destroy_session :: proc(s: ^ReplSession) {
 
 reset_session :: proc(s: ^ReplSession) {
 	cap_mode := s.capture_mode
+	ed_ptr := s.editor
+	use_col := s.use_color
 	prev_out := ""
 	if cap_mode {
 		prev_out = strings.clone(strings.to_string(s.out_builder))
 	}
 	destroy_session(s)
 	init_session(s, cap_mode)
+	s.editor = ed_ptr
+	s.use_color = use_col
 	if cap_mode && len(prev_out) > 0 {
 		strings.write_string(&s.out_builder, prev_out)
 		delete(prev_out)
+	}
+}
+
+session_state_snapshot :: proc(s: ^ReplSession) -> ReplStateSnapshot {
+	return ReplStateSnapshot{
+		imports       = s.imports[:],
+		decls         = s.decls[:],
+		vars          = s.vars[:],
+		pending_chunk = s.pending_chunk,
 	}
 }
 
@@ -97,6 +106,30 @@ repl_println :: proc(s: ^ReplSession, text: string) {
 		strings.write_byte(&s.out_builder, '\n')
 	} else {
 		fmt.println(text)
+	}
+}
+
+repl_print_error :: proc(s: ^ReplSession, prefix: string, msg: string) {
+	if s.use_color && !s.capture_mode {
+		repl_println(s, fmt.aprintf("\x1b[1;31m%s:\x1b[0m %s", prefix, msg, allocator = s.alloc))
+	} else {
+		repl_println(s, fmt.aprintf("%s: %s", prefix, msg, allocator = s.alloc))
+	}
+}
+
+repl_print_binding :: proc(s: ^ReplSession, name: string, type_str: string, val_str: string) {
+	if s.use_color && !s.capture_mode {
+		repl_println(s, fmt.aprintf("\x1b[1;36m%s\x1b[0m: \x1b[2m%s\x1b[0m = %s", name, type_str, val_str, allocator = s.alloc))
+	} else {
+		repl_println(s, fmt.aprintf("%s: %s = %s", name, type_str, val_str, allocator = s.alloc))
+	}
+}
+
+repl_print_decl_summary :: proc(s: ^ReplSession, summary: string) {
+	if s.use_color && !s.capture_mode {
+		repl_println(s, fmt.aprintf("\x1b[32m%s\x1b[0m", summary, allocator = s.alloc))
+	} else {
+		repl_println(s, summary)
 	}
 }
 
@@ -233,59 +266,8 @@ needs_more_input :: proc(buf: string, last_line: string, line_count: int) -> boo
 	return false
 }
 
-indent_multiline :: proc(code: string, prefix: string, alloc: mem.Allocator) -> string {
-	norm := code
-	if fsrc, _, fok := format.format_source(code, "<repl_chunk>", alloc); fok {
-		norm = strings.trim_right(fsrc, "\n")
-	}
-	b := strings.builder_make(alloc)
-	lines := strings.split_lines(norm, alloc)
-	for l, idx in lines {
-		if idx > 0 {
-			strings.write_byte(&b, '\n')
-		}
-		if len(strings.trim_space(l)) > 0 {
-			strings.write_string(&b, prefix)
-			strings.write_string(&b, l)
-		}
-	}
-	return strings.to_string(b)
-}
-
 build_session_preamble :: proc(s: ^ReplSession, skip_var_name: string, skip_decl_key: string, alloc: mem.Allocator) -> string {
-	b := strings.builder_make(alloc)
-	for imp in s.imports {
-		strings.write_string(&b, imp)
-		strings.write_byte(&b, '\n')
-	}
-	if len(s.imports) > 0 {
-		strings.write_byte(&b, '\n')
-	}
-	for d in s.decls {
-		if skip_decl_key != "" && d.key == skip_decl_key {
-			continue
-		}
-		strings.write_string(&b, d.code)
-		strings.write_string(&b, "\n\n")
-	}
-	for v in s.vars {
-		if skip_var_name != "" && v.name == skip_var_name {
-			continue
-		}
-		kw := "var" if v.is_var else "val"
-		strings.write_string(&b, kw)
-		strings.write_byte(&b, ' ')
-		strings.write_string(&b, v.name)
-		strings.write_string(&b, ": ")
-		strings.write_string(&b, v.type_str)
-		strings.write_string(&b, " = ")
-		strings.write_string(&b, v.name)
-		strings.write_byte(&b, '\n')
-	}
-	if len(s.vars) > 0 {
-		strings.write_byte(&b, '\n')
-	}
-	return strings.to_string(b)
+	return build_preamble_text(s.imports[:], s.decls[:], s.vars[:], skip_var_name, skip_decl_key, alloc)
 }
 
 upsert_repl_decl :: proc(s: ^ReplSession, key: string, code: string) {
@@ -321,7 +303,7 @@ upsert_repl_var :: proc(s: ^ReplSession, name: string, type_str: string, is_var:
 report_repl_diags :: proc(s: ^ReplSession, diags: []tok.CapturedDiagnostic) {
 	for d in diags {
 		if d.severity == .Error {
-			repl_println(s, fmt.aprintf("Error: %s", d.message, allocator = s.alloc))
+			repl_print_error(s, "Error", d.message)
 		}
 	}
 }
@@ -334,7 +316,6 @@ extract_field_init_slice :: proc(chunk: string, span: ast.ByteSpan) -> (string, 
 		end = len(chunk)
 	}
 	sub := chunk[start:end]
-	// Find top-level `=` (outside brackets/quotes) separating pattern/type from initializer
 	paren_d, brack_d, brace_d := 0, 0, 0
 	in_q := false
 	for i := 0; i < len(sub); i += 1 {
@@ -383,7 +364,7 @@ decl_key_and_summary :: proc(s: ^ReplSession, decl: ast.StTopDecl) -> (key: stri
 	case ast.StEnumDecl:
 		return fmt.aprintf("type:%s", d.Name, allocator = s.alloc), fmt.aprintf("defined enum %s", d.Name, allocator = s.alloc), false
 	case ast.StObjectDecl:
-		return fmt.aprintf("type:%s", d.Name, allocator = s.alloc), fmt.aprintf("defined object %s", d.Name, allocator = s.alloc), true
+		return fmt.aprintf("obj:%s", d.Name, allocator = s.alloc), fmt.aprintf("defined object %s", d.Name, allocator = s.alloc), true
 	case ast.StTypeAliasDecl:
 		return fmt.aprintf("type:%s", d.Name, allocator = s.alloc), fmt.aprintf("defined type alias %s", d.Name, allocator = s.alloc), false
 	case ast.StExtensionDecl:
@@ -394,27 +375,185 @@ decl_key_and_summary :: proc(s: ^ReplSession, decl: ast.StTopDecl) -> (key: stri
 	return "", "", false
 }
 
+top_decl_span :: proc(decl: ast.StTopDecl) -> (ast.ByteSpan, bool) {
+	switch d in decl {
+	case ast.StMethodDecl:    return d.Span, true
+	case ast.StClassDecl:     return d.Span, true
+	case ast.StTraitDecl:     return d.Span, true
+	case ast.StEnumDecl:      return d.Span, true
+	case ast.StObjectDecl:    return d.Span, true
+	case ast.StTypeAliasDecl: return d.Span, true
+	case ast.StExtensionDecl: return d.Span, true
+	case ast.StFieldDecl:     return d.Span, true
+	case ast.StTopExpr:
+		if d.Expr != nil {
+			return ast.node_full_span(d.Expr)
+		}
+	}
+	return {}, false
+}
+
+// ============================================================================
+// `:load <file.st>` File Loader into Active REPL Session
+// ============================================================================
+
+load_file_into_repl :: proc(s: ^ReplSession, raw_arg: string) {
+	path := strings.trim_space(raw_arg)
+	if len(path) >= 2 && ((path[0] == '"' && path[len(path) - 1] == '"') || (path[0] == '\'' && path[len(path) - 1] == '\'')) {
+		path = path[1 : len(path) - 1]
+	}
+	if len(path) == 0 {
+		repl_println(s, "Usage: :load <path/to/file.st>")
+		return
+	}
+
+	raw_bytes, err := os.read_entire_file(path, s.alloc)
+	if err != nil {
+		repl_print_error(s, "Error", fmt.aprintf("could not read '%s'", path, allocator = s.alloc))
+		return
+	}
+	src := string(raw_bytes)
+
+	// Strip optional `#!` shebang and `package <name>` header line so declarations merge into the REPL root scope
+	lines := strings.split_lines(src, s.alloc)
+	clean_b := strings.builder_make(s.alloc)
+	for l, idx in lines {
+		tl := strings.trim_space(l)
+		if idx == 0 && strings.has_prefix(tl, "#!") {
+			strings.write_byte(&clean_b, '\n')
+			continue
+		}
+		if strings.has_prefix(tl, "package ") {
+			strings.write_byte(&clean_b, '\n')
+			continue
+		}
+		if idx > 0 {
+			strings.write_byte(&clean_b, '\n')
+		}
+		strings.write_string(&clean_b, l)
+	}
+	clean_src := strings.to_string(clean_b)
+
+	tok.begin_diagnostic_capture(s.alloc)
+	prog := parser.parse_source(clean_src, path, s.alloc)
+	pdiags := tok.get_captured_diagnostics()
+	has_perr := false
+	for pd in pdiags {
+		if pd.severity == .Error {
+			has_perr = true
+			break
+		}
+	}
+	var_saved: []tok.CapturedDiagnostic
+	if has_perr {
+		var_saved = make([]tok.CapturedDiagnostic, len(pdiags), s.alloc)
+		copy(var_saved, pdiags)
+	}
+	tok.end_diagnostic_capture()
+
+	if has_perr {
+		report_repl_diags(s, var_saved)
+		return
+	}
+
+	// 1. Register top-level `import` lines
+	for l in strings.split_lines(clean_src, s.alloc) {
+		tl := strings.trim_space(l)
+		if strings.has_prefix(tl, "import ") || strings.has_prefix(tl, "using import ") {
+			_ = eval_chunk(s, tl)
+		}
+	}
+
+	// 2. Evaluate declarations & top-level statements in order, grouping consecutive type/def declarations
+	// together so companion classes/objects and mutually recursive functions compile as a unit.
+	decl_batch := strings.builder_make(s.alloc)
+	flush_decl_batch :: proc(s: ^ReplSession, b: ^strings.Builder) {
+		if strings.builder_len(b^) == 0 {
+			return
+		}
+		txt := strings.to_string(b^)
+		strings.builder_reset(b)
+		_ = eval_chunk(s, txt)
+	}
+
+	for decl in prog.Decls {
+		span, ok_sp := top_decl_span(decl)
+		if !ok_sp || span.end <= span.start {
+			continue
+		}
+		s0 := clamp(span.start, 0, len(clean_src))
+		// Expand `s0` backward to line start so indentation/annotations on the first line stay intact
+		for s0 > 0 && clean_src[s0 - 1] != '\n' {
+			s0 -= 1
+		}
+		e0 := clamp(span.end, s0, len(clean_src))
+		slice_src := strings.trim_right(clean_src[s0:e0], " \t\r\n")
+		if len(strings.trim_space(slice_src)) == 0 {
+			continue
+		}
+
+		dk, _, _ := decl_key_and_summary(s, decl)
+		if dk != "" {
+			if strings.builder_len(decl_batch) > 0 {
+				strings.write_string(&decl_batch, "\n\n")
+			}
+			strings.write_string(&decl_batch, slice_src)
+		} else {
+			flush_decl_batch(s, &decl_batch)
+			_ = eval_chunk(s, slice_src)
+		}
+	}
+	flush_decl_batch(s, &decl_batch)
+	repl_print_decl_summary(s, fmt.aprintf("loaded %s", path, allocator = s.alloc))
+}
+
+// ============================================================================
+// REPL Meta-Commands (`:help`, `:type`, `:doc`, `:disasm`, `:load`, `:history`, ...)
+// ============================================================================
+
+split_meta_cmd_arg :: proc(trimmed: string) -> (cmd: string, arg: string) {
+	sp := strings.index_any(trimmed, " \t")
+	if sp < 0 {
+		return trimmed, ""
+	}
+	return trimmed[:sp], strings.trim_space(trimmed[sp + 1:])
+}
+
 handle_meta_command :: proc(s: ^ReplSession, cmd_line: string) -> (should_quit: bool) {
 	trimmed := strings.trim_space(cmd_line)
-	if trimmed == ":q" || trimmed == ":quit" || trimmed == ":exit" {
+	cmd, arg := split_meta_cmd_arg(trimmed)
+
+	switch cmd {
+	case ":q", ":quit", ":exit":
 		return true
-	}
-	if trimmed == ":h" || trimmed == ":help" || trimmed == ":?" {
+
+	case ":h", ":help", ":?":
 		repl_println(s, "StOck REPL commands:")
-		repl_println(s, "  :help, :h        Show this help summary")
-		repl_println(s, "  :type <expr>     Infer and display the static type of <expr> (also :t <expr>)")
-		repl_println(s, "  :imports         List active session imports")
-		repl_println(s, "  :vars            List bound session values and variables")
-		repl_println(s, "  :reset           Clear all definitions, imports, and VM state")
-		repl_println(s, "  :quit, :q        Exit the REPL")
+		repl_println(s, "  :help, :h              Show this help summary")
+		repl_println(s, "  :type <expr>, :t       Infer and display the static type of <expr>")
+		repl_println(s, "  :doc <sym|expr>, :d    Show type signature and documentation for a module, member, or symbol")
+		repl_println(s, "  :disasm <expr|fn>, :bc Disassemble VM bytecode for an expression or session declaration")
+		repl_println(s, "  :load <file.st>, :l    Evaluate a .st source file into the current REPL session")
+		repl_println(s, "  :imports               List active session imports")
+		repl_println(s, "  :vars, :decls          List bound session values, variables, and declarations")
+		repl_println(s, "  :history [N], :hist    Show recent command history (default last 25 entries)")
+		repl_println(s, "  :reset, :clear         Clear all definitions, imports, and VM state")
+		repl_println(s, "  :quit, :q              Exit the REPL")
+		repl_println(s, "Interactive shortcuts:")
+		repl_println(s, "  Tab                    Context-aware dot, symbol, import, command & filepath completion")
+		repl_println(s, "  Up / Down              Navigate persistent command history (~/.stock_history)")
+		repl_println(s, "  Alt+P / Alt+N          Cycle history matching current prefix (also PageUp / PageDown)")
+		repl_println(s, "  Ctrl+R                 Incremental reverse history search")
+		repl_println(s, "  Ctrl+A / E / W / K / L Line start/end, delete word, kill to end, clear screen")
+		repl_println(s, "  Ctrl+C / Ctrl+D        Cancel current input buffer / exit on empty prompt")
 		return false
-	}
-	if trimmed == ":reset" || trimmed == ":clear" {
+
+	case ":reset", ":clear":
 		reset_session(s)
 		repl_println(s, "Session reset.")
 		return false
-	}
-	if trimmed == ":imports" {
+
+	case ":imports":
 		if len(s.imports) == 0 {
 			repl_println(s, "(no imports)")
 		} else {
@@ -423,8 +562,8 @@ handle_meta_command :: proc(s: ^ReplSession, cmd_line: string) -> (should_quit: 
 			}
 		}
 		return false
-	}
-	if trimmed == ":vars" || trimmed == ":decls" {
+
+	case ":vars", ":decls":
 		if len(s.vars) == 0 && len(s.decls) == 0 {
 			repl_println(s, "(empty session)")
 		} else {
@@ -437,15 +576,32 @@ handle_meta_command :: proc(s: ^ReplSession, cmd_line: string) -> (should_quit: 
 			}
 		}
 		return false
-	}
-	if strings.has_prefix(trimmed, ":type ") || strings.has_prefix(trimmed, ":t ") {
-		expr_src := strings.trim_space(trimmed[5:] if strings.has_prefix(trimmed, ":type ") else trimmed[2:])
-		if len(expr_src) == 0 {
+
+	case ":history", ":hist":
+		if s.editor == nil || len(s.editor.history) == 0 {
+			repl_println(s, "(no history)")
+			return false
+		}
+		count := 25
+		if len(arg) > 0 {
+			if parsed, ok_p := strconv.parse_int(arg); ok_p && parsed > 0 {
+				count = parsed
+			}
+		}
+		total := len(s.editor.history)
+		start := max(0, total - count)
+		for i := start; i < total; i += 1 {
+			repl_println(s, fmt.aprintf("%4d  %s", i + 1, s.editor.history[i], allocator = s.alloc))
+		}
+		return false
+
+	case ":type", ":t":
+		if len(arg) == 0 {
 			repl_println(s, "Usage: :type <expression>")
 			return false
 		}
 		preamble := build_session_preamble(s, "", "", s.alloc)
-		indented := indent_multiline(expr_src, "\t", s.alloc)
+		indented := indent_code_block(arg, "\t", s.alloc)
 		probe_src := fmt.aprintf("%sval __repl_type_probe = {{\n%s\n}}\n", preamble, indented, allocator = s.alloc)
 		_, inferred_t, diags, ok := compile.try_compile_repl_source(probe_src, "__repl_type_probe", false, s.alloc)
 		if !ok {
@@ -454,7 +610,30 @@ handle_meta_command :: proc(s: ^ReplSession, cmd_line: string) -> (should_quit: 
 		}
 		repl_println(s, inferred_t)
 		return false
+
+	case ":doc", ":d":
+		if len(arg) == 0 {
+			repl_println(s, "Usage: :doc <symbol | Type.member | expression>")
+			return false
+		}
+		out, _ := format_repl_doc_query(session_state_snapshot(s), arg, s.use_color && !s.capture_mode, s.alloc)
+		repl_println(s, out)
+		return false
+
+	case ":disasm", ":bc":
+		if len(arg) == 0 {
+			repl_println(s, "Usage: :disasm <expression | function_or_type_name>")
+			return false
+		}
+		out, _ := format_repl_disasm_query(session_state_snapshot(s), arg, s.use_color && !s.capture_mode, s.alloc)
+		repl_println(s, out)
+		return false
+
+	case ":load", ":l":
+		load_file_into_repl(s, arg)
+		return false
 	}
+
 	repl_println(s, fmt.aprintf("Unknown REPL command '%s' (type :help for available commands)", trimmed, allocator = s.alloc))
 	return false
 }
@@ -554,11 +733,10 @@ eval_chunk :: proc(s: ^ReplSession, raw_chunk: string) -> (should_quit: bool) {
 					return false
 				}
 				safe_t := inferred_t if len(inferred_t) > 0 && inferred_t != "<unknown>" else "Any"
-				// Verify `safe_t` parses as a valid type annotation; fall back to `Any` if needed
 				turn_id := s.turn_counter
 				s.turn_counter += 1
 				turn_fn := fmt.aprintf("__repl_turn_%d", turn_id, allocator = s.alloc)
-				indented_init := indent_multiline(init_expr_src, "\t\t", s.alloc)
+				indented_init := indent_code_block(init_expr_src, "\t\t", s.alloc)
 				exec_src := fmt.aprintf(
 					"%svar %s: %s = %s\ndef %s(): Unit = {{\n\t%s = {{\n%s\n\t}}\n}}\n",
 					preamble, fd.Name, safe_t, fd.Name, turn_fn, fd.Name, indented_init,
@@ -587,11 +765,11 @@ eval_chunk :: proc(s: ^ReplSession, raw_chunk: string) -> (should_quit: bool) {
 					repl_print(s, cap_out)
 				}
 				if !rok {
-					repl_println(s, fmt.aprintf("Runtime error: %s", rerr, allocator = s.alloc))
+					repl_print_error(s, "Runtime error", rerr)
 					return false
 				}
 				upsert_repl_var(s, fd.Name, safe_t, fd.IsVar)
-				repl_println(s, fmt.aprintf("%s: %s = %s", fd.Name, safe_t, val_str, allocator = s.alloc))
+				repl_print_binding(s, fd.Name, safe_t, val_str)
 				return false
 			}
 		}
@@ -617,12 +795,12 @@ eval_chunk :: proc(s: ^ReplSession, raw_chunk: string) -> (should_quit: bool) {
 				)
 				if len(cap_out) > 0 do repl_print(s, cap_out)
 				if !rok {
-					repl_println(s, fmt.aprintf("Runtime error: %s", rerr, allocator = s.alloc))
+					repl_print_error(s, "Runtime error", rerr)
 					return false
 				}
 			}
 			upsert_repl_decl(s, dkey, trimmed)
-			repl_println(s, dsum)
+			repl_print_decl_summary(s, dsum)
 			return false
 		}
 
@@ -637,7 +815,7 @@ eval_chunk :: proc(s: ^ReplSession, raw_chunk: string) -> (should_quit: bool) {
 			}
 			preamble := build_session_preamble(s, "", "", s.alloc)
 			res_name := fmt.aprintf("res%d", s.res_counter, allocator = s.alloc)
-			indented_probe := indent_multiline(raw_chunk, "\t", s.alloc)
+			indented_probe := indent_code_block(raw_chunk, "\t", s.alloc)
 			probe_src := fmt.aprintf("%sval %s = {{\n%s\n}}\n", preamble, res_name, indented_probe, allocator = s.alloc)
 			inferred_t := ""
 			expr_ok := false
@@ -650,7 +828,7 @@ eval_chunk :: proc(s: ^ReplSession, raw_chunk: string) -> (should_quit: bool) {
 				turn_id := s.turn_counter
 				s.turn_counter += 1
 				turn_fn := fmt.aprintf("__repl_turn_%d", turn_id, allocator = s.alloc)
-				indented_exec := indent_multiline(raw_chunk, "\t\t", s.alloc)
+				indented_exec := indent_code_block(raw_chunk, "\t\t", s.alloc)
 				exec_src := fmt.aprintf(
 					"%svar %s: %s = %s\ndef %s(): Unit = {{\n\t%s = {{\n%s\n\t}}\n}}\n",
 					preamble, res_name, safe_t, res_name, turn_fn, res_name, indented_exec,
@@ -674,13 +852,13 @@ eval_chunk :: proc(s: ^ReplSession, raw_chunk: string) -> (should_quit: bool) {
 					)
 					if len(cap_out) > 0 do repl_print(s, cap_out)
 					if !rok {
-						repl_println(s, fmt.aprintf("Runtime error: %s", rerr, allocator = s.alloc))
+						repl_print_error(s, "Runtime error", rerr)
 						return false
 					}
 					if val_str != "()" {
 						s.res_counter += 1
 						upsert_repl_var(s, res_name, safe_t, false)
-						repl_println(s, fmt.aprintf("%s: %s = %s", res_name, safe_t, val_str, allocator = s.alloc))
+						repl_print_binding(s, res_name, safe_t, val_str)
 					}
 					return false
 				}
@@ -690,7 +868,6 @@ eval_chunk :: proc(s: ^ReplSession, raw_chunk: string) -> (should_quit: bool) {
 
 	// Step 6: Multi-statement chunk, pattern destructuring, or `Unit`-returning statement
 	if len(chunk_prog.Decls) > 1 {
-		// Split multi-declaration chunks if they contain type/func declarations mixed with statements
 		all_decls := true
 		for decl in chunk_prog.Decls {
 			dk, _, _ := decl_key_and_summary(s, decl)
@@ -713,27 +890,21 @@ eval_chunk :: proc(s: ^ReplSession, raw_chunk: string) -> (should_quit: bool) {
 			)
 			if len(cap_out) > 0 do repl_print(s, cap_out)
 			if !rok {
-				repl_println(s, fmt.aprintf("Runtime error: %s", rerr, allocator = s.alloc))
+				repl_print_error(s, "Runtime error", rerr)
 				return false
 			}
 			for decl in chunk_prog.Decls {
 				dk, dsum, _ := decl_key_and_summary(s, decl)
 				if dk != "" {
-					span := ast.ByteSpan{}
-					#partial switch d in decl {
-					case ast.StMethodDecl:    span = d.Span
-					case ast.StClassDecl:     span = d.Span
-					case ast.StTraitDecl:     span = d.Span
-					case ast.StEnumDecl:      span = d.Span
-					case ast.StObjectDecl:    span = d.Span
-					case ast.StTypeAliasDecl: span = d.Span
-					case ast.StExtensionDecl: span = d.Span
-					}
+					span, _ := top_decl_span(decl)
 					s0 := clamp(span.start, 0, len(raw_chunk))
+					for s0 > 0 && raw_chunk[s0 - 1] != '\n' {
+						s0 -= 1
+					}
 					e0 := clamp(span.end, s0, len(raw_chunk))
 					slice_txt := strings.trim_space(raw_chunk[s0:e0]) if e0 > s0 else trimmed
 					upsert_repl_decl(s, dk, slice_txt)
-					repl_println(s, dsum)
+					repl_print_decl_summary(s, dsum)
 				}
 			}
 			return false
@@ -745,7 +916,7 @@ eval_chunk :: proc(s: ^ReplSession, raw_chunk: string) -> (should_quit: bool) {
 	turn_id := s.turn_counter
 	s.turn_counter += 1
 	turn_fn := fmt.aprintf("__repl_turn_%d", turn_id, allocator = s.alloc)
-	indented_stmt := indent_multiline(raw_chunk, "\t", s.alloc)
+	indented_stmt := indent_code_block(raw_chunk, "\t", s.alloc)
 	stmt_src := fmt.aprintf("%sdef %s(): Unit = {{\n%s\n}}\n", preamble, turn_fn, indented_stmt, allocator = s.alloc)
 	bundle, _, diags, ok := compile.try_compile_repl_source(stmt_src, "", true, s.alloc)
 	if !ok {
@@ -758,31 +929,25 @@ eval_chunk :: proc(s: ^ReplSession, raw_chunk: string) -> (should_quit: bool) {
 	)
 	if len(cap_out) > 0 do repl_print(s, cap_out)
 	if !rok {
-		repl_println(s, fmt.aprintf("Runtime error: %s", rerr, allocator = s.alloc))
+		repl_print_error(s, "Runtime error", rerr)
 	}
 	return false
 }
 
-read_stdin_line :: proc(line_buf: ^[dynamic]u8) -> (line: string, eof: bool) {
-	clear(line_buf)
-	var_b: [1]u8
-	for {
-		n, err := os.read(os.stdin, var_b[:])
-		if n <= 0 || err != nil {
-			if len(line_buf^) == 0 {
-				return "", true
-			}
-			break
-		}
-		ch := var_b[0]
-		if ch == '\n' {
-			break
-		}
-		if ch != '\r' {
-			append(line_buf, ch)
-		}
+repl_editor_complete_bridge :: proc(
+	user_ctx: rawptr,
+	line: string,
+	cursor_byte: int,
+	alloc: mem.Allocator,
+) -> (
+	replace_start: int,
+	candidates: []ReplCompletionCandidate,
+) {
+	if user_ctx == nil {
+		return cursor_byte, nil
 	}
-	return string(line_buf[:]), false
+	s := (^ReplSession)(user_ctx)
+	return compute_repl_completions(session_state_snapshot(s), line, cursor_byte, alloc)
 }
 
 // Runs an interactive REPL session reading from `os.stdin` and writing to `os.stdout`.
@@ -791,47 +956,81 @@ run_interactive_repl :: proc() -> int {
 	init_session(&sess, false)
 	defer destroy_session(&sess)
 
-	fmt.printfln("StOck %s Interactive REPL (type :help for commands, :quit to exit)", utils.STOCK_VERSION)
+	hist_path := default_history_filepath(context.temp_allocator)
+	ed: LineEditor
+	init_line_editor(&ed, hist_path)
+	defer {
+		_ = editor_save_history(&ed)
+		destroy_line_editor(&ed)
+	}
+	_ = editor_load_history(&ed)
 
-	line_buf := make([dynamic]u8, 0, 256)
-	defer delete(line_buf)
+	ed.complete_fn = repl_editor_complete_bridge
+	ed.complete_ctx = &sess
+	sess.editor = &ed
+
+	if sess.use_color {
+		fmt.printfln("\x1b[1;36mStOck %s\x1b[0m Interactive REPL \x1b[2m(:help for commands, Tab to complete, :quit to exit)\x1b[0m", utils.STOCK_VERSION)
+	} else {
+		fmt.printfln("StOck %s Interactive REPL (:help for commands, Tab to complete, :quit to exit)", utils.STOCK_VERSION)
+	}
 
 	chunk_buf := strings.builder_make()
 	defer strings.builder_destroy(&chunk_buf)
 	line_count := 0
 
-	for {
-		prompt := "stock> " if line_count == 0 else "   ... "
-		fmt.print(prompt)
+	primary_prompt := "\x1b[1;36mstock>\x1b[0m " if sess.use_color else "stock> "
+	cont_prompt := "\x1b[2m   ...\x1b[0m " if sess.use_color else "   ... "
 
-		line, is_eof := read_stdin_line(&line_buf)
-		if is_eof {
-			fmt.println("")
+	for {
+		sess.pending_chunk = strings.to_string(chunk_buf)
+		prompt := primary_prompt if line_count == 0 else cont_prompt
+
+		line, status := editor_read_line(&ed, prompt, line_count > 0)
+		switch status {
+		case .Interrupt:
+			if line_count > 0 {
+				strings.builder_reset(&chunk_buf)
+				line_count = 0
+				sess.pending_chunk = ""
+			} else {
+				fmt.println("(press Ctrl+D or type :quit to exit)")
+			}
+			continue
+
+		case .Eof:
 			if strings.builder_len(chunk_buf) > 0 {
+				sess.pending_chunk = ""
 				_ = eval_chunk(&sess, strings.to_string(chunk_buf))
 			}
-			break
-		}
+			return 0
 
-		if line_count > 0 {
-			strings.write_byte(&chunk_buf, '\n')
-		}
-		strings.write_string(&chunk_buf, line)
-		line_count += 1
+		case .Line:
+			if len(strings.trim_space(line)) > 0 {
+				if editor_add_history(&ed, line) {
+					_ = editor_save_history(&ed)
+				}
+			}
+			if line_count > 0 {
+				strings.write_byte(&chunk_buf, '\n')
+			}
+			strings.write_string(&chunk_buf, line)
+			line_count += 1
 
-		cur_chunk := strings.to_string(chunk_buf)
-		if needs_more_input(cur_chunk, line, line_count) {
-			continue
-		}
+			cur_chunk := strings.to_string(chunk_buf)
+			if needs_more_input(cur_chunk, line, line_count) {
+				continue
+			}
 
-		quit := eval_chunk(&sess, cur_chunk)
-		strings.builder_reset(&chunk_buf)
-		line_count = 0
-		if quit {
-			break
+			sess.pending_chunk = ""
+			quit := eval_chunk(&sess, cur_chunk)
+			strings.builder_reset(&chunk_buf)
+			line_count = 0
+			if quit {
+				return 0
+			}
 		}
 	}
-	return 0
 }
 
 // Scripted in-memory REPL driver used for deterministic leak-tracked testing.
@@ -840,12 +1039,22 @@ run_scripted_repl :: proc(script_input: string, out_alloc: mem.Allocator) -> str
 	init_session(&sess, true)
 	defer destroy_session(&sess)
 
+	ed: LineEditor
+	init_line_editor(&ed, "")
+	defer destroy_line_editor(&ed)
+	ed.complete_fn = repl_editor_complete_bridge
+	ed.complete_ctx = &sess
+	sess.editor = &ed
+
 	chunk_buf := strings.builder_make()
 	defer strings.builder_destroy(&chunk_buf)
 	line_count := 0
 
 	lines := strings.split_lines(script_input, context.temp_allocator)
 	for line in lines {
+		if len(strings.trim_space(line)) > 0 {
+			editor_add_history(&ed, line)
+		}
 		if line_count > 0 {
 			strings.write_byte(&chunk_buf, '\n')
 		}
