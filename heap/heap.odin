@@ -1,6 +1,7 @@
 package heap
 
 import "core:os"
+import "core:strings"
 import "core:text/regex"
 
 import "../types"
@@ -112,6 +113,21 @@ NetSocket :: struct {
 	rx_pos:     int,
 	tls_ptr:    rawptr,
 	cleanup_fn: proc(ns: ^NetSocket),
+}
+
+ConcurrentKind :: enum u8 {
+	Future,
+	Channel,
+	Mutex,
+	AtomicInt,
+}
+
+ConcurrentHandle :: struct {
+	kind:       ConcurrentKind,
+	ptr:        rawptr,
+	retain_fn:  proc(ptr: rawptr),
+	release_fn: proc(ptr: rawptr),
+	format_fn:  proc(ptr: rawptr, b: ^strings.Builder),
 }
 
 MapEntry :: struct {
@@ -241,6 +257,7 @@ IteratorKind :: enum u8 {
 	FromNext,
 	FileLines,
 	WalkDir,
+	ChannelRecv,
 	CustomStruct,
 	Map,
 	Filter,
@@ -296,6 +313,7 @@ Object :: union {
 	^ChildProcess,
 	^Iterator,
 	^NetSocket,
+	^ConcurrentHandle,
 }
 
 Heap :: struct {

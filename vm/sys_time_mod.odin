@@ -96,6 +96,10 @@ eval_sys_property :: proc(vm: ^VM, member: string, allocator: mem.Allocator) -> 
 		return types.data(i64(os.get_pid()), nil), true
 	case "ppid":
 		return types.data(i64(os.get_ppid()), nil), true
+	case "isInterrupted":
+		if sval, ok_s := try_handle_sys_signal_invoke(vm, "isInterrupted", nil, allocator); ok_s {
+			return sval, true
+		}
 	case "cwd":
 		dir, err := os.get_working_directory(allocator)
 		if err != nil {
@@ -167,6 +171,11 @@ handle_sys_module_invoke :: proc(
 
 	if vm.comptime_mode {
 		vm.comptime_aborted = true
+		return false
+	}
+
+	if sig_res, ok_sig := try_handle_sys_signal_invoke(vm, method_name, args, allocator); ok_sig {
+		push(vm, sig_res)
 		return false
 	}
 
@@ -612,6 +621,14 @@ eval_child_process_property :: proc(
 		return cp.stdout_ref, true
 	case "stderr":
 		return cp.stderr_ref, true
+	case "hasExited":
+		if !cp.exited {
+			if st, werr := os.process_wait(cp.proc_handle, 0); werr == nil && st.exited {
+				cp.exited = true
+				cp.exit_code = st.exit_code
+			}
+		}
+		return types.data(cp.exited, nil), true
 	case "toString":
 		return types.Data{kind = string, value = format_data(vm, receiver, allocator)}, true
 	}
@@ -699,6 +716,265 @@ handle_child_process_invoke :: proc(
 			push(vm, alloc_ok_variant(vm, types.data(nil, nil)))
 			return false
 		}
+	}
+
+	if (method_name == "sendSignal" || method_name == "signal") && arity == 1 {
+		if cp.exited {
+			push(vm, alloc_ok_variant(vm, types.data(nil, nil)))
+			return false
+		}
+		push(vm, signal_send_to_pid(vm, cp.pid, args[0], allocator))
+		return false
+	}
+
+	if method_name == "poll" && (arity == 0 || arity == 1) {
+		timeout_ms := int(utils.to_int(args[0].value)) if arity == 1 else 0
+		out_fh: ^heap.FileHandle
+		err_fh: ^heap.FileHandle
+		if cp.stdout_ref.kind == types.ref {
+			out_fh, _ = heap_at(vm, i64(cp.stdout_ref.value.(types.ref))).(^heap.FileHandle)
+		}
+		if cp.stderr_ref.kind == types.ref {
+			err_fh, _ = heap_at(vm, i64(cp.stderr_ref.value.(types.ref))).(^heap.FileHandle)
+		}
+		ready := make([dynamic]types.Data, 0, 2, allocator)
+		out_buf_ready := out_fh != nil && !out_fh.closed && out_fh.chunk_pos < len(out_fh.chunk)
+		err_buf_ready := err_fh != nil && !err_fh.closed && err_fh.chunk_pos < len(err_fh.chunk)
+		eff_timeout := 0 if (out_buf_ready || err_buf_ready) else timeout_ms
+
+		entries := [2]OsPollEntry{
+			{
+				is_socket  = false,
+				is_closed  = out_fh == nil || out_fh.closed || out_fh.file == nil,
+				file       = out_fh.file if out_fh != nil else nil,
+				want_write = false,
+			},
+			{
+				is_socket  = false,
+				is_closed  = err_fh == nil || err_fh.closed || err_fh.file == nil,
+				file       = err_fh.file if err_fh != nil else nil,
+				want_write = false,
+			},
+		}
+		_, _, _, _ = os_poll_entries(entries[:], eff_timeout)
+		if out_buf_ready || entries[0].rev_ready || entries[0].rev_hup {
+			append(&ready, types.Data{kind = string, value = "stdout"})
+		}
+		if err_buf_ready || entries[1].rev_ready || entries[1].rev_hup {
+			append(&ready, types.Data{kind = string, value = "stderr"})
+		}
+		push(vm, alloc_ok_variant(vm, make_list_from_slice(vm, ready[:])))
+		return false
+	}
+
+	if method_name == "communicate" && arity >= 0 && arity <= 2 {
+		stdin_bytes: []u8 = nil
+		if arity >= 1 && args[0].kind != nil {
+			if args[0].kind == types.ref {
+				if bobj, is_b := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Bytes); is_b {
+					stdin_bytes = bobj[:]
+				} else if is_opt, is_some, payload := inspect_option_data(vm, args[0]); is_opt {
+					if is_some {
+						s_in := format_data(vm, payload, allocator)
+						stdin_bytes = transmute([]u8)s_in
+					}
+				}
+			} else {
+				s_in := utils.to_string(args[0].value)
+				stdin_bytes = transmute([]u8)s_in
+			}
+		}
+		timeout_ms := int(utils.to_int(args[1].value)) if arity == 2 else -1
+
+		in_fh: ^heap.FileHandle
+		out_fh: ^heap.FileHandle
+		err_fh: ^heap.FileHandle
+		if cp.stdin_ref.kind == types.ref {
+			in_fh, _ = heap_at(vm, i64(cp.stdin_ref.value.(types.ref))).(^heap.FileHandle)
+		}
+		if cp.stdout_ref.kind == types.ref {
+			out_fh, _ = heap_at(vm, i64(cp.stdout_ref.value.(types.ref))).(^heap.FileHandle)
+		}
+		if cp.stderr_ref.kind == types.ref {
+			err_fh, _ = heap_at(vm, i64(cp.stderr_ref.value.(types.ref))).(^heap.FileHandle)
+		}
+
+		stdout_b := make([dynamic]u8, 0, 256, allocator)
+		stderr_b := make([dynamic]u8, 0, 256, allocator)
+		if out_fh != nil && out_fh.chunk_pos < len(out_fh.chunk) {
+			append(&stdout_b, ..out_fh.chunk[out_fh.chunk_pos:])
+			out_fh.chunk = nil
+			out_fh.chunk_pos = 0
+		}
+		if err_fh != nil && err_fh.chunk_pos < len(err_fh.chunk) {
+			append(&stderr_b, ..err_fh.chunk[err_fh.chunk_pos:])
+			err_fh.chunk = nil
+			err_fh.chunk_pos = 0
+		}
+
+		in_off := 0
+		stdin_closed := in_fh == nil || in_fh.closed || in_fh.file == nil
+		if !stdin_closed && len(stdin_bytes) == 0 {
+			_ = file_handle_close_internal(in_fh)
+			stdin_closed = true
+		}
+		stdout_done := out_fh == nil || out_fh.closed || out_fh.file == nil
+		stderr_done := err_fh == nil || err_fh.closed || err_fh.file == nil
+
+		start_tick := time.tick_now()
+		limit_ns := i64(timeout_ms) * 1_000_000
+		buf: [8192]u8
+		io_err: os.Error = nil
+
+		for !stdin_closed || !stdout_done || !stderr_done {
+			if timeout_ms >= 0 && i64(time.duration_nanoseconds(time.tick_since(start_tick))) >= limit_ns {
+				push(vm, alloc_err_variant(vm, io_custom_error(vm, "TimedOut", "ChildProcess.communicate timed out", allocator)))
+				return false
+			}
+			did_io := false
+
+			for !stdout_done {
+				hd, hhup, perr := file_poll_readiness(out_fh, 0)
+				if perr != nil {
+					stdout_done = true
+					break
+				}
+				if hd || hhup {
+					n, rerr := os.read(out_fh.file, buf[:])
+					if n > 0 {
+						append(&stdout_b, ..buf[:n])
+						did_io = true
+					}
+					if rerr == .EOF || rerr == .Broken_Pipe || (n == 0 && (hhup || rerr == nil)) {
+						_ = file_handle_close_internal(out_fh)
+						stdout_done = true
+						break
+					} else if rerr != nil {
+						io_err = rerr
+						break
+					}
+					if !hd {
+						break
+					}
+				} else {
+					break
+				}
+			}
+			if io_err != nil do break
+
+			for !stderr_done {
+				hd, hhup, perr := file_poll_readiness(err_fh, 0)
+				if perr != nil {
+					stderr_done = true
+					break
+				}
+				if hd || hhup {
+					n, rerr := os.read(err_fh.file, buf[:])
+					if n > 0 {
+						append(&stderr_b, ..buf[:n])
+						did_io = true
+					}
+					if rerr == .EOF || rerr == .Broken_Pipe || (n == 0 && (hhup || rerr == nil)) {
+						_ = file_handle_close_internal(err_fh)
+						stderr_done = true
+						break
+					} else if rerr != nil {
+						io_err = rerr
+						break
+					}
+					if !hd {
+						break
+					}
+				} else {
+					break
+				}
+			}
+			if io_err != nil do break
+
+			if !stdin_closed {
+				wr_ready, wr_hup, _, _ := os_poll_single_file(in_fh.file, true, 0)
+				if wr_ready || wr_hup {
+					chunk_end := min(len(stdin_bytes), in_off + 4096)
+					if in_off < chunk_end {
+						nw, werr := os.write(in_fh.file, stdin_bytes[in_off:chunk_end])
+						if nw > 0 {
+							in_off += nw
+							did_io = true
+						}
+						if werr != nil || in_off >= len(stdin_bytes) {
+							_ = file_handle_close_internal(in_fh)
+							stdin_closed = true
+						}
+					} else {
+						_ = file_handle_close_internal(in_fh)
+						stdin_closed = true
+					}
+				}
+			}
+
+			if !did_io && (!stdin_closed || !stdout_done || !stderr_done) {
+				wait_ms := 2
+				if timeout_ms >= 0 {
+					rem_ms := max(0, timeout_ms - int(time.duration_milliseconds(time.tick_since(start_tick))))
+					wait_ms = min(2, rem_ms)
+				}
+				entries := [3]OsPollEntry{
+					{
+						is_closed  = stdout_done,
+						file       = out_fh.file if (!stdout_done && out_fh != nil) else nil,
+						want_write = false,
+					},
+					{
+						is_closed  = stderr_done,
+						file       = err_fh.file if (!stderr_done && err_fh != nil) else nil,
+						want_write = false,
+					},
+					{
+						is_closed  = stdin_closed,
+						file       = in_fh.file if (!stdin_closed && in_fh != nil) else nil,
+						want_write = true,
+					},
+				}
+				_, _, _, _ = os_poll_entries(entries[:], wait_ms)
+			}
+		}
+
+		if !stdin_closed && in_fh != nil {
+			_ = file_handle_close_internal(in_fh)
+		}
+		if io_err != nil {
+			push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, io_err, "ChildProcess.communicate", allocator)))
+			return false
+		}
+
+		if !cp.exited {
+			if timeout_ms >= 0 {
+				elapsed_ns := i64(time.duration_nanoseconds(time.tick_since(start_tick)))
+				rem_ns := max(i64(0), limit_ns - elapsed_ns)
+				st, werr := os.process_wait(cp.proc_handle, time.Duration(rem_ns))
+				if werr == .Timeout || (werr == nil && !st.exited) {
+					push(vm, alloc_err_variant(vm, io_custom_error(vm, "TimedOut", "ChildProcess.communicate timed out waiting for exit", allocator)))
+					return false
+				}
+				if werr != nil {
+					push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, werr, "ChildProcess.communicate", allocator)))
+					return false
+				}
+				cp.exited = true
+				cp.exit_code = st.exit_code
+			} else {
+				st, werr := os.process_wait(cp.proc_handle)
+				if werr != nil {
+					push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, werr, "ChildProcess.communicate", allocator)))
+					return false
+				}
+				cp.exited = true
+				cp.exit_code = st.exit_code
+			}
+		}
+
+		push(vm, alloc_ok_variant(vm, alloc_process_result_struct(vm, cp.exit_code, stdout_b[:], stderr_b[:], allocator)))
+		return false
 	}
 
 	fmt.eprintfln("Unknown ChildProcess method: %s/%d", method_name, arity)
@@ -1133,16 +1409,16 @@ handle_time_or_datetime_invoke :: proc(
 			switch method_name {
 			case "sleepMs", "sleep":
 				if dur_ns, is_dur := extract_duration_nanos(vm, args[0]); is_dur {
-					time.sleep(time.Duration(max(i64(0), dur_ns)))
+					signal_aware_sleep(vm, max(i64(0), dur_ns), allocator)
 				} else {
 					ms := max(0, utils.to_int(args[0].value))
-					time.sleep(time.Duration(ms) * time.Millisecond)
+					signal_aware_sleep(vm, ms * 1_000_000, allocator)
 				}
 				push(vm, types.data(nil, nil))
 				return false
 			case "sleepNanos":
 				ns := max(0, utils.to_int(args[0].value))
-				time.sleep(time.Duration(ns))
+				signal_aware_sleep(vm, ns, allocator)
 				push(vm, types.data(nil, nil))
 				return false
 			case "measure":

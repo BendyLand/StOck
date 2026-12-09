@@ -912,7 +912,8 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 
 			// 0. Built-in virtual stdlib imports
 			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/iter" || imp.Path == "std/ordering" ||
-			   imp.Path == "std/errors" || imp.Path == "std/result" || imp.Path == "std/text" || imp.Path == "std/encoding" {
+			   imp.Path == "std/errors" || imp.Path == "std/result" || imp.Path == "std/text" || imp.Path == "std/encoding" ||
+			   imp.Path == "std/concurrent" || imp.Path == "std/sync" {
 				for sel in imp.Selectors {
 					if !sel.IsWildcard && sel.LocalName != "_" {
 						lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
@@ -938,6 +939,13 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			   imp.Path == "Cli" || imp.Path == "Args" || imp.Path == "std/cli" || imp.Path == "std/cli/Cli" || imp.Path == "std/cli/Args" ||
 			   imp.Path == "Net" || imp.Path == "std/net" || imp.Path == "std/net/Net" ||
 			   imp.Path == "Http" || imp.Path == "std/http" || imp.Path == "std/http/Http" ||
+			   imp.Path == "Task" || imp.Path == "std/concurrent/Task" ||
+			   imp.Path == "Future" || imp.Path == "std/concurrent/Future" ||
+			   imp.Path == "Channel" || imp.Path == "std/concurrent/Channel" ||
+			   imp.Path == "Poll" || imp.Path == "std/concurrent/Poll" || imp.Path == "std/io/Poll" ||
+			   imp.Path == "Mutex" || imp.Path == "std/sync/Mutex" || imp.Path == "std/concurrent/Mutex" ||
+			   imp.Path == "AtomicInt" || imp.Path == "std/sync/AtomicInt" || imp.Path == "std/concurrent/AtomicInt" ||
+			   imp.Path == "Signal" || imp.Path == "std/signal" || imp.Path == "std/signal/Signal" || imp.Path == "std/os/Signal" ||
 			   imp.Path == "Assert" || imp.Path == "std/test" || imp.Path == "std/test/Assert" {
 				canon_mod := "Path"
 				default_alias := "Path"
@@ -974,6 +982,14 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				case "std/net":         canon_mod = "Net";     default_alias = "net"
 				case "Http", "std/http/Http": canon_mod = "Http"; default_alias = "Http"
 				case "std/http":        canon_mod = "Http";    default_alias = "http"
+				case "Task", "std/concurrent/Task": canon_mod = "Task"; default_alias = "Task"
+				case "Future", "std/concurrent/Future": canon_mod = "Future"; default_alias = "Future"
+				case "Channel", "std/concurrent/Channel": canon_mod = "Channel"; default_alias = "Channel"
+				case "Poll", "std/concurrent/Poll", "std/io/Poll": canon_mod = "Poll"; default_alias = "Poll"
+				case "Mutex", "std/sync/Mutex", "std/concurrent/Mutex": canon_mod = "Mutex"; default_alias = "Mutex"
+				case "AtomicInt", "std/sync/AtomicInt", "std/concurrent/AtomicInt": canon_mod = "AtomicInt"; default_alias = "AtomicInt"
+				case "Signal", "std/signal/Signal", "std/os/Signal": canon_mod = "Signal"; default_alias = "Signal"
+				case "std/signal":      canon_mod = "Signal";  default_alias = "signal"
 				case "Assert", "std/test/Assert": canon_mod = "Assert"; default_alias = "Assert"
 				case "std/test":        canon_mod = "Assert";  default_alias = "test"
 				}
@@ -991,6 +1007,8 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 							if sel.OrigName == canon_mod || sel.OrigName == "SeekFrom" ||
 							   sel.OrigName == "DateTime" || sel.OrigName == "Duration" ||
 							   sel.OrigName == "Args" || sel.OrigName == "Cli" ||
+							   sel.OrigName == "Task" || sel.OrigName == "Future" || sel.OrigName == "Channel" ||
+							   sel.OrigName == "Poll" || sel.OrigName == "Mutex" || sel.OrigName == "AtomicInt" || sel.OrigName == "Signal" ||
 							   sel.OrigName == "NetError" || sel.OrigName == "IoError" {
 								lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
 									pkg_id    = "$builtin$",

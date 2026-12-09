@@ -95,7 +95,8 @@
 ((identifier) @namespace
   (#any-of? @namespace
     "Fs" "Path" "Math" "ULong" "Sys" "Process" "Time" "StdIn" "StdOut" "StdErr" "Console"
-    "Assert" "Iterator" "Ordering" "Crypto" "Base64" "Url" "Json" "Csv" "Toml" "Cli" "Args" "Net" "Http"))
+    "Assert" "Iterator" "Ordering" "Crypto" "Base64" "Url" "Json" "Csv" "Toml" "Cli" "Args" "Net" "Http"
+    "Task" "Future" "Channel" "Mutex" "AtomicInt" "Poll" "Signal"))
 
 ; Built-in types
 ((identifier) @type.builtin
@@ -107,6 +108,7 @@
     "File" "FileStat" "DirEntry" "SeekFrom" "IoError" "NetError"
     "DateTime" "Duration" "ParsedUrl" "Json" "CliSpec" "ParsedArgs"
     "TcpStream" "TcpListener" "UdpSocket" "HttpResponse"
+    "Future" "Task" "Channel" "Mutex" "AtomicInt"
     "ProcessResult" "ChildProcess"))
 
 ((identifier) @keyword.storage.type

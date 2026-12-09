@@ -293,7 +293,8 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 	for name in mentions {
 		switch name {
 		case "println", "print", "printf", "eprintln", "eprint", "eprintf", "readLine",
-		     "StdIn", "StdOut", "StdErr", "Console", "Fs", "Process", "Net", "Http", "Assert",
+		     "StdIn", "StdOut", "StdErr", "Console", "Fs", "Process", "Net", "Http",
+		     "Task", "Future", "Channel", "Mutex", "AtomicInt", "Poll", "Signal", "Assert",
 		     "assertEq", "assertNe", "assertApprox", "assertTrue", "assertFalse",
 		     "assertSome", "assertNone", "assertOk", "assertErr", "fail":
 			return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), false

@@ -434,6 +434,53 @@ file_read_all_bytes :: proc(fh: ^heap.FileHandle, allocator: mem.Allocator) -> (
 	return out[:], nil
 }
 
+// Polls whether `fh` has buffered or OS-ready readable bytes (`has_data`) or peer hangup/EOF (`has_hup`).
+// Never blocks longer than `timeout_ms` (`0` = immediate poll, `< 0` = infinite wait).
+file_poll_readiness :: proc(fh: ^heap.FileHandle, timeout_ms: int) -> (has_data: bool, has_hup: bool, err: os.Error) {
+	if fh == nil || fh.closed || fh.file == nil {
+		return false, true, nil
+	}
+	if fh.chunk_pos < len(fh.chunk) {
+		return true, false, nil
+	}
+	hd, hhup, _, ok := os_poll_single_file(fh.file, false, timeout_ms)
+	if !ok {
+		return false, false, os.General_Error.Invalid_File
+	}
+	return hd, hhup, nil
+}
+
+// Reads up to `max_n` immediately available bytes without blocking if no bytes are currently ready.
+file_read_available_bytes :: proc(fh: ^heap.FileHandle, max_n: int, allocator: mem.Allocator) -> ([]u8, os.Error) {
+	if max_n <= 0 || fh == nil || fh.closed || fh.file == nil {
+		return nil, nil
+	}
+	avail := len(fh.chunk) - fh.chunk_pos
+	if avail > 0 {
+		take := min(max_n, avail)
+		out := make([]u8, take, allocator)
+		copy(out, fh.chunk[fh.chunk_pos : fh.chunk_pos + take])
+		fh.chunk_pos += take
+		return out, nil
+	}
+	has_d, has_hup, perr := file_poll_readiness(fh, 0)
+	if perr != nil {
+		return nil, perr
+	}
+	if !has_d && !has_hup {
+		return nil, nil
+	}
+	out := make([]u8, max_n, allocator)
+	n, rerr := os.read(fh.file, out)
+	if n > 0 {
+		return out[:n], nil
+	}
+	if rerr == nil || rerr == .EOF || rerr == .Broken_Pipe {
+		return nil, nil
+	}
+	return nil, rerr
+}
+
 eval_file_property :: proc(
 	vm: ^VM,
 	receiver: types.Data,
@@ -450,6 +497,15 @@ eval_file_property :: proc(
 		return types.data(fh.closed, nil), true
 	case "isOpen":
 		return types.data(!fh.closed, nil), true
+	case "isEof":
+		if fh.closed || fh.file == nil {
+			return types.data(true, nil), true
+		}
+		if fh.chunk_pos < len(fh.chunk) {
+			return types.data(false, nil), true
+		}
+		hd, hhup, _ := file_poll_readiness(fh, 0)
+		return types.data(!hd && hhup, nil), true
 	case "toString":
 		return types.Data{kind = string, value = format_data(vm, receiver, allocator)}, true
 	}
@@ -490,6 +546,34 @@ handle_file_invoke_method :: proc(
 			}
 			return false
 		}
+		if method_name == "hasData" {
+			if fh.closed || fh.file == nil {
+				push(vm, alloc_ok_variant(vm, types.data(false, nil)))
+				return false
+			}
+			hd, _, perr := file_poll_readiness(fh, 0)
+			if perr != nil {
+				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, perr, fh.path, allocator)))
+				return false
+			}
+			push(vm, alloc_ok_variant(vm, types.data(hd, nil)))
+			return false
+		}
+	}
+
+	if arity == 1 && method_name == "hasData" {
+		if fh.closed || fh.file == nil {
+			push(vm, alloc_ok_variant(vm, types.data(false, nil)))
+			return false
+		}
+		timeout_ms := int(utils.to_int(args[0].value))
+		hd, _, perr := file_poll_readiness(fh, timeout_ms)
+		if perr != nil {
+			push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, perr, fh.path, allocator)))
+			return false
+		}
+		push(vm, alloc_ok_variant(vm, types.data(hd, nil)))
+		return false
 	}
 
 	if fh.closed || fh.file == nil {
@@ -520,6 +604,22 @@ handle_file_invoke_method :: proc(
 			return false
 		case "readString":
 			raw, rerr := file_read_all_bytes(fh, allocator)
+			if rerr != nil {
+				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, rerr, fh.path, allocator)))
+				return false
+			}
+			push(vm, alloc_ok_variant(vm, types.Data{kind = string, value = strings.clone_from_bytes(raw, allocator)}))
+			return false
+		case "readAvailable":
+			raw, rerr := file_read_available_bytes(fh, 4096, allocator)
+			if rerr != nil {
+				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, rerr, fh.path, allocator)))
+				return false
+			}
+			push(vm, alloc_ok_variant(vm, make_bytes_from_slice(vm, raw)))
+			return false
+		case "readAvailableString":
+			raw, rerr := file_read_available_bytes(fh, 4096, allocator)
 			if rerr != nil {
 				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, rerr, fh.path, allocator)))
 				return false
@@ -615,6 +715,24 @@ handle_file_invoke_method :: proc(
 				}
 			}
 			push(vm, alloc_ok_variant(vm, make_bytes_from_slice(vm, out[:copied])))
+			return false
+		case "readAvailable":
+			max_n := max(0, int(utils.to_int(args[0].value)))
+			raw, rerr := file_read_available_bytes(fh, max_n, allocator)
+			if rerr != nil {
+				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, rerr, fh.path, allocator)))
+				return false
+			}
+			push(vm, alloc_ok_variant(vm, make_bytes_from_slice(vm, raw)))
+			return false
+		case "readAvailableString":
+			max_n := max(0, int(utils.to_int(args[0].value)))
+			raw, rerr := file_read_available_bytes(fh, max_n, allocator)
+			if rerr != nil {
+				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, rerr, fh.path, allocator)))
+				return false
+			}
+			push(vm, alloc_ok_variant(vm, types.Data{kind = string, value = strings.clone_from_bytes(raw, allocator)}))
 			return false
 		case "write", "writeString":
 			raw: []u8

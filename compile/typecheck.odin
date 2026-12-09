@@ -524,12 +524,15 @@ canonicalize_type_head :: proc(c: ^StCompiler, fs: ^FuncScope, raw_name: string)
 		return "Boolean"
 	case "View":
 		return "Iterator"
+	case "Task":
+		return "Future"
 	case "Int", "Long", "Byte", "UInt", "ULong", "Double", "Float", "Boolean", "Char", "String", "Unit", "Any",
 	     "List", "Seq", "Array", "Range", "Iterator", "Ordering", "Option", "Result", "IoError", "NetError",
 	     "Bytes", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet",
 	     "StringBuilder", "Regex", "RegexMatch", "File", "SeekFrom", "FileStat", "DirEntry",
 	     "ProcessResult", "ChildProcess", "DateTime", "Duration",
-	     "ParsedUrl", "Json", "CliSpec", "ParsedArgs", "TcpStream", "TcpListener", "UdpSocket", "HttpResponse":
+	     "ParsedUrl", "Json", "CliSpec", "ParsedArgs", "TcpStream", "TcpListener", "UdpSocket", "HttpResponse",
+	     "Future", "Channel", "Mutex", "AtomicInt", "Poll", "Signal":
 		return raw_name
 	}
 	if dot := strings.index_byte(raw_name, '.'); dot > 0 {
@@ -752,7 +755,7 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 								targs[0] = body_t
 							}
 							return make_named_type("Iterator", targs, c.arena)
-						case "List", "Seq", "Array", "Range", "ArrayBuffer", "Deque", "Set", "MutableSet", "Map", "MutableMap", "String", "Bytes":
+						case "List", "Seq", "Array", "Range", "ArrayBuffer", "Deque", "Set", "MutableSet", "Map", "MutableMap", "String", "Bytes", "Channel":
 							// fall through to List[BodyT]
 						case:
 							if md_map, msite, has_map := find_method_on_qtype(c, chead, "map"); has_map && md_map.ReturnType != nil {
@@ -1008,6 +1011,31 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 					}
 				}
 				return make_named_type(id.Name, nil, c.arena)
+			}
+			if id.Name == "Channel" && !is_shadowed(c, fs, "Channel") {
+				return make_named_type("Channel", e.TypeArgs, c.arena)
+			}
+			if (id.Name == "Future" || id.Name == "Task") && !is_shadowed(c, fs, id.Name) {
+				if len(e.TypeArgs) == 1 {
+					return make_named_type("Future", e.TypeArgs, c.arena)
+				}
+				if len(e.Args) == 1 {
+					ft := infer_concrete_expr_type(c, fs, e.Args[0], emit_diagnostics)
+					if ft != nil {
+						if fn_t, is_fn := ft^.(ast.StFuncType); is_fn && fn_t.ReturnType != nil {
+							targs := make([]^ast.StType, 1, c.arena)
+							targs[0] = fn_t.ReturnType
+							return make_named_type("Future", targs, c.arena)
+						}
+					}
+				}
+				return make_named_type("Future", nil, c.arena)
+			}
+			if id.Name == "Mutex" && !is_shadowed(c, fs, "Mutex") {
+				return make_named_type("Mutex", nil, c.arena)
+			}
+			if id.Name == "AtomicInt" && !is_shadowed(c, fs, "AtomicInt") {
+				return make_named_type("AtomicInt", nil, c.arena)
 			}
 			if id.Name == "Some" && len(e.Args) == 1 {
 				inner := infer_concrete_expr_type(c, fs, e.Args[0], emit_diagnostics)
@@ -1676,7 +1704,7 @@ infer_iterator_type_from_source :: proc(c: ^StCompiler, fs: ^FuncScope, src_t: ^
 	if nt, is_nt := src_r^.(ast.StNamedType); is_nt {
 		head := canonicalize_type_head(c, fs, nt.Name)
 		switch head {
-		case "List", "Seq", "Array", "ArrayBuffer", "Deque", "Set", "MutableSet", "Iterator", "Option":
+		case "List", "Seq", "Array", "ArrayBuffer", "Deque", "Set", "MutableSet", "Iterator", "Option", "Channel":
 			if len(nt.TypeArgs) == 1 {
 				return make_named_type("Iterator", nt.TypeArgs, c.arena)
 			}
@@ -1962,6 +1990,192 @@ infer_stdlib_module_call_type :: proc(
 		case "get", "delete", "head", "post", "put", "patch", "postJson", "putJson", "request":
 			return make_result_type("HttpResponse", "NetError", c.arena)
 		}
+	case "Process#Module":
+		switch member {
+		case "spawn":
+			return make_result_type("ChildProcess", "IoError", c.arena)
+		case "run", "shell":
+			return make_result_type("ProcessResult", "IoError", c.arena)
+		}
+	case "Sys#Module":
+		switch member {
+		case "isInterrupted", "hasSignal", "unsetEnv":
+			return make_named_type("Boolean", nil, c.arena)
+		case "pollSignal", "waitSignal", "env", "homeDir":
+			return make_option_type("String", c.arena)
+		case "onSignal", "trapSignal", "trapSignals", "ignoreSignal", "resetSignal", "sendSignal", "chdir", "setEnv":
+			return make_result_type("Unit", "IoError", c.arena)
+		case "resetAllSignals", "clearSignals", "exit":
+			return make_named_type("Unit", nil, c.arena)
+		case "cpuCount", "pid", "ppid":
+			return make_named_type("Int", nil, c.arena)
+		case "os", "arch", "tempDir", "envOrElse":
+			return make_named_type("String", nil, c.arena)
+		case "cwd", "exePath":
+			return make_result_type("String", "IoError", c.arena)
+		}
+	case "Task#Module", "Future#Module":
+		switch member {
+		case "spawn", "apply":
+			if len(call.TypeArgs) == 1 {
+				return make_named_type("Future", call.TypeArgs, c.arena)
+			}
+			if len(call.Args) == 1 {
+				ft := infer_concrete_expr_type(c, fs, call.Args[0], emit_diagnostics)
+				if ft != nil {
+					if fn_t, is_fn := ft^.(ast.StFuncType); is_fn && fn_t.ReturnType != nil {
+						targs := make([]^ast.StType, 1, c.arena)
+						targs[0] = fn_t.ReturnType
+						return make_named_type("Future", targs, c.arena)
+					}
+				}
+			}
+			return make_named_type("Future", nil, c.arena)
+		case "resolved", "successful":
+			if len(call.TypeArgs) == 1 {
+				return make_named_type("Future", call.TypeArgs, c.arena)
+			}
+			if len(call.Args) == 1 {
+				vt := infer_concrete_expr_type(c, fs, call.Args[0], emit_diagnostics)
+				if vt != nil {
+					targs := make([]^ast.StType, 1, c.arena)
+					targs[0] = vt
+					return make_named_type("Future", targs, c.arena)
+				}
+			}
+			return make_named_type("Future", nil, c.arena)
+		case "all":
+			if len(call.TypeArgs) == 1 {
+				return make_named_type("List", call.TypeArgs, c.arena)
+			}
+			if len(call.Args) == 1 {
+				st := infer_concrete_expr_type(c, fs, call.Args[0], emit_diagnostics)
+				if st != nil {
+					if snt, is_snt := st^.(ast.StNamedType); is_snt && len(snt.TypeArgs) == 1 {
+						if fnt, is_fnt := snt.TypeArgs[0]^.(ast.StNamedType); is_fnt && len(fnt.TypeArgs) == 1 {
+							return make_named_type("List", fnt.TypeArgs, c.arena)
+						}
+					}
+				}
+			}
+			return make_named_type("List", nil, c.arena)
+		case "race":
+			if len(call.TypeArgs) == 1 {
+				return call.TypeArgs[0]
+			}
+			if len(call.Args) == 1 {
+				st := infer_concrete_expr_type(c, fs, call.Args[0], emit_diagnostics)
+				if st != nil {
+					if snt, is_snt := st^.(ast.StNamedType); is_snt && len(snt.TypeArgs) == 1 {
+						if fnt, is_fnt := snt.TypeArgs[0]^.(ast.StNamedType); is_fnt && len(fnt.TypeArgs) == 1 {
+							return fnt.TypeArgs[0]
+						}
+					}
+				}
+			}
+			return nil
+		case "firstCompleted":
+			val_t: ^ast.StType = make_named_type("Any", nil, c.arena)
+			if len(call.TypeArgs) == 1 {
+				val_t = call.TypeArgs[0]
+			} else if len(call.Args) >= 1 {
+				st := infer_concrete_expr_type(c, fs, call.Args[0], emit_diagnostics)
+				if st != nil {
+					if snt, is_snt := st^.(ast.StNamedType); is_snt && len(snt.TypeArgs) == 1 {
+						if fnt, is_fnt := snt.TypeArgs[0]^.(ast.StNamedType); is_fnt && len(fnt.TypeArgs) == 1 {
+							val_t = fnt.TypeArgs[0]
+						}
+					}
+				}
+			}
+			elems := make([]^ast.StType, 2, c.arena)
+			elems[0] = make_named_type("Int", nil, c.arena)
+			elems[1] = val_t
+			tup := new(ast.StType, c.arena)
+			tup^ = ast.StTupleType{ElemTypes = elems}
+			oargs := make([]^ast.StType, 1, c.arena)
+			oargs[0] = tup
+			return make_named_type("Option", oargs, c.arena)
+		case "parMap":
+			if len(call.TypeArgs) == 2 {
+				targs := make([]^ast.StType, 1, c.arena)
+				targs[0] = call.TypeArgs[1]
+				return make_named_type("List", targs, c.arena)
+			}
+			if len(call.Args) >= 2 {
+				ft := infer_concrete_expr_type(c, fs, call.Args[1], emit_diagnostics)
+				if ft != nil {
+					if fn_t, is_fn := ft^.(ast.StFuncType); is_fn && fn_t.ReturnType != nil {
+						targs := make([]^ast.StType, 1, c.arena)
+						targs[0] = fn_t.ReturnType
+						return make_named_type("List", targs, c.arena)
+					}
+				}
+			}
+			return make_named_type("List", nil, c.arena)
+		case "parForeach", "sleep", "yieldNow":
+			return make_named_type("Unit", nil, c.arena)
+		}
+	case "Channel#Module":
+		switch member {
+		case "apply", "new", "unbounded", "bounded", "rendezvous":
+			return make_named_type("Channel", call.TypeArgs, c.arena)
+		case "select":
+			val_t: ^ast.StType = make_named_type("Any", nil, c.arena)
+			if len(call.TypeArgs) == 1 {
+				val_t = call.TypeArgs[0]
+			} else if len(call.Args) >= 1 {
+				st := infer_concrete_expr_type(c, fs, call.Args[0], emit_diagnostics)
+				if st != nil {
+					if snt, is_snt := st^.(ast.StNamedType); is_snt && len(snt.TypeArgs) == 1 {
+						if cnt, is_cnt := snt.TypeArgs[0]^.(ast.StNamedType); is_cnt && len(cnt.TypeArgs) == 1 {
+							val_t = cnt.TypeArgs[0]
+						}
+					}
+				}
+			}
+			elems := make([]^ast.StType, 2, c.arena)
+			elems[0] = make_named_type("Int", nil, c.arena)
+			elems[1] = val_t
+			tup := new(ast.StType, c.arena)
+			tup^ = ast.StTupleType{ElemTypes = elems}
+			oargs := make([]^ast.StType, 1, c.arena)
+			oargs[0] = tup
+			return make_named_type("Option", oargs, c.arena)
+		}
+	case "Mutex#Module":
+		switch member {
+		case "apply", "new":
+			return make_named_type("Mutex", nil, c.arena)
+		}
+	case "AtomicInt#Module":
+		switch member {
+		case "apply", "new":
+			return make_named_type("AtomicInt", nil, c.arena)
+		}
+	case "Poll#Module":
+		switch member {
+		case "readable", "writable":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("Int", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("List", largs, c.arena)
+			rargs[1] = make_named_type("IoError", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		}
+	case "Signal#Module":
+		switch member {
+		case "on", "handle", "trap", "ignore", "reset", "send", "kill", "raise":
+			return make_result_type("Unit", "IoError", c.arena)
+		case "poll", "wait":
+			return make_option_type("String", c.arena)
+		case "hasPending", "isInterrupted":
+			return make_named_type("Boolean", nil, c.arena)
+		case "count":
+			return make_named_type("Int", nil, c.arena)
+		case "resetAll", "clear", "clearPending":
+			return make_named_type("Unit", nil, c.arena)
+		}
 	}
 	return nil
 }
@@ -1997,10 +2211,146 @@ infer_builtin_member_call_type :: proc(
 	if member == "iterator" || member == "view" {
 		return infer_iterator_type_from_source(c, fs, recv_r)
 	}
-	if head == "File" && (member == "lines" || member == "linesIterator") {
-		targs := make([]^ast.StType, 1, c.arena)
-		targs[0] = make_named_type("String", nil, c.arena)
-		return make_named_type("Iterator", targs, c.arena)
+	if head == "File" {
+		switch member {
+		case "lines", "linesIterator":
+			targs := make([]^ast.StType, 1, c.arena)
+			targs[0] = make_named_type("String", nil, c.arena)
+			return make_named_type("Iterator", targs, c.arena)
+		case "read", "readAll", "readAvailable":
+			return make_result_type("Bytes", "IoError", c.arena)
+		case "readString", "readAvailableString":
+			return make_result_type("String", "IoError", c.arena)
+		case "readLine", "readLineOpt":
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_option_type("String", c.arena)
+			rargs[1] = make_named_type("IoError", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "hasData":
+			return make_result_type("Boolean", "IoError", c.arena)
+		case "isClosed", "isOpen", "isEof":
+			return make_named_type("Boolean", nil, c.arena)
+		case "write", "writeString", "writeLine", "println", "printf", "seek", "tell", "size":
+			return make_result_type("Int", "IoError", c.arena)
+		case "flush", "sync", "truncate", "close":
+			return make_result_type("Unit", "IoError", c.arena)
+		case "path", "name", "mode":
+			return make_named_type("String", nil, c.arena)
+		}
+	}
+	if head == "ProcessResult" {
+		switch member {
+		case "exitCode":
+			return make_named_type("Int", nil, c.arena)
+		case "stdout", "stderr":
+			return make_named_type("String", nil, c.arena)
+		case "stdoutBytes", "stderrBytes":
+			return make_named_type("Bytes", nil, c.arena)
+		case "success":
+			return make_named_type("Boolean", nil, c.arena)
+		}
+	}
+	if head == "ChildProcess" {
+		switch member {
+		case "pid":
+			return make_named_type("Int", nil, c.arena)
+		case "stdin", "stdout", "stderr":
+			return make_named_type("File", nil, c.arena)
+		case "hasExited":
+			return make_named_type("Boolean", nil, c.arena)
+		case "wait":
+			return make_result_type("Int", "IoError", c.arena)
+		case "tryWait":
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_option_type("Int", c.arena)
+			rargs[1] = make_named_type("IoError", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "kill", "terminate", "sendSignal", "signal":
+			return make_result_type("Unit", "IoError", c.arena)
+		case "communicate":
+			return make_result_type("ProcessResult", "IoError", c.arena)
+		case "poll":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("String", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("List", largs, c.arena)
+			rargs[1] = make_named_type("IoError", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		}
+	}
+	if head == "Future" {
+		elem_t: ^ast.StType = nt.TypeArgs[0] if len(nt.TypeArgs) == 1 else nil
+		switch member {
+		case "await", "get", "join":
+			return elem_t
+		case "awaitResult":
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = elem_t if elem_t != nil else make_named_type("Any", nil, c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "awaitTimeout", "poll":
+			if elem_t != nil {
+				oargs := make([]^ast.StType, 1, c.arena)
+				oargs[0] = elem_t
+				return make_named_type("Option", oargs, c.arena)
+			}
+			return make_named_type("Option", nil, c.arena)
+		case "isDone", "isCompleted", "isFailed":
+			return make_named_type("Boolean", nil, c.arena)
+		}
+	}
+	if head == "Channel" {
+		elem_t: ^ast.StType = nt.TypeArgs[0] if len(nt.TypeArgs) == 1 else nil
+		switch member {
+		case "send":
+			return make_result_type("Unit", "String", c.arena)
+		case "trySend", "sendTimeout", "isClosed", "isEmpty", "nonEmpty":
+			return make_named_type("Boolean", nil, c.arena)
+		case "recv", "receive", "tryRecv", "tryReceive", "recvTimeout":
+			if elem_t != nil {
+				oargs := make([]^ast.StType, 1, c.arena)
+				oargs[0] = elem_t
+				return make_named_type("Option", oargs, c.arena)
+			}
+			return make_named_type("Option", nil, c.arena)
+		case "drain":
+			return make_named_type("List", nt.TypeArgs, c.arena)
+		case "close":
+			return make_named_type("Unit", nil, c.arena)
+		case "size", "length", "capacity":
+			return make_named_type("Int", nil, c.arena)
+		}
+	}
+	if head == "Mutex" {
+		switch member {
+		case "lock", "unlock":
+			return make_named_type("Unit", nil, c.arena)
+		case "tryLock":
+			return make_named_type("Boolean", nil, c.arena)
+		case "withLock":
+			if len(call.TypeArgs) == 1 {
+				return call.TypeArgs[0]
+			}
+			if len(call.Args) == 1 {
+				ft := infer_concrete_expr_type(c, fs, call.Args[0], emit_diagnostics)
+				if ft != nil {
+					if fn_t, is_fn := ft^.(ast.StFuncType); is_fn && fn_t.ReturnType != nil {
+						return fn_t.ReturnType
+					}
+				}
+			}
+			return nil
+		}
+	}
+	if head == "AtomicInt" {
+		switch member {
+		case "get", "value", "getAndSet", "addAndGet", "getAndAdd", "incrementAndGet", "decrementAndGet", "getAndIncrement", "getAndDecrement":
+			return make_named_type("Int", nil, c.arena)
+		case "set":
+			return make_named_type("Unit", nil, c.arena)
+		case "compareAndSwap":
+			return make_named_type("Boolean", nil, c.arena)
+		}
 	}
 	if head == "String" {
 		switch member {

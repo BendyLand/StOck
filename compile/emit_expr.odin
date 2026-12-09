@@ -1670,13 +1670,21 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		    btag == "Set#Module" || btag == "MutableSet#Module" || btag == "ArrayBuffer#Module" ||
 		    btag == "Deque#Module" || btag == "PriorityQueue#Module" || btag == "Iterator#Module" ||
 		    btag == "StringBuilder#Module" || btag == "Regex#Module" || btag == "DateTime#Module" ||
-		    btag == "Duration#Module" || btag == "ULong#Module" || btag == "Json#Module") {
+		    btag == "Duration#Module" || btag == "ULong#Module" || btag == "Json#Module" ||
+		    btag == "Task#Module" || btag == "Future#Module" || btag == "Channel#Module" ||
+		    btag == "Mutex#Module" || btag == "AtomicInt#Module") {
 			st_emit(c, .Push, types.data(i64(0), nil))
 			st_emit(c, .MakeVariant, types.data(btag, c.arena))
 			for arg in call.Args {
 				emit_st_expr(c, fs, arg)
 			}
-			mname := "from" if btag == "Json#Module" else "of"
+			mname := "of"
+			if btag == "Json#Module" {
+				mname = "from"
+			} else if btag == "Task#Module" || btag == "Future#Module" || btag == "Channel#Module" ||
+			          btag == "Mutex#Module" || btag == "AtomicInt#Module" {
+				mname = "apply"
+			}
 			spec := fmt.aprintf("%s:%d", mname, len(call.Args), allocator = c.arena)
 			st_emit(c, .InvokeMethod, types.data(spec, c.arena))
 			return
@@ -3168,7 +3176,7 @@ infer_for_clause_elem_type :: proc(c: ^StCompiler, fs: ^FuncScope, src_t: ^ast.S
 	if nt, is_nt := src_r^.(ast.StNamedType); is_nt {
 		head := canonicalize_type_head(c, fs, nt.Name)
 		switch head {
-		case "Option", "List", "Seq", "Array", "ArrayBuffer", "Deque", "Set", "MutableSet", "Iterator":
+		case "Option", "List", "Seq", "Array", "ArrayBuffer", "Deque", "Set", "MutableSet", "Iterator", "Channel":
 			if len(nt.TypeArgs) >= 1 do return nt.TypeArgs[0]
 		case "Result":
 			if len(nt.TypeArgs) >= 1 do return nt.TypeArgs[0]
@@ -3194,7 +3202,7 @@ should_use_iterator_for_generator :: proc(c: ^StCompiler, fs: ^FuncScope, coll_t
 			if nt, is_nt := r^.(ast.StNamedType); is_nt {
 				head := canonicalize_type_head(c, fs, nt.Name)
 				switch head {
-				case "Iterator", "Set", "MutableSet", "Map", "MutableMap", "Deque", "Option":
+				case "Iterator", "Set", "MutableSet", "Map", "MutableMap", "Deque", "Option", "Channel":
 					return true
 				case "List", "Seq", "Array", "String", "ArrayBuffer", "Bytes", "Range":
 					return false

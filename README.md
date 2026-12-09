@@ -141,8 +141,9 @@ Most everyday types and modules (`println`, `String`, `List`, `Map`, `Set`, `Opt
 | **Text, Bytes & Regex** | `String`, `Char`, `StringBuilder`, `Bytes`, `Regex`, `ULong` | UTF-8 helpers, `u64` `ULong` (`0xFFuL`), `f32`/`f64`/`u64` endian binary I/O, capture groups |
 | **Data & Encodings** | `Json`, `Csv`, `Toml`, `Base64`, `Url` (`ParsedUrl`) | RFC 8259 JSON ADT & typed `Json.decode[T]`, RFC 4180 CSV, TOML v1.0, Base64, and URL query codecs |
 | **Networking & HTTP** | `Net`, `TcpStream`, `TcpListener`, `UdpSocket`, `Http`, `HttpResponse` | DNS, TCP client/server, pure-Odin TLS 1.3 (`connectTls`), UDP sockets, and HTTP/1.1 + HTTPS client |
+| **Concurrency, Poll & Signals** | `Task`, `Future[T]`, `Channel[T]`, `Poll`, `Mutex`, `AtomicInt`, `Signal` | Multi-core worker-VM `Task.spawn` / `Task.parMap`, bounded/rendezvous MPMC `Channel` + `select`, non-blocking pipe/socket `Poll`, and async-signal-safe OS `Signal` trapping |
 | **Collections & Streams** | `List`, `Array`, `ArrayBuffer`, `Deque`, `PriorityQueue`, `Map`, `MutableMap`, `Set`, `MutableSet`, `Iterator`, `Ordering` | Immutable & mutable collections, lazy `O(1)`-memory `Iterator`/`View`, `a -> b`, `++`, `|>`, `Ordering.by` |
-| **Files, CLI, OS & Time** | `Path`, `Fs`, `File`, `Cli`/`Args`, `StdIn`/`StdOut`/`Console`, `Sys`, `Process`, `Time`, `DateTime`, `Duration` | Declarative `Cli.spec` arg parser, file I/O, piped child processes, `Duration` & `DateTime` calendar math |
+| **Files, CLI, OS & Time** | `Path`, `Fs`, `File`, `Cli`/`Args`, `StdIn`/`StdOut`/`Console`, `Sys`, `Process`, `Time`, `DateTime`, `Duration` | Declarative `Cli.spec` arg parser, file I/O, deadlock-free `ChildProcess.communicate` & `Sys.onSignal`, `Duration` & `DateTime` calendar math |
 | **Crypto, Math & Testing** | `Crypto`, `Math`, `@test`, `Assert` (`std.test`) | OS CSPRNG, SHA-2/SHA-3/BLAKE2b/BLAKE3/HMAC/CRC32, math intrinsics, and `@test` unit test suites |
 
 ---
@@ -226,7 +227,7 @@ For contributors or anyone curious about how StOck works internally:
 ├── lsp/               # Native JSON-RPC 2.0 Language Server
 ├── editors/           # First-party Tree-sitter grammar & Helix editor queries
 ├── examples/          # Example programs, multi-file packages & logscope.st
-├── tests/             # Odin unit suites & 16 StOck (.st / .star) language test suites
+├── tests/             # Odin unit suites & 19 StOck (.st / .star) language test suites
 └── docs/              # Beginner Markdown guides & offline HTML docs (docs/index.html)
 ```
 
@@ -236,7 +237,7 @@ For contributors or anyone curious about how StOck works internally:
 # Debug build
 odin build . -debug -out:stock
 
-# 1. Run all 16 StOck language & stdlib suites (.st source + .star archive round-trip)
+# 1. Run all 19 StOck language & stdlib suites (.st source + .star archive round-trip)
 ./run_tests.sh
 
 # 2. Run Odin compiler, serializer, and VM suites with leak/bad-free detection

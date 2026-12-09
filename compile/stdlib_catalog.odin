@@ -40,6 +40,9 @@ STDLIB_IMPORT_MODULES := [?]StdModuleDoc{
 	{"std.encoding", "std.encoding", "module std.encoding", "RFC 4648 Base64 and RFC 3986 URL percent/query encoding & parsing (Base64, Url)."},
 	{"std.cli", "std.cli", "module std.cli", "Schemaless and declarative CLI argument parser with typed options, subcommands, and --help generation (Cli, Args)."},
 	{"std.crypto", "std.crypto", "module std.crypto", "OS CSPRNG randomness, CRC32/Adler32 checksums, SHA-2/SHA-3/BLAKE2b/BLAKE3 digests, and HMACs (Crypto)."},
+	{"std.concurrent", "std.concurrent", "module std.concurrent", "Multi-core parallel worker-VM Tasks/Futures, bounded/unbounded/rendezvous MPMC Channels, and non-blocking I/O Poll multiplexing."},
+	{"std.sync", "std.sync", "module std.sync", "Thread-safe mutual exclusion locks (Mutex) and 64-bit atomic integers (AtomicInt)."},
+	{"std.signal", "std.signal", "module std.signal", "Async-signal-safe OS signal trapping, callbacks, polling, and delivery (Signal)."},
 	{"std.result", "std.result", "module std.result", "Result[T, E] combinators and recoverable error types."},
 	{"std.errors", "std.errors", "module std.errors", "Structured IoError and NetError ADTs."},
 	{"std.test", "std.test", "module std.test", "Native @test assertions (Assert: assertEq, assertNe, assertApprox, assertSome, assertOk, fail)."},
@@ -84,6 +87,13 @@ STDLIB_MODULE_DOCS := [?]StdModuleDoc{
 	{"Args", "std.cli", "object Args", "CLI argument parser alias for Cli (Args.parseSys, Args.parse, Args.spec)."},
 	{"Net", "std.net", "object Net", "Cross-platform DNS, TCP (TcpStream, TcpListener), TLS 1.3 (connectTls), and UDP (UdpSocket) networking returning NetError."},
 	{"Http", "std.http", "object Http", "HTTP/1.1 & HTTPS client (get, post, postJson, put, delete, head, request) returning Result[HttpResponse, NetError]."},
+	{"Task", "std.concurrent", "object Task", "Spawns isolated multi-core worker-VM threads (Task.spawn, Task.all, Task.firstCompleted, Task.parMap, Task.parForeach)."},
+	{"Future", "std.concurrent", "object Future", "Asynchronous computation handle companion (Future.spawn, Future.resolved, Future.all, Future.race)."},
+	{"Channel", "std.concurrent", "object Channel", "Thread-safe MPMC message channel companion (Channel.unbounded, Channel.bounded, Channel.rendezvous, Channel.select)."},
+	{"Mutex", "std.sync", "object Mutex", "Mutual exclusion lock companion (Mutex(), Mutex.withLock)."},
+	{"AtomicInt", "std.sync", "object AtomicInt", "Lock-free 64-bit atomic integer companion (AtomicInt(initial))."},
+	{"Poll", "std.concurrent", "object Poll", "Non-blocking readiness multiplexer across File pipes and TcpStream / TcpListener / UdpSocket handles (Poll.readable, Poll.writable)."},
+	{"Signal", "std.signal", "object Signal", "Async-signal-safe OS signal trapping, callback registration, polling, waiting, and delivery (SIGINT, SIGTERM, SIGHUP, SIGUSR1, SIGUSR2, ...)."},
 	{"NetError", "std.errors", "enum NetError", "Typed network/HTTP error ADT (ConnectionRefused, TimedOut, DnsFailed, TlsFailed, InvalidUrl, ProtocolError, Closed, ...)."},
 	{"IoError", "std.errors", "enum IoError", "Typed filesystem/process error ADT (NotFound, PermissionDenied, AlreadyExists, InvalidInput, ...)."},
 	{"Regex", "std.regex", "object Regex", "Regular expression compilation, matching, capture extraction, replacement, and splitting."},
@@ -202,6 +212,14 @@ SYS_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"arch", true, "()", "String", "def arch(): String", "Returns the host CPU architecture name."},
 	{"cpuCount", true, "()", "Int", "def cpuCount(): Int", "Returns the number of logical CPU cores."},
 	{"pid", true, "()", "Int", "def pid(): Int", "Returns the current process ID."},
+	{"isInterrupted", false, "", "Boolean", "def isInterrupted: Boolean", "True if a trapped SIGINT or SIGTERM has been received."},
+	{"onSignal", true, "(sig: String, handler: String => Unit)", "Result[Unit, IoError]", "def onSignal(sig: String, handler: String => Unit): Result[Unit, IoError]", "Registers a safe-point callback invoked on the main VM when OS signal sig arrives."},
+	{"trapSignal", true, "(sig: String)", "Result[Unit, IoError]", "def trapSignal(sig: String): Result[Unit, IoError]", "Traps OS signal sig for polling via Sys.pollSignal / Sys.waitSignal / Sys.isInterrupted."},
+	{"trapSignals", true, "(sigs: Seq[String])", "Result[Unit, IoError]", "def trapSignals(sigs: Seq[String]): Result[Unit, IoError]", "Traps multiple OS signals (e.g. List(\"SIGINT\", \"SIGTERM\"))."},
+	{"pollSignal", true, "()", "Option[String]", "def pollSignal(): Option[String]", "Consumes and returns the next pending trapped signal name, or None."},
+	{"waitSignal", true, "(timeoutMs: Int = -1)", "Option[String]", "def waitSignal(timeoutMs: Int = -1): Option[String]", "Waits up to timeoutMs for a trapped signal and returns Some(name) or None."},
+	{"resetSignal", true, "(sig: String)", "Result[Unit, IoError]", "def resetSignal(sig: String): Result[Unit, IoError]", "Restores default OS disposition for sig."},
+	{"sendSignal", true, "(pid: Int, sig: String | Int)", "Result[Unit, IoError]", "def sendSignal(pid: Int, sig: String | Int): Result[Unit, IoError]", "Sends OS signal sig to process pid."},
 	{"exit", true, "(code: Int = 0)", "Unit", "def exit(code: Int = 0): Nothing", "Terminates the process with status code."},
 }
 
@@ -500,6 +518,11 @@ FILE_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"readText", true, "()", "Result[String, IoError]", "def readText(): Result[String, IoError]", "Reads remaining bytes from current offset as UTF-8 text."},
 	{"readBytes", true, "(maxBytes: Int)", "Result[Bytes, IoError]", "def readBytes(maxBytes: Int): Result[Bytes, IoError]", "Reads up to maxBytes into a Bytes buffer."},
 	{"readLine", true, "()", "Result[Option[String], IoError]", "def readLine(): Result[Option[String], IoError]", "Reads the next line, or Ok(None) at EOF."},
+	{"hasData", true, "(timeoutMs: Int = 0)", "Result[Boolean, IoError]", "def hasData(timeoutMs: Int = 0): Result[Boolean, IoError]", "Polls whether buffered or OS-ready readable bytes are available within timeoutMs without blocking."},
+	{"readAvailable", true, "(maxBytes: Int = 4096)", "Result[Bytes, IoError]", "def readAvailable(maxBytes: Int = 4096): Result[Bytes, IoError]", "Reads immediately available bytes up to maxBytes without blocking for EOF."},
+	{"readAvailableString", true, "(maxBytes: Int = 4096)", "Result[String, IoError]", "def readAvailableString(maxBytes: Int = 4096): Result[String, IoError]", "Reads immediately available UTF-8 text up to maxBytes without blocking for EOF."},
+	{"isClosed", false, "", "Boolean", "def isClosed: Boolean", "True if this File handle has been closed."},
+	{"isEof", false, "", "Boolean", "def isEof: Boolean", "True if this File/pipe handle is closed or at peer hangup with no unread bytes."},
 	{"lines", false, "", "Iterator[String]", "def lines: Iterator[String]", "Returns a lazy line-by-line Iterator[String] over this open File."},
 	{"writeText", true, "(text: String)", "Result[Int, IoError]", "def writeText(text: String): Result[Int, IoError]", "Writes UTF-8 text and returns bytes written."},
 	{"writeLine", true, "(line: String)", "Result[Int, IoError]", "def writeLine(line: String): Result[Int, IoError]", "Writes line followed by '\\n'."},
@@ -596,12 +619,17 @@ PROCESS_RESULT_MEMBERS := [?]StdMemberInfo{
 
 CHILD_PROCESS_MEMBERS := [?]StdMemberInfo{
 	{"pid", false, "", "Int", "def pid: Int", "Operating system process ID of the spawned child."},
-	{"wait", true, "()", "Result[ProcessResult, IoError]", "def wait(): Result[ProcessResult, IoError]", "Waits for child exit and collects remaining output."},
+	{"stdin", false, "", "File", "def stdin: File", "Writable File pipe connected to the child's standard input."},
+	{"stdout", false, "", "File", "def stdout: File", "Readable File pipe connected to the child's standard output."},
+	{"stderr", false, "", "File", "def stderr: File", "Readable File pipe connected to the child's standard error."},
+	{"hasExited", false, "", "Boolean", "def hasExited: Boolean", "Non-blockingly checks whether the child process has exited."},
+	{"communicate", true, "(input: String | Bytes = \"\", timeoutMs: Int = -1)", "Result[ProcessResult, IoError]", "def communicate(input: String | Bytes = \"\", timeoutMs: Int = -1): Result[ProcessResult, IoError]", "Streams input to stdin while non-blockingly draining stdout and stderr without deadlocking, then waits for exit."},
+	{"poll", true, "(timeoutMs: Int = 0)", "Result[List[String], IoError]", "def poll(timeoutMs: Int = 0): Result[List[String], IoError]", "Polls child stdout and stderr pipes up to timeoutMs and returns ready stream names (\"stdout\", \"stderr\")."},
+	{"sendSignal", true, "(sig: String | Int)", "Result[Unit, IoError]", "def sendSignal(sig: String | Int): Result[Unit, IoError]", "Sends an OS signal (e.g. \"SIGINT\", \"SIGTERM\", \"SIGUSR1\") to the child process."},
+	{"wait", true, "()", "Result[Int, IoError]", "def wait(): Result[Int, IoError]", "Closes stdin if open and waits for child exit code."},
 	{"tryWait", true, "()", "Result[Option[Int], IoError]", "def tryWait(): Result[Option[Int], IoError]", "Polls child exit code without blocking."},
-	{"kill", true, "()", "Result[Unit, IoError]", "def kill(): Result[Unit, IoError]", "Terminates the child process."},
-	{"writeStdin", true, "(data: String)", "Result[Int, IoError]", "def writeStdin(data: String): Result[Int, IoError]", "Writes UTF-8 text to the child's piped stdin."},
-	{"closeStdin", true, "()", "Result[Unit, IoError]", "def closeStdin(): Result[Unit, IoError]", "Closes the child's piped stdin stream."},
-	{"readStdoutLine", true, "()", "Result[Option[String], IoError]", "def readStdoutLine(): Result[Option[String], IoError]", "Reads one line from the child's piped stdout."},
+	{"kill", true, "()", "Result[Unit, IoError]", "def kill(): Result[Unit, IoError]", "Forcibly kills the child process."},
+	{"terminate", true, "()", "Result[Unit, IoError]", "def terminate(): Result[Unit, IoError]", "Gracefully terminates the child process."},
 }
 
 NUMERIC_INSTANCE_MEMBERS := [?]StdMemberInfo{
@@ -937,6 +965,97 @@ HTTP_RESPONSE_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"json", true, "()", "Result[Json, String]", "def json(): Result[Json, String]", "Parses response body as an RFC 8259 Json document."},
 }
 
+TASK_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"spawn", true, "(fn: () => T)", "Future[T]", "def spawn[T](fn: () => T): Future[T]", "Spawns fn() on an isolated OS worker-VM thread and returns a Future[T]."},
+	{"resolved", true, "(value: T)", "Future[T]", "def resolved[T](value: T): Future[T]", "Wraps an already-computed value in a completed Future[T]."},
+	{"all", true, "(futures: Seq[Future[T]])", "List[T]", "def all[T](futures: Seq[Future[T]]): List[T]", "Awaits all futures in order and returns List[T]."},
+	{"firstCompleted", true, "(futures: Seq[Future[T]], timeoutMs: Int = -1)", "Option[(Int, T)]", "def firstCompleted[T](futures: Seq[Future[T]], timeoutMs: Int = -1): Option[(Int, T)]", "Waits up to timeoutMs for the first future to complete, returning Some((index, value)) or None."},
+	{"race", true, "(futures: Seq[Future[T]])", "T", "def race[T](futures: Seq[Future[T]]): T", "Returns the value of the first future in futures to complete."},
+	{"parMap", true, "(items: Seq[A], fn: A => B, workers: Int = Sys.cpuCount)", "List[B]", "def parMap[A, B](items: Seq[A], fn: A => B, workers: Int = Sys.cpuCount): List[B]", "Maps fn across items in parallel using work-stealing worker-VM threads, preserving order."},
+	{"parForeach", true, "(items: Seq[A], fn: A => Unit, workers: Int = Sys.cpuCount)", "Unit", "def parForeach[A](items: Seq[A], fn: A => Unit, workers: Int = Sys.cpuCount): Unit", "Executes fn across items in parallel across worker-VM threads."},
+	{"sleep", true, "(ms: Int)", "Unit", "def sleep(ms: Int): Unit", "Sleeps the calling thread for ms milliseconds."},
+	{"yieldNow", true, "()", "Unit", "def yieldNow(): Unit", "Yields the calling OS thread time slice."},
+}
+
+FUTURE_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"await", true, "()", "T", "def await(): T", "Blocks until the worker completes and returns its result."},
+	{"get", true, "()", "T", "def get(): T", "Alias for await()."},
+	{"awaitResult", true, "()", "Result[T, String]", "def awaitResult(): Result[T, String]", "Awaits completion and returns Ok(value) or Err(message)."},
+	{"awaitTimeout", true, "(timeoutMs: Int)", "Option[T]", "def awaitTimeout(timeoutMs: Int): Option[T]", "Waits up to timeoutMs ms and returns Some(value) if completed, or None."},
+	{"poll", true, "()", "Option[T]", "def poll(): Option[T]", "Non-blockingly returns Some(value) if completed, or None."},
+	{"isDone", false, "", "Boolean", "def isDone: Boolean", "True if the worker computation has finished."},
+}
+
+CHANNEL_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"unbounded", true, "()", "Channel[T]", "def unbounded[T](): Channel[T]", "Creates an unbounded MPMC FIFO Channel[T]."},
+	{"bounded", true, "(capacity: Int)", "Channel[T]", "def bounded[T](capacity: Int): Channel[T]", "Creates a bounded MPMC Channel[T] (capacity == 0 creates a synchronous rendezvous channel)."},
+	{"rendezvous", true, "()", "Channel[T]", "def rendezvous[T](): Channel[T]", "Creates a zero-buffer synchronous handoff Channel[T]."},
+	{"select", true, "(channels: Seq[Channel[T]], timeoutMs: Int = -1)", "Option[(Int, T)]", "def select[T](channels: Seq[Channel[T]], timeoutMs: Int = -1): Option[(Int, T)]", "Waits up to timeoutMs for any channel in channels to yield a message, returning Some((channelIndex, value)) or None."},
+}
+
+CHANNEL_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"send", true, "(value: T)", "Result[Unit, String]", "def send(value: T): Result[Unit, String]", "Sends value into the channel (blocking if bounded & full), returning Err if closed."},
+	{"trySend", true, "(value: T)", "Boolean", "def trySend(value: T): Boolean", "Non-blockingly enqueues value if capacity/receiver is immediately available."},
+	{"sendTimeout", true, "(value: T, timeoutMs: Int)", "Boolean", "def sendTimeout(value: T, timeoutMs: Int): Boolean", "Attempts to send value within timeoutMs ms."},
+	{"recv", true, "()", "Option[T]", "def recv(): Option[T]", "Blocks for the next message, returning Some(value) or None once closed and drained."},
+	{"tryRecv", true, "()", "Option[T]", "def tryRecv(): Option[T]", "Non-blockingly dequeues Some(value) if immediately available, or None."},
+	{"recvTimeout", true, "(timeoutMs: Int)", "Option[T]", "def recvTimeout(timeoutMs: Int): Option[T]", "Waits up to timeoutMs ms for a message, returning Some(value) or None."},
+	{"drain", true, "()", "List[T]", "def drain(): List[T]", "Non-blockingly drains all currently queued items into a List[T]."},
+	{"close", true, "()", "Unit", "def close(): Unit", "Closes the channel and wakes all waiting senders, receivers, and Channel.select calls."},
+	{"isClosed", false, "", "Boolean", "def isClosed: Boolean", "True if close() has been called on this channel."},
+	{"size", false, "", "Int", "def size: Int", "Number of items currently buffered in this channel."},
+	{"capacity", false, "", "Int", "def capacity: Int", "Channel buffer capacity (-1 for unbounded, 0 for rendezvous)."},
+	{"iterator", false, "", "Iterator[T]", "def iterator: Iterator[T]", "Lazy Iterator[T] receiving messages until the channel is closed and empty."},
+}
+
+MUTEX_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"new", true, "()", "Mutex", "def new(): Mutex", "Creates a new unlocked Mutex."},
+}
+
+MUTEX_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"lock", true, "()", "Unit", "def lock(): Unit", "Acquires the mutex lock, blocking until available."},
+	{"tryLock", true, "()", "Boolean", "def tryLock(): Boolean", "Attempts to acquire the lock without blocking."},
+	{"unlock", true, "()", "Unit", "def unlock(): Unit", "Releases the mutex lock."},
+	{"withLock", true, "(fn: () => T)", "T", "def withLock[T](fn: () => T): T", "Acquires the lock, executes fn(), and guarantees unlock on return."},
+}
+
+ATOMIC_INT_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"new", true, "(initial: Int = 0)", "AtomicInt", "def new(initial: Int = 0): AtomicInt", "Creates a 64-bit AtomicInt initialized to initial."},
+}
+
+ATOMIC_INT_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"get", true, "()", "Int", "def get(): Int", "Atomically loads the current 64-bit integer value."},
+	{"value", false, "", "Int", "def value: Int", "Atomically loads the current 64-bit integer value."},
+	{"set", true, "(next: Int)", "Unit", "def set(next: Int): Unit", "Atomically stores next."},
+	{"getAndSet", true, "(next: Int)", "Int", "def getAndSet(next: Int): Int", "Atomically swaps next in and returns the previous value."},
+	{"addAndGet", true, "(delta: Int)", "Int", "def addAndGet(delta: Int): Int", "Atomically adds delta and returns the updated value."},
+	{"getAndAdd", true, "(delta: Int)", "Int", "def getAndAdd(delta: Int): Int", "Atomically adds delta and returns the previous value."},
+	{"incrementAndGet", true, "()", "Int", "def incrementAndGet(): Int", "Atomically increments by 1 and returns the updated value."},
+	{"decrementAndGet", true, "()", "Int", "def decrementAndGet(): Int", "Atomically decrements by 1 and returns the updated value."},
+	{"compareAndSwap", true, "(expected: Int, next: Int)", "Boolean", "def compareAndSwap(expected: Int, next: Int): Boolean", "Atomically sets value to next iff current value == expected."},
+}
+
+POLL_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"readable", true, "(handles: Seq[Any], timeoutMs: Int = -1)", "Result[List[Int], IoError]", "def readable(handles: Seq[Any], timeoutMs: Int = -1): Result[List[Int], IoError]", "Polls File pipes and TcpStream / TcpListener / UdpSocket handles up to timeoutMs and returns 0-based indices ready for reading."},
+	{"writable", true, "(handles: Seq[Any], timeoutMs: Int = -1)", "Result[List[Int], IoError]", "def writable(handles: Seq[Any], timeoutMs: Int = -1): Result[List[Int], IoError]", "Polls File pipes and network sockets up to timeoutMs and returns 0-based indices ready for writing."},
+}
+
+SIGNAL_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"on", true, "(sig: String, handler: String => Unit)", "Result[Unit, IoError]", "def on(sig: String, handler: String => Unit): Result[Unit, IoError]", "Installs a main-VM safe-point callback for OS signal sig (e.g. \"SIGINT\", \"SIGTERM\", \"SIGUSR1\")."},
+	{"trap", true, "(sigs: String | Seq[String])", "Result[Unit, IoError]", "def trap(sigs: String | Seq[String]): Result[Unit, IoError]", "Traps one or more OS signals for synchronous polling via Signal.poll / Signal.wait / Signal.isInterrupted."},
+	{"ignore", true, "(sig: String)", "Result[Unit, IoError]", "def ignore(sig: String): Result[Unit, IoError]", "Ignores OS signal sig (SIG_IGN)."},
+	{"reset", true, "(sig: String)", "Result[Unit, IoError]", "def reset(sig: String): Result[Unit, IoError]", "Restores default OS disposition (SIG_DFL) for sig."},
+	{"resetAll", true, "()", "Unit", "def resetAll(): Unit", "Restores default disposition for all trapped signals and clears pending state."},
+	{"clear", true, "()", "Unit", "def clear(): Unit", "Clears pending unread signal deliveries and resets isInterrupted."},
+	{"poll", true, "()", "Option[String]", "def poll(): Option[String]", "Consumes and returns the next pending trapped signal name, or None."},
+	{"wait", true, "(timeoutMs: Int = -1)", "Option[String]", "def wait(timeoutMs: Int = -1): Option[String]", "Waits up to timeoutMs ms for a trapped signal and returns Some(name) or None."},
+	{"hasPending", true, "(sig: String = \"\")", "Boolean", "def hasPending(sig: String = \"\"): Boolean", "Checks whether any (or a specific) trapped signal is currently pending."},
+	{"isInterrupted", false, "", "Boolean", "def isInterrupted: Boolean", "True if a trapped SIGINT or SIGTERM has been received."},
+	{"count", true, "(sig: String)", "Int", "def count(sig: String): Int", "Total number of times sig has been delivered since trapped."},
+	{"send", true, "(pid: Int, sig: String | Int)", "Result[Unit, IoError]", "def send(pid: Int, sig: String | Int): Result[Unit, IoError]", "Sends OS signal sig to process pid."},
+	{"raise", true, "(sig: String | Int)", "Result[Unit, IoError]", "def raise(sig: String | Int): Result[Unit, IoError]", "Sends OS signal sig to the current process."},
+}
+
 lookup_stdlib_module_doc :: proc(mod_name: string) -> (StdModuleDoc, bool) {
 	for m in STDLIB_MODULE_DOCS {
 		if m.name == mod_name {
@@ -966,6 +1085,12 @@ get_stdlib_module_members :: proc(mod_name: string) -> []StdMemberInfo {
 	case "Cli", "Args":   return CLI_MODULE_MEMBERS[:]
 	case "Net":           return NET_MODULE_MEMBERS[:]
 	case "Http":          return HTTP_MODULE_MEMBERS[:]
+	case "Task", "Future": return TASK_MODULE_MEMBERS[:]
+	case "Channel":       return CHANNEL_MODULE_MEMBERS[:]
+	case "Mutex":         return MUTEX_MODULE_MEMBERS[:]
+	case "AtomicInt":     return ATOMIC_INT_MODULE_MEMBERS[:]
+	case "Poll":          return POLL_MODULE_MEMBERS[:]
+	case "Signal":        return SIGNAL_MODULE_MEMBERS[:]
 	case "Regex":         return REGEX_MODULE_MEMBERS[:]
 	case "Bytes":         return BYTES_MODULE_MEMBERS[:]
 	case "StringBuilder": return STRING_BUILDER_MODULE_MEMBERS[:]
@@ -1034,6 +1159,14 @@ get_stdlib_instance_members :: proc(type_head: string) -> []StdMemberInfo {
 		return UDP_SOCKET_INSTANCE_MEMBERS[:]
 	case "HttpResponse":
 		return HTTP_RESPONSE_INSTANCE_MEMBERS[:]
+	case "Future", "Task":
+		return FUTURE_INSTANCE_MEMBERS[:]
+	case "Channel":
+		return CHANNEL_INSTANCE_MEMBERS[:]
+	case "Mutex":
+		return MUTEX_INSTANCE_MEMBERS[:]
+	case "AtomicInt":
+		return ATOMIC_INT_INSTANCE_MEMBERS[:]
 	case "ProcessResult":
 		return PROCESS_RESULT_MEMBERS[:]
 	case "ChildProcess":

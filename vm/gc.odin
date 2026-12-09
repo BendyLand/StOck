@@ -100,6 +100,12 @@ free_heap_object :: proc(obj: heap.Object) {
 		delete(x.peer_addr)
 		delete(x.rx_buf)
 		free(x)
+	case ^heap.ConcurrentHandle:
+		if x.release_fn != nil && x.ptr != nil {
+			x.release_fn(x.ptr)
+			x.ptr = nil
+		}
+		free(x)
 	}
 }
 
@@ -232,9 +238,12 @@ collect_garbage :: proc(vm: ^VM) {
 		}
 	}
 
-	// 4. Roots: native temporary callback roots
+	// 4. Roots: native temporary callback roots & registered OS signal handlers
 	for tr in vm.temp_roots {
 		mark_data(vm, tr, marked, &vm.gc_worklist)
+	}
+	for sh in vm.signal_handlers {
+		mark_data(vm, sh, marked, &vm.gc_worklist)
 	}
 
 	// 5. Trace reachable object graph iteratively
@@ -272,7 +281,7 @@ collect_garbage :: proc(vm: ^VM) {
 			for el in x.elems {
 				mark_data(vm, el, marked, &vm.gc_worklist)
 			}
-		case ^heap.StringBuilder, ^heap.Regex, ^heap.FileHandle, ^heap.NetSocket:
+		case ^heap.StringBuilder, ^heap.Regex, ^heap.FileHandle, ^heap.NetSocket, ^heap.ConcurrentHandle:
 			// Leaf native buffers / handles
 		case ^heap.ChildProcess:
 			mark_data(vm, x.stdin_ref, marked, &vm.gc_worklist)

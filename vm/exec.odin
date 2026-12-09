@@ -456,7 +456,13 @@ exec_vm_until :: proc(
 			}
 
 		case u8(ops.OpCode.Jump):
-			vm.pc = int(di.int_op)
+			target_pc := int(di.int_op)
+			if target_pc <= vm.pc && has_pending_vm_signals(vm) {
+				vm.pc = target_pc
+				dispatch_pending_vm_signals(vm, allocator)
+				continue
+			}
+			vm.pc = target_pc
 			continue
 
 		case u8(ops.OpCode.JumpIf):

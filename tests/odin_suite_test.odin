@@ -1506,3 +1506,86 @@ import "cfgpkg"
 
 	testing.expect_value(t, out, "db.internal:5432:8")
 }
+
+// ============================================================================
+// 21. Section 3: Concurrency, Channels, Non-Blocking Poll & Signals Leak Check
+// ============================================================================
+
+@(test)
+test_section3_concurrency_channels_poll_and_signals_leak_free :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	app_st, _ := filepath.join({h.tmp_dir, "main.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(app_st, `import std.concurrent.{Task, Channel, Poll}
+import std.sync.{Mutex, AtomicInt}
+import std.signal.Signal
+import std.os.Sys
+
+case class Msg(id: Int, text: String)
+
+@main def run(): Unit =
+	val counter = AtomicInt(0)
+	val mtx = Mutex()
+	val ch = Channel.bounded[Msg](4)
+
+	val prod1 = Task.spawn(() => {
+		for i <- 1 to 10 do
+			val _ = ch.send(Msg(i, s"p1-$i"))
+		10
+	})
+	val prod2 = Task.spawn(() => {
+		for i <- 11 to 20 do
+			val _ = ch.send(Msg(i, s"p2-$i"))
+		10
+	})
+	val _ = Task.spawn(() => {
+		val _ = prod1.await()
+		val _ = prod2.await()
+		ch.close()
+	})
+
+	var sumIds = 0
+	for m <- ch do
+		mtx.withLock(() => {
+			val _ = counter.addAndGet(m.id)
+		})
+		sumIds = sumIds + m.id
+
+	val mapped = Task.parMap(List(1, 2, 3, 4, 5, 6), x => x * 10, 3)
+
+	val sigCh = Channel.unbounded[String]()
+	if Sys.os() != "windows" then
+		val _ = Signal.on("SIGUSR1", s => { val _ = sigCh.send(s) })
+		val _ = Signal.send(Sys.pid(), "SIGUSR1")
+		Signal.resetAll()
+	else
+		val _ = sigCh.send("SIGUSR1")
+	sigCh.close()
+	val sigList = (for s <- sigCh yield s)
+
+	println(s"${counter.get()}|$sumIds|${mapped.sum}|${sigList.mkString(",")}")
+`)
+
+	snap := compile.analyze_entry_for_lsp(app_st, h.alloc)
+	if diags, has_d := snap.diagnostics[app_st]; has_d {
+		testing.expectf(t, len(diags) == 0, "Expected 0 LSP diagnostics in Section 3 test, got: %v", diags)
+	}
+
+	bundle := compile.load_or_compile_target(app_st, h.alloc)
+	defer delete(bundle.methods)
+
+	state := vm.VM{
+		program               = bundle.bytecode,
+		methods               = bundle.methods,
+		const_pool            = bundle.consts,
+		capture_stdout        = true,
+		keep_alive_after_halt = true,
+	}
+	vm.run_vm(&state, h.alloc)
+	out := strings.trim_space(string(state.captured_stdout[:]))
+	state.keep_alive_after_halt = false
+	vm.destroy_vm_state(&state)
+
+	testing.expect_value(t, out, "210|210|210|SIGUSR1")
+}

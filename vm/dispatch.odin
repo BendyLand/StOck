@@ -39,6 +39,14 @@ dispatch_builtin_module_call_value :: proc(
 		return handle_ulong_module_invoke(vm, "apply", arity, allocator), true
 	case "Json#Module":
 		return handle_json_module_invoke(vm, "from", arity, allocator), true
+	case "Task#Module", "Future#Module":
+		return handle_task_or_future_module_invoke(vm, tag, "apply", arity, allocator), true
+	case "Channel#Module":
+		return handle_channel_module_invoke(vm, "apply", arity, allocator), true
+	case "Mutex#Module":
+		return handle_mutex_module_invoke(vm, "apply", arity, allocator), true
+	case "AtomicInt#Module":
+		return handle_atomic_int_module_invoke(vm, "apply", arity, allocator), true
 	}
 	return false, false
 }
@@ -105,6 +113,10 @@ dispatch_builtin_module_get_member :: proc(
 		return handle_net_module_get_member(vm, member), true
 	case "Http#Module":
 		return handle_http_module_get_member(vm, member), true
+	case "Task#Module", "Future#Module", "Channel#Module", "Mutex#Module", "AtomicInt#Module", "Poll#Module":
+		return handle_concurrent_module_get_member(vm, tag, member), true
+	case "Signal#Module":
+		return handle_signal_module_get_member(vm, member, allocator), true
 	case "Assert#Module":
 		return handle_assert_module_get_member(vm, member), true
 	case "IoError#Module", "NetError#Module":
@@ -183,6 +195,18 @@ dispatch_builtin_module_invoke :: proc(
 		return handle_net_module_invoke(vm, method_name, arity, allocator), true
 	case "Http#Module":
 		return handle_http_module_invoke(vm, method_name, arity, allocator), true
+	case "Task#Module", "Future#Module":
+		return handle_task_or_future_module_invoke(vm, tag, method_name, arity, allocator), true
+	case "Channel#Module":
+		return handle_channel_module_invoke(vm, method_name, arity, allocator), true
+	case "Mutex#Module":
+		return handle_mutex_module_invoke(vm, method_name, arity, allocator), true
+	case "AtomicInt#Module":
+		return handle_atomic_int_module_invoke(vm, method_name, arity, allocator), true
+	case "Poll#Module":
+		return handle_poll_module_invoke(vm, method_name, arity, allocator), true
+	case "Signal#Module":
+		return handle_signal_module_invoke(vm, method_name, arity, allocator), true
 	case "Assert#Module":
 		return handle_assert_module_invoke(vm, method_name, arity, allocator), true
 	case "IoError#Module", "NetError#Module":
@@ -370,6 +394,14 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 			return false
 		case ^heap.Iterator:
 			return expected == "Iterator" || expected == "View"
+		case ^heap.ConcurrentHandle:
+			switch x.kind {
+			case .Future:    return expected == "Future" || expected == "Task"
+			case .Channel:   return expected == "Channel"
+			case .Mutex:     return expected == "Mutex"
+			case .AtomicInt: return expected == "AtomicInt"
+			}
+			return false
 		case ^heap.Map:
 			if expected == "MutableMap" do return x.is_mutable
 			return expected == "Map"
@@ -746,6 +778,13 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				return false
 			}
 			fmt.eprintfln("Unknown NetSocket member: %s", member)
+			vm_fatal_exit(vm)
+		case ^heap.ConcurrentHandle:
+			if val_ch, ok_ch := eval_concurrent_handle_property(vm, receiver, x, member, allocator); ok_ch {
+				push(vm, val_ch)
+				return false
+			}
+			fmt.eprintfln("Unknown %v member: %s", x.kind, member)
 			vm_fatal_exit(vm)
 		case ^heap.Struct:
 			if x.type_name == "Duration" {
@@ -1156,6 +1195,15 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 
 		case ^heap.NetSocket:
 			return handle_net_socket_invoke(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.ConcurrentHandle:
+			if x.kind == .Channel && arity == 0 && (method_name == "iterator" || method_name == "view") {
+				_ = pop(vm, allocator)
+				it_r, _ := to_iterator_data(vm, receiver, allocator)
+				push(vm, it_r)
+				return false
+			}
+			return handle_concurrent_handle_invoke(vm, receiver, x, method_name, arity, allocator)
 		}
 	}
 

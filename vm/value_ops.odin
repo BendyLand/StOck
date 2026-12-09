@@ -127,6 +127,8 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 				return acc
 			}
 			return mix_u64(transmute(u64)id)
+		case ^heap.ConcurrentHandle:
+			return mix_u64(u64(uintptr(x.ptr)))
 		case ^heap.Array, ^heap.ArrayBuffer, ^heap.Deque, ^heap.PriorityQueue,
 		     ^heap.StringBuilder, ^heap.Regex, ^heap.FileHandle, ^heap.ChildProcess,
 		     ^heap.Closure, ^heap.Cell, ^heap.Iterator, ^heap.NetSocket:
@@ -418,6 +420,11 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 		}
 		ba, is_ba := obj_a.(^heap.Bytes)
 		bb, is_bb := obj_b.(^heap.Bytes)
+		ca, is_ca := obj_a.(^heap.ConcurrentHandle)
+		cb, is_cb := obj_b.(^heap.ConcurrentHandle)
+		if is_ca && is_cb {
+			return ca.kind == cb.kind && ca.ptr == cb.ptr
+		}
 		if is_ba && is_bb {
 			if len(ba) != len(bb) {
 				return false
@@ -836,6 +843,18 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 			}
 			state_s := "closed" if x.closed else "open"
 			fmt.sbprintf(b, "%s(%s:%d, %s)", label, x.local_addr, x.local_port, state_s)
+			return
+		case ^heap.ConcurrentHandle:
+			if x.format_fn != nil && x.ptr != nil {
+				x.format_fn(x.ptr, b)
+				return
+			}
+			switch x.kind {
+			case .Future:    strings.write_string(b, "Future(...)")
+			case .Channel:   strings.write_string(b, "Channel(...)")
+			case .Mutex:     strings.write_string(b, "Mutex")
+			case .AtomicInt: strings.write_string(b, "AtomicInt(...)")
+			}
 			return
 		}
 	}

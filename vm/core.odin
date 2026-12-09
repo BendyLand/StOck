@@ -155,6 +155,9 @@ CallFrame :: struct {
 }
 
 ExecUntilProc :: #type proc(vm: ^VM, target_frame_depth: int, stop_pc: int, allocator: mem.Allocator)
+InitWorkerProc :: #type proc(worker: ^VM, parent: ^VM)
+DestroyWorkerProc :: #type proc(worker: ^VM)
+ReleaseFutureProc :: #type proc(ptr: rawptr, join_before_release: bool)
 
 VM :: struct {
 	program:               ^[dynamic]^inst.Instruction,
@@ -162,6 +165,8 @@ VM :: struct {
 	const_pool:            []heap.ConstEntry,
 	comptime_mode:         bool,
 	comptime_aborted:      bool,
+	is_worker:             bool,
+	in_signal_handler:     bool,
 	comptime_step_limit:   int,
 	executed_steps:        int,
 	effective_step_limit:  int,
@@ -203,6 +208,11 @@ VM :: struct {
 	gc_worklist:           [dynamic]i64,
 	decoded:               []DecodedInst,
 	exec_until_fn:         ExecUntilProc,
+	init_worker_fn:        InitWorkerProc,
+	destroy_worker_fn:     DestroyWorkerProc,
+	release_future_fn:     ReleaseFutureProc,
+	spawned_futures:       [dynamic]rawptr,
+	signal_handlers:       [64]types.Data,
 	profile_vm:            bool,
 	gc_runs:               i64,
 	gc_ns:                 i64,

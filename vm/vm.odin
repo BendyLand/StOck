@@ -16,8 +16,14 @@ import "../types"
 // Top-Level VM Lifecycle, Execution Entrypoint & `@test` Suite Runner
 // ============================================================================
 
+init_worker_vm :: proc(worker: ^VM, parent: ^VM) {
+	init_vm_core(worker)
+}
+
 init_vm_core :: proc(vm: ^VM) {
 	vm.exec_until_fn = exec_vm_until
+	vm.init_worker_fn = init_worker_vm
+	vm.destroy_worker_fn = destroy_vm_state
 	vm.stack = make([dynamic]types.Data, 0, 64)
 	vm.memory = make([dynamic]types.Data, 0, 64)
 	vm.symbols = make(map[string]int)
@@ -47,6 +53,15 @@ init_vm_core :: proc(vm: ^VM) {
 }
 
 destroy_vm_state :: proc(vm: ^VM) {
+	if len(vm.spawned_futures) > 0 {
+		if vm.release_future_fn != nil {
+			for fptr in vm.spawned_futures {
+				vm.release_future_fn(fptr, true)
+			}
+		}
+		delete(vm.spawned_futures)
+		vm.spawned_futures = {}
+	}
 	destroy_vm_io(vm)
 	if !vm.keep_alive_after_halt {
 		delete(vm.captured_stdout)
@@ -141,6 +156,7 @@ run_vm :: proc(vm: ^VM, allocator: mem.Allocator) {
 	vm.effective_step_limit = vm.comptime_step_limit if vm.comptime_step_limit > 0 else 2_000_000
 
 	exec_vm_until(vm, 0, len(vm.program), allocator)
+	dispatch_pending_vm_signals(vm, allocator)
 }
 
 // ============================================================================
@@ -211,6 +227,7 @@ run_single_discovered_test :: proc(
 	init_vm_core(&state)
 
 	defer {
+		signal_reset_all_for_vm(&state)
 		state.keep_alive_after_halt = false
 		destroy_vm_state(&state)
 	}
@@ -238,6 +255,7 @@ run_single_discovered_test :: proc(
 	push_call_frame(&state, sentinel_pc)
 	state.pc = tc.pc
 	exec_vm_until(&state, target_depth, sentinel_pc, alloc)
+	dispatch_pending_vm_signals(&state, alloc)
 
 	if len(state.frames) > target_depth {
 		state.locals_top = state.frames[target_depth].locals_base

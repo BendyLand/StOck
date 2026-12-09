@@ -404,7 +404,10 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		switch name {
 		case "args", "exit", "env", "envOrElse", "envMap", "setEnv", "unsetEnv",
 		     "cwd", "chdir", "homeDir", "tempDir", "exePath",
-		     "os", "arch", "cpuCount", "pid", "ppid":
+		     "os", "arch", "cpuCount", "pid", "ppid",
+		     "isInterrupted", "onSignal", "trapSignal", "trapSignals", "ignoreSignal",
+		     "resetSignal", "resetAllSignals", "clearSignals", "pollSignal", "waitSignal",
+		     "hasSignal", "sendSignal":
 			return true
 		}
 	case "Process#Module":
@@ -496,6 +499,38 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		case "get", "delete", "head", "post", "put", "patch", "postJson", "putJson", "request":
 			return true
 		}
+	case "Task#Module", "Future#Module":
+		switch name {
+		case "spawn", "apply", "resolved", "successful", "all", "firstCompleted", "race",
+		     "parMap", "parForeach", "sleep", "yieldNow":
+			return true
+		}
+	case "Channel#Module":
+		switch name {
+		case "apply", "new", "unbounded", "bounded", "rendezvous", "select":
+			return true
+		}
+	case "Mutex#Module":
+		switch name {
+		case "apply", "new":
+			return true
+		}
+	case "AtomicInt#Module":
+		switch name {
+		case "apply", "new":
+			return true
+		}
+	case "Poll#Module":
+		switch name {
+		case "readable", "writable":
+			return true
+		}
+	case "Signal#Module":
+		switch name {
+		case "on", "handle", "trap", "ignore", "reset", "resetAll", "clear", "clearPending",
+		     "poll", "wait", "hasPending", "isInterrupted", "count", "send", "kill", "raise":
+			return true
+		}
 	case "List#Module", "Array#Module":
 		switch name {
 		case "empty", "of", "apply", "fill", "range", "fromSeq", "fromList":
@@ -564,6 +599,13 @@ resolve_stdlib_module_handle :: proc(fs: ^FuncScope, name: string) -> (string, b
 	case "Cli":           return "Cli#Module", true
 	case "Net":           return "Net#Module", true
 	case "Http":          return "Http#Module", true
+	case "Task":          return "Task#Module", true
+	case "Future":        return "Future#Module", true
+	case "Channel":       return "Channel#Module", true
+	case "Mutex":         return "Mutex#Module", true
+	case "AtomicInt":     return "AtomicInt#Module", true
+	case "Poll":          return "Poll#Module", true
+	case "Signal":        return "Signal#Module", true
 	case "Assert":        return "Assert#Module", true
 	case "IoError":       return "IoError#Module", true
 	case "NetError":      return "NetError#Module", true
@@ -766,6 +808,7 @@ resolve_is_type_descriptor :: proc(c: ^StCompiler, fs: ^FuncScope, t: ^ast.StTyp
 		     "Bytes", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet",
 		     "Iterator", "Range", "StringBuilder", "Regex", "RegexMatch", "DateTime", "Duration", "File",
 		     "ParsedUrl", "Json", "CliSpec", "ParsedArgs", "TcpStream", "TcpListener", "UdpSocket", "HttpResponse",
+		     "Future", "Task", "Channel", "Mutex", "AtomicInt",
 		     "StdIn", "StdOut", "StdErr", "Console", "IO", "Math":
 			return x.Name
 		case "View":
@@ -1330,7 +1373,8 @@ canonical_extension_head :: proc(
 		     "Map", "MutableMap", "Set", "MutableSet", "StringBuilder", "Regex", "RegexMatch",
 		     "File", "SeekFrom", "FileStat", "DirEntry", "ProcessResult", "ChildProcess",
 		     "DateTime", "Duration", "ParsedUrl", "Json", "CliSpec", "ParsedArgs",
-		     "TcpStream", "TcpListener", "UdpSocket", "HttpResponse":
+		     "TcpStream", "TcpListener", "UdpSocket", "HttpResponse",
+		     "Future", "Task", "Channel", "Mutex", "AtomicInt", "Poll", "Signal":
 			return x.Name
 		}
 		tmp_fs := FuncScope{pkg_id = pkg_id, file_imports = file_imports}

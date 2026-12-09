@@ -1289,9 +1289,10 @@
             <li class="sub"><a href="#fs-module-methods"><code>Fs</code> Operations</a></li>
             <li class="sub"><a href="#file-handle-methods"><code>File</code> Handle</a></li>
             <li><a href="#mod-stdio"><code>StdIn</code>, <code>StdOut</code>, <code>Console</code> <span class="nav-pkg">std.io</span></a></li>
-            <li><a href="#mod-sys"><code>Sys</code> <span class="nav-pkg">std.os</span></a></li>
+            <li><a href="#mod-sys"><code>Sys</code> &amp; <code>Signal</code> <span class="nav-pkg">std.os</span></a></li>
             <li><a href="#mod-cli"><code>Cli</code> &amp; <code>Args</code> <span class="nav-pkg">std.cli</span></a></li>
             <li><a href="#mod-process"><code>Process</code> <span class="nav-pkg">std.process</span></a></li>
+            <li><a href="#mod-concurrent"><code>Task</code>, <code>Channel</code> &amp; <code>Poll</code> <span class="nav-pkg">concurrent</span></a></li>
             <li><a href="#mod-net"><code>Net</code> &amp; <code>Http</code> <span class="nav-pkg">std.net</span></a></li>
             <li><a href="#mod-time"><code>Time</code>, <code>DateTime</code> &amp; <code>Duration</code> <span class="nav-pkg">std.time</span></a></li>
             <li><a href="#mod-crypto"><code>Crypto</code> <span class="nav-pkg">std.crypto</span></a></li>
@@ -1846,12 +1847,13 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
           </div>
 
           <div class="cat-card">
-            <h4>Net, CLI, OS, Time, Crypto &amp; Tests</h4>
-            <p>TCP/TLS/UDP, HTTP, CLI specs, subprocesses, calendar math, crypto &amp; <code>@test</code>.</p>
+            <h4>Concurrency, Net, CLI, OS, Time &amp; Crypto</h4>
+            <p>Multi-core Tasks/Channels, non-blocking Poll, OS Signals, TCP/TLS/HTTP, CLI specs, subprocesses &amp; crypto.</p>
             <div class="cat-links">
+              <a class="method-chip" href="#mod-concurrent">Task / Channel / Poll</a>
               <a class="method-chip" href="#mod-net">Net &amp; Http</a>
               <a class="method-chip" href="#mod-cli">Cli &amp; Args</a>
-              <a class="method-chip" href="#mod-sys">Sys</a>
+              <a class="method-chip" href="#mod-sys">Sys &amp; Signal</a>
               <a class="method-chip" href="#mod-process">Process</a>
               <a class="method-chip" href="#mod-time">Time / DateTime / Duration</a>
               <a class="method-chip" href="#mod-crypto">Crypto</a>
@@ -1863,7 +1865,7 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
 
         <!-- Collapsible Full Module Import Table (keeps upfront density low while remaining 1 click away) -->
         <details class="directory-drawer" id="module-directory-drawer">
-          <summary>All 22 Standard Library Import Paths &amp; Comptime Matrix</summary>
+          <summary>All 25 Standard Library Import Paths &amp; Comptime Matrix</summary>
       <section class="doc-section" id="module-index" data-skip-index="true">
         <div class="module-header">
           <div class="module-title-block">
@@ -1958,16 +1960,22 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
                 <td>Filesystem reads/writes, streaming <code>File</code> handles, stat, directory walk, glob, temp files</td>
               </tr>
               <tr>
-                <td><code>std.os</code></td>
-                <td><a href="#mod-sys"><code>Sys</code></a></td>
-                <td><span class="badge badge-runtime">OS / Host</span></td>
-                <td>CLI <code>args</code>, environment variables, working directory, OS/arch/CPU/PID info, <code>exit</code></td>
+                <td><code>std.os</code> / <code>std.signal</code></td>
+                <td><a href="#mod-sys"><code>Sys</code>, <code>Signal</code></a></td>
+                <td><span class="badge badge-runtime">OS / Signals</span></td>
+                <td>CLI <code>args</code>, env vars, working directory, OS/arch/CPU/PID info, <code>SIGINT</code>/<code>SIGTERM</code> signal trapping</td>
               </tr>
               <tr>
                 <td><code>std.process</code></td>
                 <td><a href="#mod-process"><code>Process</code>, <code>ProcessResult</code>, <code>ChildProcess</code></a></td>
                 <td><span class="badge badge-runtime">Subprocesses</span></td>
-                <td>Blocking command execution with stdin/env and spawned piped child processes</td>
+                <td>Blocking command execution and spawned piped child processes with deadlock-free <code>communicate</code> &amp; <code>poll</code></td>
+              </tr>
+              <tr>
+                <td><code>std.concurrent</code> / <code>std.sync</code></td>
+                <td><a href="#mod-concurrent"><code>Task</code>, <code>Future</code>, <code>Channel</code>, <code>Poll</code>, <code>Mutex</code>, <code>AtomicInt</code></a></td>
+                <td><span class="badge badge-runtime">Multi-Core &amp; Poll</span></td>
+                <td>Isolated multi-core worker-VM threads, bounded/unbounded/rendezvous channels + <code>select</code>, atomics, mutexes, and non-blocking I/O polling</td>
               </tr>
               <tr>
                 <td><code>std.cli</code></td>
@@ -3087,11 +3095,11 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
             <p class="api-desc">Inspects the handle's path, open mode, and closed state.</p>
           </article>
 
-          <article class="api-card" id="file-read" data-name="File.read / readAll / readString / readLineOpt / readLines / lines" data-module="File" data-aliases="readLineOpt readAll linesIterator">
+          <article class="api-card" id="file-read" data-name="File.read / readAll / readString / readLineOpt / readAvailable / readAvailableString / hasData / isEof / lines" data-module="File" data-aliases="readLine readLineOpt readAll linesIterator hasData readAvailable readAvailableString isEof">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">f.</span><span class="fn-name">read</span>(maxBytes: Int): <span class="fn-ret">Result[Bytes, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readAll</span>(): <span class="fn-ret">Result[Bytes, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readString</span>(): <span class="fn-ret">Result[String, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readLineOpt</span>(): <span class="fn-ret">Result[Option[String], IoError]</span> &nbsp;|&nbsp; <span class="fn-name">lines</span>: <span class="fn-ret">Iterator[String]</span></div>
+              <div class="api-sig"><span class="fn-owner">f.</span><span class="fn-name">read</span>(maxBytes: Int): <span class="fn-ret">Result[Bytes, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readAvailable</span>([maxBytes]) / <span class="fn-name">readAvailableString</span>([maxBytes]) &nbsp;|&nbsp; <span class="fn-name">hasData</span>([timeoutMs = 0]): <span class="fn-ret">Result[Boolean, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">isEof</span>: <span class="fn-ret">Boolean</span> &nbsp;|&nbsp; <span class="fn-name">readLine</span>(): <span class="fn-ret">Result[Option[String], IoError]</span> &nbsp;|&nbsp; <span class="fn-name">lines</span>: <span class="fn-ret">Iterator[String]</span></div>
             </div>
-            <p class="api-desc">Chunked raw byte reading, buffered single-line reading, and lazy <code>O(1)</code>-memory line-by-line streaming via <code>f.lines</code>.</p>
+            <p class="api-desc">Chunked raw byte reading, non-blocking pipe polling &amp; partial reads (<code>hasData</code>, <code>readAvailable</code>, <code>readAvailableString</code>, <code>isEof</code>), buffered single-line reading, and lazy <code>O(1)</code>-memory line streaming via <code>f.lines</code>.</p>
           </article>
 
           <article class="api-card" id="file-write" data-name="File.write / writeLine / printf" data-module="File" data-aliases="writeString println">
@@ -3126,10 +3134,10 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
       <section class="doc-section" id="mod-sys">
         <div class="module-header">
           <div class="module-title-block">
-            <h2><code>Sys</code> <a class="anchor-link" href="#mod-sys">#</a></h2>
-            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.os.{Sys}</code> (also global <code>Sys</code>)</div>
+            <h2><code>Sys</code> &amp; <code>Signal</code> <a class="anchor-link" href="#mod-sys">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.os.{Sys}</code> &middot; <code>import std.signal.{Signal}</code></div>
           </div>
-          <div class="badges"><span class="badge badge-runtime">Host &amp; Environment</span></div>
+          <div class="badges"><span class="badge badge-runtime">Host, Environment &amp; OS Signals</span></div>
         </div>
 
         <div class="api-grid">
@@ -3152,6 +3160,13 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
               <div class="api-sig"><span class="fn-owner">Sys.</span><span class="fn-name">cwd</span>(): <span class="fn-ret">Result[String, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">chdir</span>(dir): <span class="fn-ret">Result[Unit, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">homeDir</span>: <span class="fn-ret">Option[String]</span> &nbsp;|&nbsp; <span class="fn-name">tempDir</span>: <span class="fn-ret">String</span> &nbsp;|&nbsp; <span class="fn-name">exePath</span>() &nbsp;|&nbsp; <span class="fn-name">os</span> / <span class="fn-name">arch</span>: <span class="fn-ret">String</span> &nbsp;|&nbsp; <span class="fn-name">cpuCount</span> / <span class="fn-name">pid</span> / <span class="fn-name">ppid</span>: <span class="fn-ret">Int</span></div>
             </div>
             <p class="api-desc">Queries or changes working directory, resolves user/temp/executable paths, and inspects OS/architecture/CPU/process identifiers.</p>
+          </article>
+
+          <article class="api-card" id="sys-signals" data-name="Signal.on / trap / poll / wait / send / resetAll / Sys.onSignal / trapSignals / isInterrupted" data-module="Signal" data-aliases="SIGINT SIGTERM SIGHUP SIGUSR1 SIGUSR2 onSignal trapSignal trapSignals pollSignal waitSignal sendSignal isInterrupted">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Signal.</span><span class="fn-name">on</span>(sig, fn): <span class="fn-ret">Result[Unit, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">trap</span>(sigs) &nbsp;|&nbsp; <span class="fn-name">poll</span>(): <span class="fn-ret">Option[String]</span> &nbsp;|&nbsp; <span class="fn-name">wait</span>([timeoutMs]): <span class="fn-ret">Option[String]</span> &nbsp;|&nbsp; <span class="fn-name">send</span>(pid, sig) &nbsp;|&nbsp; <span class="fn-owner">Sys.</span><span class="fn-name">isInterrupted</span>: <span class="fn-ret">Boolean</span></div>
+            </div>
+            <p class="api-desc">Async-signal-safe OS signal handling for <code>SIGINT</code>, <code>SIGTERM</code>, <code>SIGHUP</code>, <code>SIGUSR1</code>, <code>SIGUSR2</code>, and more (mirrored on <code>Sys.onSignal</code>, <code>Sys.trapSignals</code>, <code>Sys.pollSignal</code>, <code>Sys.waitSignal</code>, <code>Sys.sendSignal</code>) so CLI tools can run <code>defer</code> cleanup deterministically before exiting.</p>
           </article>
         </div>
       </section>
@@ -3187,11 +3202,47 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
 
         <h3 class="subsection-title">Handle Type <code>ChildProcess</code></h3>
         <div class="api-grid">
-          <article class="api-card" id="childproc-methods" data-name="ChildProcess.pid / stdin / stdout / stderr / wait / tryWait / kill" data-module="ChildProcess" data-aliases="terminate tryWait wait">
+          <article class="api-card" id="childproc-methods" data-name="ChildProcess.pid / stdin / stdout / stderr / communicate / poll / sendSignal / wait / tryWait / kill" data-module="ChildProcess" data-aliases="terminate tryWait wait communicate poll sendSignal hasExited">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">cp.</span><span class="fn-name">pid</span>: <span class="fn-ret">Int</span> &nbsp;|&nbsp; <span class="fn-owner">cp.</span><span class="fn-name">stdin</span> / <span class="fn-name">stdout</span> / <span class="fn-name">stderr</span>: <span class="fn-ret">File</span> &nbsp;|&nbsp; <span class="fn-owner">cp.</span><span class="fn-name">wait</span>(): <span class="fn-ret">Result[Int, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">tryWait</span>(): <span class="fn-ret">Result[Option[Int], IoError]</span> &nbsp;|&nbsp; <span class="fn-name">kill</span>(): <span class="fn-ret">Result[Unit, IoError]</span></div>
+              <div class="api-sig"><span class="fn-owner">cp.</span><span class="fn-name">communicate</span>([input, timeoutMs]): <span class="fn-ret">Result[ProcessResult, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">poll</span>([timeoutMs]): <span class="fn-ret">Result[List[String], IoError]</span> &nbsp;|&nbsp; <span class="fn-name">sendSignal</span>(sig) &nbsp;|&nbsp; <span class="fn-name">stdin</span> / <span class="fn-name">stdout</span> / <span class="fn-name">stderr</span>: <span class="fn-ret">File</span> &nbsp;|&nbsp; <span class="fn-name">wait</span>() / <span class="fn-name">tryWait</span>() / <span class="fn-name">kill</span>()</div>
             </div>
-            <p class="api-desc">Communicates with the child through streaming <a href="#file-handle-methods"><code>File</code></a> pipe handles, polls non-blockingly with <code>tryWait()</code>, blocks until exit with <code>wait()</code>, or terminates with <code>kill()</code>.</p>
+            <p class="api-desc">Streams <code>stdin</code> while non-blockingly multiplexing <code>stdout</code> and <code>stderr</code> via <code>cp.communicate(...)</code> (never deadlocking on chatty processes), polls ready streams with <code>cp.poll()</code> or <code>Poll.readable(List(cp.stdout, cp.stderr))</code>, sends OS signals with <code>cp.sendSignal("SIGINT")</code>, or manages lifecycle with <code>tryWait()</code> / <code>wait()</code> / <code>kill()</code>.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- MODULE: CONCURRENCY, CHANNELS, SYNC & POLL                       -->
+      <!-- ================================================================ -->
+      <section class="doc-section" id="mod-concurrent">
+        <div class="module-header">
+          <div class="module-title-block">
+            <h2><code>Task</code>, <code>Future</code>, <code>Channel</code>, <code>Poll</code>, <code>Mutex</code> &amp; <code>AtomicInt</code> <a class="anchor-link" href="#mod-concurrent">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.concurrent.{Task, Future, Channel, Poll}</code> &middot; <code>import std.sync.{Mutex, AtomicInt}</code></div>
+          </div>
+          <div class="badges"><span class="badge badge-runtime">Multi-Core Threads &amp; Non-Blocking Poll</span></div>
+        </div>
+
+        <div class="api-grid">
+          <article class="api-card" id="concurrent-task-future" data-name="Task.spawn / Task.all / Task.firstCompleted / Task.parMap / Task.parForeach / Future.await / awaitTimeout / awaitResult / isDone" data-module="Task" data-aliases="Future.spawn Future.resolved Future.race parMap parForeach await awaitTimeout isDone">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Task.</span><span class="fn-name">spawn</span>(() =&gt; expr): <span class="fn-ret">Future[T]</span> &nbsp;|&nbsp; <span class="fn-owner">Task.</span><span class="fn-name">parMap</span>(seq, fn[, workers]): <span class="fn-ret">List[B]</span> &nbsp;|&nbsp; <span class="fn-owner">Task.</span><span class="fn-name">all</span>(futures) &nbsp;|&nbsp; <span class="fn-name">firstCompleted</span>(futures[, timeoutMs]) &nbsp;|&nbsp; <span class="fn-owner">f.</span><span class="fn-name">await</span>() / <span class="fn-name">awaitTimeout</span>(ms) / <span class="fn-name">awaitResult</span>()</div>
+            </div>
+            <p class="api-desc">Executes closures in true multi-core parallelism across isolated worker-VM OS threads with deep value/closure marshaling and zero GC lock contention.</p>
+          </article>
+
+          <article class="api-card" id="concurrent-channel" data-name="Channel.unbounded / Channel.bounded / Channel.rendezvous / Channel.select / send / trySend / recv / tryRecv / recvTimeout / close / iterator" data-module="Channel" data-aliases="Channel.select trySend tryRecv recvTimeout rendezvous drain isClosed">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Channel.</span><span class="fn-name">unbounded</span>[T]() / <span class="fn-name">bounded</span>[T](cap) / <span class="fn-name">rendezvous</span>[T]() &nbsp;|&nbsp; <span class="fn-owner">ch.</span><span class="fn-name">send</span>(v) / <span class="fn-name">trySend</span>(v) &nbsp;|&nbsp; <span class="fn-owner">ch.</span><span class="fn-name">recv</span>() / <span class="fn-name">tryRecv</span>() / <span class="fn-name">recvTimeout</span>(ms): <span class="fn-ret">Option[T]</span> &nbsp;|&nbsp; <span class="fn-owner">Channel.</span><span class="fn-name">select</span>(chs[, ms]): <span class="fn-ret">Option[(Int, T)]</span></div>
+            </div>
+            <p class="api-desc">Thread-safe multi-producer multi-consumer channels supporting backpressure, zero-buffer rendezvous handoff, multi-channel <code>Channel.select</code>, and direct <code>for msg &lt;- ch do ...</code> streaming iteration until <code>ch.close()</code>.</p>
+          </article>
+
+          <article class="api-card" id="concurrent-sync-poll" data-name="Poll.readable / Poll.writable / Mutex.withLock / AtomicInt" data-module="Poll" data-aliases="Mutex lock tryLock unlock withLock AtomicInt incrementAndGet addAndGet compareAndSwap Poll.readable Poll.writable">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Poll.</span><span class="fn-name">readable</span>(handles[, timeoutMs]): <span class="fn-ret">Result[List[Int], IoError]</span> &nbsp;|&nbsp; <span class="fn-owner">Mutex</span>().<span class="fn-name">withLock</span>(() =&gt; ...) &nbsp;|&nbsp; <span class="fn-owner">AtomicInt</span>(0).<span class="fn-name">addAndGet</span> / <span class="fn-name">incrementAndGet</span> / <span class="fn-name">compareAndSwap</span></div>
+            </div>
+            <p class="api-desc">Non-blocking I/O multiplexing across any mix of <code>File</code> pipes and <code>TcpStream</code> / <code>TcpListener</code> / <code>UdpSocket</code> handles, plus <code>Mutex</code> and lock-free 64-bit <code>AtomicInt</code> synchronization primitives.</p>
           </article>
         </div>
       </section>

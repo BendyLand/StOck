@@ -135,6 +135,12 @@ to_iterator_data :: proc(vm: ^VM, src: types.Data, allocator: mem.Allocator) -> 
 		it.src = src
 		it.idx = 0
 		return r, true
+	case ^heap.ConcurrentHandle:
+		if x.kind == .Channel {
+			it, r := alloc_iterator_obj(vm, .ChannelRecv)
+			it.src = src
+			return r, true
+		}
 	case ^heap.Variant:
 		if is_res, is_ok := is_result_variant(x.tag); is_res {
 			if !is_ok || len(x.fields) == 0 {
@@ -457,6 +463,19 @@ iter_pull_next :: proc(vm: ^VM, it_ref: types.Data, allocator: mem.Allocator) ->
 			return types.Data{}, false
 		}
 		return types.Data{kind = string, value = line}, true
+
+	case .ChannelRecv:
+		if vm.comptime_mode {
+			vm.comptime_aborted = true
+			return types.Data{}, false
+		}
+		val, ok_ch := channel_recv_for_iter(vm, it.src, allocator)
+		if !ok_ch {
+			it.done = true
+			it.src = types.Data{}
+			return types.Data{}, false
+		}
+		return val, true
 
 	case .WalkDir:
 		if vm.comptime_mode {
