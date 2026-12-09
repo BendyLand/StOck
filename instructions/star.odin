@@ -27,9 +27,11 @@ import "../types"
 // - Method dispatch keys are sorted lexicographically for deterministic output.
 // ============================================================================
 
-STAR_MAGIC      :: "STAR"
-STAR_META_MAGIC :: "SMET"
-STAR_VERSION    :: u32(1)
+STAR_MAGIC          :: "STAR"
+STAR_META_MAGIC     :: "SMET"
+STAR_VERSION        :: u32(1)
+BUNDLE_FOOTER_MAGIC :: "STKBUNDL"
+BUNDLE_FOOTER_SIZE  :: 16 // u64_le(star_payload_len) + 8-byte "STKBUNDL"
 
 StarConstBinding :: struct {
 	name:      string,
@@ -81,6 +83,34 @@ default_star_output_path :: proc(input_path: string, arena: mem.Allocator) -> st
 		return strings.clone(trimmed, arena)
 	}
 	return fmt.aprintf("%s.star", trimmed, allocator = arena)
+}
+
+default_bundle_output_path :: proc(input_path: string, host_exe_path: string, arena: mem.Allocator) -> string {
+	trimmed := strings.trim_right(input_path, "/\\")
+	stem := trimmed
+	if stem == "" || stem == "." {
+		if cwd, err := os.get_working_directory(arena); err == nil && len(cwd) > 0 {
+			c := strings.trim_right(cwd, "/\\")
+			if slash := strings.last_index_any(c, "/\\"); slash >= 0 && slash + 1 < len(c) {
+				stem = c[slash + 1:]
+			} else if len(c) > 0 {
+				stem = c
+			} else {
+				stem = "app"
+			}
+		} else {
+			stem = "app"
+		}
+	} else if strings.has_suffix(stem, ".st") {
+		stem = stem[:len(stem) - 3]
+	} else if strings.has_suffix(stem, ".star") {
+		stem = stem[:len(stem) - 5]
+	}
+	want_exe := ODIN_OS == .Windows || strings.has_suffix(strings.to_lower(host_exe_path, arena), ".exe")
+	if want_exe && !strings.has_suffix(strings.to_lower(stem, arena), ".exe") {
+		return fmt.aprintf("%s.exe", stem, allocator = arena)
+	}
+	return strings.clone(stem, arena)
 }
 
 // ============================================================================
@@ -316,14 +346,13 @@ write_star_file :: proc(
 	write_star_file_with_meta(out_path, bytecode, methods, consts, StarArchiveMeta{}, arena)
 }
 
-write_star_file_with_meta :: proc(
-	out_path: string,
+encode_star_bytes_with_meta :: proc(
 	bytecode: []^Instruction,
 	methods: map[string]int,
 	consts: []heap.ConstEntry,
 	meta: StarArchiveMeta,
 	arena: mem.Allocator,
-) {
+) -> []u8 {
 	buf := make([dynamic]u8, 0, 4096, arena)
 
 	// 1. Magic + Version
@@ -395,7 +424,19 @@ write_star_file_with_meta :: proc(
 		}
 	}
 
-	err := os.write_entire_file(out_path, buf[:])
+	return buf[:]
+}
+
+write_star_file_with_meta :: proc(
+	out_path: string,
+	bytecode: []^Instruction,
+	methods: map[string]int,
+	consts: []heap.ConstEntry,
+	meta: StarArchiveMeta,
+	arena: mem.Allocator,
+) {
+	encoded := encode_star_bytes_with_meta(bytecode, methods, consts, meta, arena)
+	err := os.write_entire_file(out_path, encoded)
 	if err != nil {
 		fmt.eprintfln("Failed to write bytecode archive '%s': %v", out_path, err)
 		os.exit(1)
@@ -447,7 +488,21 @@ try_read_star_file_with_meta :: proc(
 	if err != nil {
 		return nil, nil, nil, StarArchiveMeta{}, fmt.aprintf("Failed to read bytecode archive '%s': %v", filepath, err, allocator = arena), false
 	}
+	return try_read_star_bytes_with_meta(raw, filepath, arena)
+}
 
+try_read_star_bytes_with_meta :: proc(
+	raw: []u8,
+	filepath: string,
+	arena: mem.Allocator,
+) -> (
+	bytecode: ^[dynamic]^Instruction,
+	methods: map[string]int,
+	consts: []heap.ConstEntry,
+	meta: StarArchiveMeta,
+	err_msg: string,
+	ok: bool,
+) {
 	r := StarReader{data = raw, pos = 0, path = filepath, arena = arena}
 	if !has_star_magic(raw) {
 		fail_star(&r, "missing 'STAR' magic header")
@@ -641,4 +696,155 @@ try_read_star_file_with_meta :: proc(
 	}
 
 	return resolved, methods, const_slice, meta, "", true
+}
+
+// ============================================================================
+// Single-File Native Executable Bundling (`stock bundle`)
+//
+// Wire layout:
+//   [raw host `stock` binary] + [.star payload] + [u64_le(len(.star))] + ["STKBUNDL"]
+// ============================================================================
+
+decode_u64_le :: proc(b: []u8) -> u64 {
+	v: u64 = 0
+	for shift in 0 ..< 8 {
+		v |= u64(b[shift]) << uint(shift * 8)
+	}
+	return v
+}
+
+strip_bundled_trailer_if_any :: proc(host_bytes: []u8) -> []u8 {
+	if len(host_bytes) <= BUNDLE_FOOTER_SIZE + 8 {
+		return host_bytes
+	}
+	footer := host_bytes[len(host_bytes) - BUNDLE_FOOTER_SIZE:]
+	if string(footer[8:16]) != BUNDLE_FOOTER_MAGIC {
+		return host_bytes
+	}
+	star_len := decode_u64_le(footer[0:8])
+	if star_len >= 8 && star_len + u64(BUNDLE_FOOTER_SIZE) < u64(len(host_bytes)) {
+		star_start := len(host_bytes) - BUNDLE_FOOTER_SIZE - int(star_len)
+		if has_star_magic(host_bytes[star_start : star_start + 4]) {
+			return host_bytes[:star_start]
+		}
+	}
+	return host_bytes
+}
+
+write_bundled_executable :: proc(
+	out_path: string,
+	host_exe_override: string,
+	star_bytes: []u8,
+	arena: mem.Allocator,
+) -> (err_msg: string, ok: bool) {
+	host_path := host_exe_override
+	if host_path == "" {
+		ep, err := os.get_executable_path(arena)
+		if err != nil || ep == "" {
+			return fmt.aprintf("Failed to locate running stock executable: %v", err, allocator = arena), false
+		}
+		host_path = ep
+	}
+	raw_host, rerr := os.read_entire_file(host_path, arena)
+	if rerr != nil {
+		return fmt.aprintf("Failed to read host stock binary '%s': %v", host_path, rerr, allocator = arena), false
+	}
+	base_host := strip_bundled_trailer_if_any(raw_host)
+
+	total := len(base_host) + len(star_bytes) + BUNDLE_FOOTER_SIZE
+	out_buf := make([dynamic]u8, 0, total, arena)
+	append(&out_buf, ..base_host)
+	append(&out_buf, ..star_bytes)
+	write_u64(&out_buf, u64(len(star_bytes)))
+	append(&out_buf, 'S', 'T', 'K', 'B', 'U', 'N', 'D', 'L')
+
+	// Unlink destination first so replacing an executable on disk sets fresh 0755 permissions
+	// and avoids ETXTBSY if an older build is running.
+	if os.exists(out_path) && !os.is_dir(out_path) {
+		_ = os.remove(out_path)
+	}
+	exe_perms := os.Permissions_Default_File + {.Execute_User, .Execute_Group, .Execute_Other}
+	f, oerr := os.open(out_path, {.Write, .Create, .Trunc}, exe_perms)
+	if oerr != nil {
+		return fmt.aprintf("Failed to create bundled executable '%s': %v", out_path, oerr, allocator = arena), false
+	}
+	defer os.close(f)
+
+	written := 0
+	data := out_buf[:]
+	for written < len(data) {
+		n, werr := os.write(f, data[written:])
+		if werr != nil || n <= 0 {
+			return fmt.aprintf("Failed while writing bundled executable '%s': %v", out_path, werr, allocator = arena), false
+		}
+		written += n
+	}
+	return "", true
+}
+
+read_exact_from_file :: proc(f: ^os.File, dst: []u8) -> bool {
+	copied := 0
+	for copied < len(dst) {
+		n, rerr := os.read(f, dst[copied:])
+		if n > 0 {
+			copied += n
+		}
+		if rerr != nil || n <= 0 {
+			break
+		}
+	}
+	return copied == len(dst)
+}
+
+try_extract_bundled_star_from_file :: proc(exe_path: string, arena: mem.Allocator) -> (star_bytes: []u8, ok: bool) {
+	if exe_path == "" {
+		return nil, false
+	}
+	f, oerr := os.open(exe_path, {.Read})
+	if oerr != nil {
+		return nil, false
+	}
+	defer os.close(f)
+
+	sz, serr := os.file_size(f)
+	if serr != nil || sz <= i64(BUNDLE_FOOTER_SIZE + 8) {
+		return nil, false
+	}
+
+	if _, seek_err := os.seek(f, sz - i64(BUNDLE_FOOTER_SIZE), .Start); seek_err != nil {
+		return nil, false
+	}
+	var_footer: [BUNDLE_FOOTER_SIZE]u8
+	if !read_exact_from_file(f, var_footer[:]) {
+		return nil, false
+	}
+	if string(var_footer[8:16]) != BUNDLE_FOOTER_MAGIC {
+		return nil, false
+	}
+
+	star_len := decode_u64_le(var_footer[0:8])
+	if star_len < 8 || star_len > u64(max(i32)) || i64(star_len) + i64(BUNDLE_FOOTER_SIZE) >= sz {
+		return nil, false
+	}
+	star_off := sz - i64(BUNDLE_FOOTER_SIZE) - i64(star_len)
+	if _, seek_err2 := os.seek(f, star_off, .Start); seek_err2 != nil {
+		return nil, false
+	}
+	payload := make([]u8, int(star_len), arena)
+	if !read_exact_from_file(f, payload) {
+		return nil, false
+	}
+	if !has_star_magic(payload) {
+		return nil, false
+	}
+	return payload, true
+}
+
+try_extract_bundled_star_from_self :: proc(arena: mem.Allocator) -> (star_bytes: []u8, exe_path: string, ok: bool) {
+	ep, err := os.get_executable_path(arena)
+	if err != nil || ep == "" {
+		return nil, "", false
+	}
+	payload, found := try_extract_bundled_star_from_file(ep, arena)
+	return payload, ep, found
 }

@@ -35,6 +35,24 @@ import geo "geometry"
 
 You can also use `import std.<module>.*` for built-in standard library packages—most notably `import std.test.*` for test assertions!
 
+### Project Manifests (`stock.toml`) & Cross-Repository Libraries
+
+To share libraries across separate folders or repositories without manually passing `-L` every time, drop a `stock.toml` at your project root:
+
+```toml
+[package]
+name = "my_app"
+version = "0.1.0"
+entry = "src/main.st"
+lib_paths = ["vendor"]
+
+[dependencies]
+geometry = "../geometry-repo"
+netutil  = { path = "../dist/netutil.star" }
+```
+
+`stock run`, `stock test`, `stock bundle`, `stock --emit`, and `stock lsp` automatically discover `stock.toml` (alongside `-L`, `STOCK_LIB_PATH`, and `~/.stock/lib`).
+
 ---
 
 ## 2. Writing Unit Tests (`@test`)
@@ -76,27 +94,57 @@ Common assertions in `std.test`:
 
 ---
 
-## 3. Compiling Portable `.star` Bytecode Archives
+## 3. Portable `.star` Archives & Single-File Native Executables (`stock bundle`)
 
-Want to distribute a compiled program without shipping your `.st` source tree, or skip parsing and type-checking on startup? Compile your program into a standalone `.star` bytecode archive:
+Want to distribute a compiled program without shipping your `.st` source tree, or produce a true zero-dependency native binary for machines that don't have `stock` installed?
 
 ```sh
-# Compile main.st (and all imported packages) into app.star
-stock main.st -o app.star
+# 1. Produce a zero-dependency standalone native executable
+stock bundle main.st -o my_app
+./my_app --port 9000
 
-# Run the archive directly on any machine with stock
+# Cross-bundle using another target's stock binary (from `build_releases.sh`)
+stock bundle main.st --target-bin dist/stock-linux-arm64 -o dist/my_app-arm64
+
+# 2. Or compile into a portable .star bytecode archive (~few KB)
+stock main.st -o app.star
 stock app.star --port 9000
 ```
 
-Curious how the virtual machine executes your code? Pass `--disasm` to inspect the constant pool and bytecode instructions:
+Curious how the virtual machine executes your code? Pass `--disasm` to inspect the constant pool and bytecode instructions, or `--info` to inspect exported package interfaces:
 
 ```sh
 stock --disasm main.st
+stock --info app.star
 ```
 
 ---
 
-## 4. Compile-Time Evaluation (`comptime`)
+## 4. Calling External C Libraries (`std.ffi`)
+
+Need to bind a native C shared library (such as `libc`, `libm`, SQLite, curl, or SDL) at runtime without modifying the VM? Use `std.ffi`:
+
+```st
+import std.ffi.{Ffi}
+
+@main def run(): Unit =
+	val libc = Ffi.libc().unwrap
+	defer libc.close()
+
+	val cStrlen = libc.bind("strlen", List("cstring"), "usize").unwrap
+	println(cStrlen("Hello from C ABI!").unwrap) // 17
+
+	val sum = Ffi.withBuffer(8, buf => {
+		buf.writeI32(0, 19)
+		buf.writeI32(4, 23)
+		buf.readI32(0) + buf.readI32(4)
+	})
+	println(sum) // 42
+```
+
+---
+
+## 5. Compile-Time Evaluation (`comptime`)
 
 When you have lookup tables, pre-compiled regular expressions, or binary headers that don't depend on runtime input, wrap them in **`comptime`**.
 

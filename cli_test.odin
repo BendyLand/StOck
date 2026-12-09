@@ -354,3 +354,67 @@ test_cli_info_and_lib_flags :: proc(t: ^testing.T) {
 		expect_slices_eq(t, cli.targets[:], []string{"a.star", "b.star"}, "targets")
 	}
 }
+
+@(test)
+test_cli_bundle_eval_repl_and_fmt :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// 1. `stock bundle` and `--bundle`
+	{
+		cli, err, ok := parse_cli_args([]string{"bundle", "app.st", "-o", "dist/my_app", "-L", "libs", "--target-bin", "dist/stock-linux-x86_64"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Bundle)
+		testing.expect_value(t, cli.out_path, "dist/my_app")
+		testing.expect_value(t, cli.target_bin, "dist/stock-linux-x86_64")
+		expect_slices_eq(t, cli.lib_paths[:], []string{"libs"}, "lib_paths")
+		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"app.star", "--bundle", "-o", "app_bin"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Bundle)
+		testing.expect_value(t, cli.out_path, "app_bin")
+		expect_slices_eq(t, cli.targets[:], []string{"app.star"}, "targets")
+	}
+
+	// 2. `stock -e` / `--eval` forwarding trailing flags as program args
+	{
+		cli, err, ok := parse_cli_args([]string{"-L", "libs", "-e", "println(Sys.args)", "--name", "alice", "-o", "ignored_by_stock"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Eval)
+		testing.expect_value(t, cli.eval_code, "println(Sys.args)")
+		expect_slices_eq(t, cli.lib_paths[:], []string{"libs"}, "lib_paths")
+		expect_slices_eq(t, cli.prog_args[:], []string{"--name", "alice", "-o", "ignored_by_stock"}, "prog_args")
+	}
+
+	// 3. `stock repl`
+	{
+		cli, err, ok := parse_cli_args([]string{"repl", "-L", "vendor"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Repl)
+		expect_slices_eq(t, cli.lib_paths[:], []string{"vendor"}, "lib_paths")
+	}
+
+	// 4. `stock fmt`
+	{
+		cli, err, ok := parse_cli_args([]string{"fmt", "--check", "--spaces=2", "src", "examples/app.st"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Fmt)
+		testing.expect_value(t, cli.fmt_check, true)
+		testing.expect_value(t, cli.fmt_spaces, true)
+		testing.expect_value(t, cli.fmt_tabsize, 2)
+		expect_slices_eq(t, cli.targets[:], []string{"src", "examples/app.st"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"fmt", "--stdin"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Fmt)
+		testing.expect_value(t, cli.fmt_stdin, true)
+	}
+}

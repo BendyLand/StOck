@@ -9,9 +9,11 @@ import "core:testing"
 
 import "../ast"
 import "../compile"
+import "../format"
 import inst "../instructions"
 import "../ops"
 import "../parser"
+import "../repl"
 import "../testrunner"
 import "../tokens"
 import "../types"
@@ -1588,4 +1590,278 @@ case class Msg(id: Int, text: String)
 	vm.destroy_vm_state(&state)
 
 	testing.expect_value(t, out, "210|210|210|SIGUSR1")
+}
+
+// ============================================================================
+// 19. Section 4 Tooling & Distribution Suite (`bundle`, `-e`, `repl`, `fmt`, `stock.toml`, `std.ffi`)
+// ============================================================================
+
+@(test)
+test_section4_bundle_eval_repl_fmt_manifest_and_ffi_leak_free :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	// ------------------------------------------------------------------------
+	// 1. Transitive `stock.toml` cross-repository manifest resolution + `stock bundle`
+	// ------------------------------------------------------------------------
+	repo_core, _ := filepath.join({h.tmp_dir, "coremath-repo"}, h.alloc)
+	repo_geom, _ := filepath.join({h.tmp_dir, "geom-repo"}, h.alloc)
+	repo_geom_src, _ := filepath.join({repo_geom, "src"}, h.alloc)
+	repo_app, _ := filepath.join({h.tmp_dir, "app-repo"}, h.alloc)
+	repo_app_src, _ := filepath.join({repo_app, "src"}, h.alloc)
+	_ = os.make_directory(repo_core)
+	_ = os.make_directory(repo_geom)
+	_ = os.make_directory(repo_geom_src)
+	_ = os.make_directory(repo_app)
+	_ = os.make_directory(repo_app_src)
+
+	core_st, _ := filepath.join({repo_core, "coremath.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(core_st, "package coremath\ndef sq(n: Int): Int = n * n\n")
+
+	geom_toml, _ := filepath.join({repo_geom, "stock.toml"}, h.alloc)
+	_ = os.write_entire_file_from_string(geom_toml, `[package]
+name = "geom"
+version = "0.1.0"
+src = "src"
+
+[dependencies]
+coremath = { path = "../coremath-repo" }
+`)
+	geom_st, _ := filepath.join({repo_geom_src, "vec.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(geom_st, `package geom
+import "coremath"
+case class Vec2(x: Int, y: Int):
+	def magSq: Int = coremath.sq(x) + coremath.sq(y)
+`)
+
+	app_toml, _ := filepath.join({repo_app, "stock.toml"}, h.alloc)
+	_ = os.write_entire_file_from_string(app_toml, `[package]
+name = "app"
+version = "0.1.0"
+entry = "src/main.st"
+
+[dependencies]
+geom = "../geom-repo"
+`)
+	app_st, _ := filepath.join({repo_app_src, "main.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(app_st, `import "geom"
+import std.os.Sys
+@main def main(args: List[String]): Unit =
+	val v = geom.Vec2(3, 4)
+	println(s"${v.magSq}:${args.mkString(",")}")
+`)
+
+	// Compile & run directly by passing `repo_app` directory (resolving `entry = "src/main.st"` via `stock.toml`)
+	{
+		app_bundle := compile.load_or_compile_target(repo_app, h.alloc)
+		defer delete(app_bundle.methods)
+		state := vm.VM{
+			program               = app_bundle.bytecode,
+			methods               = app_bundle.methods,
+			const_pool            = app_bundle.consts,
+			program_args          = []string{"--flag", "ok"},
+			capture_stdout        = true,
+			keep_alive_after_halt = true,
+		}
+		vm.run_vm(&state, h.alloc)
+		got := strings.trim_space(string(state.captured_stdout[:]))
+		state.keep_alive_after_halt = false
+		vm.destroy_vm_state(&state)
+		testing.expect_value(t, got, "25:--flag,ok")
+	}
+
+	// Bundle `repo_app` into a single-file binary and verify embedded `.star` extraction & execution
+	{
+		fake_host, _ := filepath.join({h.tmp_dir, "host_stub.bin"}, h.alloc)
+		_ = os.write_entire_file_from_string(fake_host, "\x7fELF_MOCK_HOST_STOCK_BINARY_HEADER")
+		bundled_out, _ := filepath.join({h.tmp_dir, "my_bundled_app"}, h.alloc)
+
+		written, berr, bok := compile.bundle_to_executable(repo_app, bundled_out, fake_host, h.alloc)
+		testing.expectf(t, bok, "bundle_to_executable failed: %s", berr)
+		testing.expect_value(t, written, bundled_out)
+
+		extracted, ex_ok := inst.try_extract_bundled_star_from_file(bundled_out, h.alloc)
+		testing.expect(t, ex_ok, "Expected STKBUNDL trailer extraction to succeed")
+		if ex_ok {
+			bc, methods, consts, _, rerr, rok := inst.try_read_star_bytes_with_meta(extracted, bundled_out, h.alloc)
+			testing.expectf(t, rok, "try_read_star_bytes_with_meta failed: %s", rerr)
+			if rok {
+				defer delete(methods)
+				state := vm.VM{
+					program               = bc,
+					methods               = methods,
+					const_pool            = consts,
+					program_args          = []string{"-o", "custom"},
+					capture_stdout        = true,
+					keep_alive_after_halt = true,
+				}
+				vm.run_vm(&state, h.alloc)
+				got := strings.trim_space(string(state.captured_stdout[:]))
+				state.keep_alive_after_halt = false
+				vm.destroy_vm_state(&state)
+				testing.expect_value(t, got, "25:-o,custom")
+			}
+		}
+
+		// Re-bundling using an already-bundled executable as `--target-bin` strips old trailer cleanly
+		rebundled_out, _ := filepath.join({h.tmp_dir, "my_rebundled_app"}, h.alloc)
+		_, rberr, rbok := compile.bundle_to_executable(repo_app, rebundled_out, bundled_out, h.alloc)
+		testing.expectf(t, rbok, "Re-bundling failed: %s", rberr)
+		_, rex_ok := inst.try_extract_bundled_star_from_file(rebundled_out, h.alloc)
+		testing.expect(t, rex_ok, "Expected rebundled executable extraction to succeed")
+	}
+
+	// ------------------------------------------------------------------------
+	// 2. Inline `-e` evaluation (`compile_inline_source`)
+	// ------------------------------------------------------------------------
+	{
+		eb := compile.compile_inline_source(`val xs = Sys.args.map(_.toUpperCase); println(xs.mkString("|"))`, "<eval>", h.alloc)
+		defer delete(eb.methods)
+		state := vm.VM{
+			program               = eb.bytecode,
+			methods               = eb.methods,
+			const_pool            = eb.consts,
+			program_args          = []string{"alpha", "beta"},
+			capture_stdout        = true,
+			keep_alive_after_halt = true,
+		}
+		vm.run_vm(&state, h.alloc)
+		got := strings.trim_space(string(state.captured_stdout[:]))
+		state.keep_alive_after_halt = false
+		vm.destroy_vm_state(&state)
+		testing.expect_value(t, got, "ALPHA|BETA")
+	}
+
+	// ------------------------------------------------------------------------
+	// 3. Multi-turn scripted REPL session (`repl.run_scripted_repl`)
+	// ------------------------------------------------------------------------
+	{
+		repl_script := `import std.encoding.{Json}
+case class Pair(a: Int, b: Int):
+	def sum: Int = a + b
+
+object Counter:
+	var n: Int = 0
+
+val once = { println("INIT_ONCE"); 10 }
+var total = once + 5
+total += 7
+Counter.n = 3
+val inc = (x: Int) => x + Counter.n
+Pair(total, inc(8)).sum
+res0 * 2
+:type Pair(1, 2)
+def greet() = "v1"
+greet()
+def greet() = "v2"
+greet()
+:reset
+1 + 2
+:quit
+`
+		repl_out := repl.run_scripted_repl(repl_script, h.alloc)
+		// `INIT_ONCE` must appear EXACTLY once across all subsequent turns!
+		first_init := strings.index(repl_out, "INIT_ONCE")
+		last_init := strings.last_index(repl_out, "INIT_ONCE")
+		testing.expectf(t, first_init >= 0 && first_init == last_init, "Expected INIT_ONCE exactly once in REPL output:\n%s", repl_out)
+		testing.expectf(t, strings.contains(repl_out, "res0: Int = 33"), "Expected res0: Int = 33 in REPL output:\n%s", repl_out)
+		testing.expectf(t, strings.contains(repl_out, "res1: Int = 66"), "Expected res1: Int = 66 in REPL output:\n%s", repl_out)
+		testing.expectf(t, strings.contains(repl_out, "\nPair\n"), "Expected ':type Pair(1, 2)' -> Pair in REPL output:\n%s", repl_out)
+		testing.expectf(t, strings.contains(repl_out, `"v2"`), "Expected redefined greet() -> \"v2\" in REPL output:\n%s", repl_out)
+		testing.expectf(t, strings.contains(repl_out, "Session reset.\nres0: Int = 3"), "Expected :reset to reset res0 counter:\n%s", repl_out)
+	}
+
+	// ------------------------------------------------------------------------
+	// 4. Canonical Formatter (`format.format_source`) — comments, mixed indent healing & idempotence
+	// ------------------------------------------------------------------------
+	{
+		unformatted := `#!/usr/bin/env stock
+// Top comment
+
+
+import std.text.{ StringBuilder }
+import std.test.*
+
+/* block /* nested */ comment */
+case class Box(w:Int,h:Int):
+    def area:Int=w*h // mixed 4-space indent healed to tab!
+	def scaled(k:Int):Box=
+		val f = -1 + (-k)
+		Box(w*k,h*k+f)
+`
+		f1, ferr1, fok1 := format.format_source(unformatted, "box.st", h.alloc)
+		testing.expectf(t, fok1, "format_source failed: %s", ferr1)
+		f2, ferr2, fok2 := format.format_source(f1, "box.st", h.alloc)
+		testing.expectf(t, fok2, "second format_source failed: %s", ferr2)
+		testing.expect_value(t, f1, f2) // strict idempotence!
+		testing.expect(t, strings.has_prefix(f1, "#!/usr/bin/env stock\n// Top comment\n"), "Expected shebang + top comment preserved")
+		testing.expect(t, strings.contains(f1, "import std.text.{StringBuilder}\nimport std.test.*\n"), "Expected canonical import formatting")
+		testing.expect(t, strings.contains(f1, "/* block /* nested */ comment */"), "Expected nested block comment preserved")
+		testing.expect(t, strings.contains(f1, "\tdef area: Int = w * h // mixed 4-space indent healed to tab!\n"), "Expected healed tab indent + inline comment")
+		testing.expect(t, strings.contains(f1, "\t\tval f = -1 + (-k)\n"), "Expected unary minus spacing preserved")
+
+		// Verify token-stream-preserving formatting across real repository `.st` suites!
+		for suite_rel in ([]string{
+			"tests/stock/01_literals_operators_lexing_test.st",
+			"tests/stock/04_oop_classes_traits_objects_test.st",
+			"tests/stock/17_ergonomics_extensions_iterators_bounds_test.st",
+			"examples/logscope.st",
+		}) {
+			if raw_b, rerr := os.read_entire_file(suite_rel, h.alloc); rerr == nil {
+				s1, e1, ok1 := format.format_source(string(raw_b), suite_rel, h.alloc)
+				testing.expectf(t, ok1, "Formatter failed on %s: %s", suite_rel, e1)
+				if ok1 {
+					s2, e2, ok2 := format.format_source(s1, suite_rel, h.alloc)
+					testing.expectf(t, ok2 && s1 == s2, "Formatter not idempotent on %s: %s", suite_rel, e2)
+				}
+			}
+		}
+	}
+
+	// ------------------------------------------------------------------------
+	// 5. `std.ffi` C dynamic library binding & CPtr memory helpers (leak-free!)
+	// ------------------------------------------------------------------------
+	{
+		ffi_out := run_stock_snippet(t, &h, "ffi_check.st", `import std.ffi.{Ffi}
+
+def runFfi(): Result[String, Any] =
+	val libc = Ffi.libc()?
+	defer libc.close()
+	val libm = Ffi.libm()?
+	defer libm.close()
+
+	val cStrlen = libc.bind("strlen", List("cstring"), "usize")?
+	val cAbs = libc.bind("abs", List("i32"), "i32")?
+	val cMemcmp = libc.bind("memcmp", List("ptr", "ptr", "usize"), "i32")?
+	val cSqrt = libm.bind("sqrt", List("f64"), "f64")?
+
+	val n1 = cStrlen("StOck FFI")?
+	val n2 = cAbs(-42)?
+	val r = cSqrt(81.0)?
+
+	val b1 = Bytes.fromUtf8("abcd")
+	val b2 = Bytes.fromUtf8("abcd")
+	val cmp = cMemcmp.call(b1, b2, 4)?
+
+	val bufSum = Ffi.withBuffer(16, ptr => {
+		ptr.writeI32(0, 120)
+		ptr.writeI32(4, 300)
+		ptr.writeF64(8, 2.5)
+		val a = ptr.readI32(0)
+		val b = ptr.offset(4).readI32()
+		val d = ptr.readF64(8)
+		a + b + (d * 10.0).toInt
+	})
+
+	val cstrLen = Ffi.withCString("native-c-str", p => {
+		val s = p.readCString()
+		s.length
+	})
+
+	Ok(s"$n1|$n2|${r.toInt}|$cmp|$bufSum|$cstrLen")
+
+println(runFfi())
+`)
+		testing.expect_value(t, strings.trim_space(ffi_out), "Ok(9|42|9|0|445|12)")
+	}
 }

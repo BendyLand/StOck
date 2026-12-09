@@ -130,6 +130,21 @@ ConcurrentHandle :: struct {
 	format_fn:  proc(ptr: rawptr, b: ^strings.Builder),
 }
 
+FfiKind :: enum u8 {
+	DynLib,
+	FfiFn,
+	CPtr,
+}
+
+FfiHandle :: struct {
+	kind:       FfiKind,
+	addr:       uintptr,
+	ptr:        rawptr,
+	retain_fn:  proc(ptr: rawptr),
+	release_fn: proc(ptr: rawptr),
+	format_fn:  proc(h: ^FfiHandle, b: ^strings.Builder),
+}
+
 MapEntry :: struct {
 	key:            types.Data,
 	value:          types.Data,
@@ -314,6 +329,7 @@ Object :: union {
 	^Iterator,
 	^NetSocket,
 	^ConcurrentHandle,
+	^FfiHandle,
 }
 
 Heap :: struct {

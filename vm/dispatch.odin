@@ -117,6 +117,8 @@ dispatch_builtin_module_get_member :: proc(
 		return handle_concurrent_module_get_member(vm, tag, member), true
 	case "Signal#Module":
 		return handle_signal_module_get_member(vm, member, allocator), true
+	case "Ffi#Module":
+		return handle_ffi_module_get_member(vm, member, allocator), true
 	case "Assert#Module":
 		return handle_assert_module_get_member(vm, member), true
 	case "IoError#Module", "NetError#Module":
@@ -207,6 +209,8 @@ dispatch_builtin_module_invoke :: proc(
 		return handle_poll_module_invoke(vm, method_name, arity, allocator), true
 	case "Signal#Module":
 		return handle_signal_module_invoke(vm, method_name, arity, allocator), true
+	case "Ffi#Module":
+		return handle_ffi_module_invoke(vm, method_name, arity, allocator), true
 	case "Assert#Module":
 		return handle_assert_module_invoke(vm, method_name, arity, allocator), true
 	case "IoError#Module", "NetError#Module":
@@ -240,6 +244,8 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		push_call_frame(vm, vm.pc + 1, x, ref)
 		vm.pc = int(x.func_pc)
 		return true
+	case ^heap.FfiHandle:
+		return handle_ffi_handle_call_value(vm, x, arity, allocator)
 	case ^heap.Struct:
 		// Support `obj(args...)` -> `obj.apply(args...)`!
 		if pc_addr, has_apply := lookup_method_pc(vm, x.type_name, ".apply", ""); has_apply {
@@ -400,6 +406,13 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 			case .Channel:   return expected == "Channel"
 			case .Mutex:     return expected == "Mutex"
 			case .AtomicInt: return expected == "AtomicInt"
+			}
+			return false
+		case ^heap.FfiHandle:
+			switch x.kind {
+			case .DynLib: return expected == "DynLib"
+			case .FfiFn:  return expected == "FfiFn"
+			case .CPtr:   return expected == "CPtr"
 			}
 			return false
 		case ^heap.Map:
@@ -782,6 +795,13 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 		case ^heap.ConcurrentHandle:
 			if val_ch, ok_ch := eval_concurrent_handle_property(vm, receiver, x, member, allocator); ok_ch {
 				push(vm, val_ch)
+				return false
+			}
+			fmt.eprintfln("Unknown %v member: %s", x.kind, member)
+			vm_fatal_exit(vm)
+		case ^heap.FfiHandle:
+			if val_fh, ok_fh := eval_ffi_handle_property(vm, receiver, x, member, allocator); ok_fh {
+				push(vm, val_fh)
 				return false
 			}
 			fmt.eprintfln("Unknown %v member: %s", x.kind, member)
@@ -1204,6 +1224,9 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				return false
 			}
 			return handle_concurrent_handle_invoke(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.FfiHandle:
+			return handle_ffi_handle_invoke(vm, receiver, x, method_name, arity, allocator)
 		}
 	}
 

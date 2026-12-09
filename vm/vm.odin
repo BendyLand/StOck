@@ -11,6 +11,7 @@ import "../heap"
 import inst "../instructions"
 import "../ops"
 import "../types"
+import "../utils"
 
 // ============================================================================
 // Top-Level VM Lifecycle, Execution Entrypoint & `@test` Suite Runner
@@ -274,4 +275,270 @@ run_single_discovered_test :: proc(
 		captured_out = strings.clone(string(state.captured_stdout[:]), alloc),
 		elapsed_ns   = elapsed,
 	}
+}
+
+// ============================================================================
+// Persistent Interactive REPL VM Session (`stock repl`)
+// ============================================================================
+
+ReplVmSession :: struct {
+	state:         VM,
+	program:       [dynamic]^inst.Instruction,
+	consts:        [dynamic]heap.ConstEntry,
+	methods:       map[string]int,
+	saved_globals: map[string]types.Data,
+	initialized:   bool,
+}
+
+init_repl_vm_session :: proc(sess: ^ReplVmSession, program_args: []string = nil, capture_stdout: bool = false) {
+	sess^ = ReplVmSession {
+		program       = make([dynamic]^inst.Instruction, 0, 256),
+		consts        = make([dynamic]heap.ConstEntry, 0, 64),
+		methods       = make(map[string]int),
+		saved_globals = make(map[string]types.Data),
+		initialized   = true,
+	}
+	sess.state = VM {
+		program               = &sess.program,
+		methods               = sess.methods,
+		const_pool            = nil,
+		program_args          = program_args,
+		capture_stdout        = capture_stdout,
+		keep_alive_after_halt = true,
+		test_mode             = true,
+	}
+	init_vm_core(&sess.state)
+}
+
+destroy_repl_vm_session :: proc(sess: ^ReplVmSession) {
+	if !sess.initialized {
+		return
+	}
+	signal_reset_all_for_vm(&sess.state)
+	sess.state.keep_alive_after_halt = false
+	destroy_vm_state(&sess.state)
+	delete(sess.program)
+	delete(sess.consts)
+	delete(sess.methods)
+	delete(sess.saved_globals)
+	sess^ = {}
+}
+
+format_repl_display_value :: proc(vm: ^VM, val: types.Data, alloc: mem.Allocator) -> string {
+	#partial switch v in val.value {
+	case string:
+		b := strings.builder_make(alloc)
+		strings.write_byte(&b, '"')
+		for i := 0; i < len(v); i += 1 {
+			ch := v[i]
+			switch ch {
+			case '\\': strings.write_string(&b, "\\\\")
+			case '"':  strings.write_string(&b, "\\\"")
+			case '\n': strings.write_string(&b, "\\n")
+			case '\r': strings.write_string(&b, "\\r")
+			case '\t': strings.write_string(&b, "\\t")
+			case:      strings.write_byte(&b, ch)
+			}
+		}
+		strings.write_byte(&b, '"')
+		return strings.to_string(b)
+	case rune:
+		return fmt.aprintf("'%r'", v, allocator = alloc)
+	}
+	return format_data(vm, val, alloc)
+}
+
+ensure_repl_global_slot :: proc(vm: ^VM, key: string, val: types.Data) {
+	slot, ok := vm.symbols[key]
+	if !ok {
+		slot = vm.next_slot
+		vm.symbols[key] = slot
+		vm.next_slot += 1
+	}
+	for len(vm.memory) <= slot {
+		append(&vm.memory, types.Data{})
+	}
+	vm.memory[slot] = val
+}
+
+run_repl_vm_turn :: proc(
+	sess: ^ReplVmSession,
+	turn_bc: []^inst.Instruction,
+	turn_methods: map[string]int,
+	turn_consts: []heap.ConstEntry,
+	turn_fn_label: string,
+	result_global_key: string,
+	arena: mem.Allocator,
+) -> (
+	formatted_val: string,
+	runtime_err: string,
+	captured_out: string,
+	ok: bool,
+) {
+	base_pc := len(sess.program)
+	base_const := len(sess.consts)
+
+	// 1. Append relocated constant-pool entries
+	for ce in turn_consts {
+		reloc_ce := ce
+		if len(ce.elems) > 0 {
+			nelems := make([]int, len(ce.elems), arena)
+			for el, i in ce.elems {
+				nelems[i] = el + base_const
+			}
+			reloc_ce.elems = nelems
+		}
+		if len(ce.fields) > 0 {
+			nfields := make([]heap.ConstField, len(ce.fields), arena)
+			for cf, i in ce.fields {
+				nfields[i] = heap.ConstField{name = cf.name, const_idx = cf.const_idx + base_const}
+			}
+			reloc_ce.fields = nfields
+		}
+		if ce.kind == .Closure && ce.func_pc >= 0 {
+			reloc_ce.func_pc = ce.func_pc + i64(base_pc)
+		}
+		append(&sess.consts, reloc_ce)
+	}
+
+	// 2. Append relocated instructions (preserving earlier turns' PCs so live closures stay valid)
+	for orig_inst in turn_bc {
+		ri := new(inst.Instruction, arena)
+		ri.opcode = orig_inst.opcode
+		ri.operand = orig_inst.operand
+		if op_val, has_op := orig_inst.operand.?; has_op {
+			#partial switch orig_inst.opcode {
+			case .Jump, .JumpIf, .JumpIfNot, .Call, .MakeClosure:
+				ri.operand = types.data(utils.to_int(op_val.value) + i64(base_pc), nil)
+			case .PushConst:
+				ri.operand = types.data(utils.to_int(op_val.value) + i64(base_const), nil)
+			}
+		}
+		append(&sess.program, ri)
+	}
+
+	// 3. Merge method table (updating redefined functions/methods to their latest PC)
+	for k, pc in turn_methods {
+		sess.methods[strings.clone(k, arena)] = pc + base_pc
+	}
+
+	// 4. Refresh decoded bytecode & constant cache tables
+	vm := &sess.state
+	vm.methods = sess.methods
+	vm.const_pool = sess.consts[:]
+	delete(vm.decoded)
+	vm.decoded = nil
+	old_cc := vm.const_cache
+	old_cd := vm.const_cached
+	old_ca := vm.const_cacheable
+	if len(vm.const_pool) > 0 {
+		vm.const_cache = make([]types.Data, len(vm.const_pool))
+		vm.const_cached = make([]bool, len(vm.const_pool))
+		vm.const_cacheable = make([]u8, len(vm.const_pool))
+		copy(vm.const_cache, old_cc)
+		copy(vm.const_cached, old_cd)
+		copy(vm.const_cacheable, old_ca)
+	} else {
+		vm.const_cache = nil
+		vm.const_cached = nil
+		vm.const_cacheable = nil
+	}
+	delete(old_cc)
+	delete(old_cd)
+	delete(old_ca)
+	decode_program(vm)
+
+	if vm.capture_stdout {
+		clear(&vm.captured_stdout)
+	}
+	vm.test_failed = false
+	vm.test_failure_msg = ""
+
+	// Pin all saved globals across `__start_main` so any GC cycle triggered while initializing
+	// newly declared singleton objects cannot sweep live values from prior REPL turns.
+	for k, gval in sess.saved_globals {
+		ensure_repl_global_slot(vm, k, gval)
+		append(&vm.temp_roots, gval)
+	}
+	if result_global_key != "" {
+		if _, exists := vm.symbols[result_global_key]; !exists {
+			ensure_repl_global_slot(vm, result_global_key, types.data(nil, nil))
+		}
+	}
+
+	init_start := base_pc
+	if sm_pc, has_sm := turn_methods["__start_main"]; has_sm {
+		init_start = sm_pc + base_pc
+	}
+	init_end := len(sess.program)
+	if em_pc, has_em := turn_methods["__entry_main"]; has_em {
+		init_end = em_pc + base_pc
+	}
+
+	target_depth := len(vm.frames)
+	vm.pc = init_start
+	exec_vm_until(vm, target_depth - 1, init_end, arena)
+
+	// Restore pre-existing globals that `__start_main` re-initialized (e.g. mutated singleton `object`s)
+	for k, gval in sess.saved_globals {
+		ensure_repl_global_slot(vm, k, gval)
+	}
+	clear(&vm.temp_roots)
+
+	// Run this turn's isolated wrapper proc if present
+	if !vm.test_failed && turn_fn_label != "" {
+		top_key := fmt.aprintf("top$%s", turn_fn_label, allocator = arena)
+		turn_pc, has_fn := sess.methods[top_key]
+		if !has_fn {
+			turn_pc, has_fn = sess.methods[turn_fn_label]
+		}
+		if has_fn {
+			call_depth := len(vm.frames)
+			sentinel_pc := len(sess.program)
+			push_call_frame(vm, sentinel_pc)
+			vm.pc = turn_pc
+			exec_vm_until(vm, call_depth, sentinel_pc, arena)
+			dispatch_pending_vm_signals(vm, arena)
+			if len(vm.frames) > call_depth {
+				vm.locals_top = vm.frames[call_depth].locals_base
+				resize(&vm.frames, call_depth)
+			}
+		}
+	}
+
+	if len(vm.frames) > 1 {
+		vm.locals_top = vm.frames[1].locals_base
+		resize(&vm.frames, 1)
+	}
+	clear(&vm.hoc_stack)
+	vm.sp = 0
+	vm.gc_inhibit = 0
+	flush_all_vm_outputs(vm)
+
+	if vm.capture_stdout && len(vm.captured_stdout) > 0 {
+		captured_out = strings.clone(string(vm.captured_stdout[:]), arena)
+		clear(&vm.captured_stdout)
+	}
+
+	if vm.test_failed {
+		// Roll back any partial global mutations from the failed turn
+		for k, gval in sess.saved_globals {
+			ensure_repl_global_slot(vm, k, gval)
+		}
+		return "", strings.clone(vm.test_failure_msg, arena), captured_out, false
+	}
+
+	// Snapshot all live globals for subsequent turns
+	for k, slot in vm.symbols {
+		if slot >= 0 && slot < len(vm.memory) {
+			sess.saved_globals[strings.clone(k, arena)] = vm.memory[slot]
+		}
+	}
+
+	if result_global_key != "" {
+		if slot, has_slot := vm.symbols[result_global_key]; has_slot && slot >= 0 && slot < len(vm.memory) {
+			formatted_val = format_repl_display_value(vm, vm.memory[slot], arena)
+		}
+	}
+	return formatted_val, "", captured_out, true
 }

@@ -376,3 +376,169 @@ test_lsp_cross_file_go_to_definition :: proc(t: ^testing.T) {
 		testing.expect_value(t, ch, 5)
 	}
 }
+
+@(test)
+test_lsp_references_rename_workspace_symbols_and_formatting :: proc(t: ^testing.T) {
+	arena := utils.make_arena()
+	defer {
+		virtual.arena_free_all(arena)
+		virtual.arena_destroy(arena)
+		free(arena)
+	}
+	alloc := virtual.arena_allocator(arena)
+
+	tmp_dir := fmt.aprintf("/tmp/stock_lsp_refactor_%d", os.get_pid(), allocator = alloc)
+	_ = os.make_directory(tmp_dir)
+	geom_path := fmt.aprintf("%s/geom.st", tmp_dir, allocator = alloc)
+	app_path := fmt.aprintf("%s/app.st", tmp_dir, allocator = alloc)
+	messy_path := fmt.aprintf("%s/messy.st", tmp_dir, allocator = alloc)
+	defer {
+		_ = os.remove(geom_path)
+		_ = os.remove(app_path)
+		_ = os.remove(messy_path)
+		_ = os.remove(tmp_dir)
+	}
+
+	geom_src := strings.concatenate({
+		"package geom\n",                              // line 0
+		"case class Point(x: Int, y: Int):\n",         // line 1
+		"\tdef shifted(dx: Int): Point =\n",           // line 2 (`shifted` at char 5..12)
+		"\t\tPoint(x + dx, y)\n",                      // line 3
+	}, alloc)
+	_ = os.write_entire_file(geom_path, transmute([]u8)geom_src)
+
+	app_src := strings.concatenate({
+		"import geom\n",                               // line 0
+		"def run(): Int =\n",                          // line 1
+		"\tval p = geom.Point(1, 2)\n",                // line 2
+		"\tval q = p.shifted(5)\n",                    // line 3 (`shifted` at char 11..18)
+		"\tq.shifted(1).x\n",                          // line 4 (`shifted` at char 3..10)
+	}, alloc)
+	_ = os.write_entire_file(app_path, transmute([]u8)app_src)
+
+	messy_src := "// header comment\ndef calc(a:Int,b:Int):Int=\n\tval s=a+b*2 // inline\n\ts\n"
+	_ = os.write_entire_file(messy_path, transmute([]u8)messy_src)
+
+	geom_uri := path_to_file_uri(geom_path, alloc)
+	app_uri := path_to_file_uri(app_path, alloc)
+	messy_uri := path_to_file_uri(messy_path, alloc)
+	root_uri := path_to_file_uri(tmp_dir, alloc)
+
+	stream := strings.builder_make(alloc)
+	frame_rpc(&stream, fmt.aprintf(`{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"rootUri":"%s"}}}}`, root_uri, allocator = alloc))
+	// Notice we ONLY didOpen `geom.st` (NOT `app.st`) to verify workspace scanning finds references in `app.st`!
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"%s","languageId":"stock","version":1,"text":%s}}}}}}`,
+		geom_uri, json_escape_for_test(geom_src, alloc), allocator = alloc,
+	))
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"%s","languageId":"stock","version":1,"text":%s}}}}}}`,
+		messy_uri, json_escape_for_test(messy_src, alloc), allocator = alloc,
+	))
+
+	// id 30: Find references on `shifted` in `geom.st` (line 2, char 6) WITH declaration
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":30,"method":"textDocument/references","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":2,"character":6}},"context":{{"includeDeclaration":true}}}}}}`,
+		geom_uri, allocator = alloc,
+	))
+	// id 31: Find references on `shifted` WITHOUT declaration
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":31,"method":"textDocument/references","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":2,"character":6}},"context":{{"includeDeclaration":false}}}}}}`,
+		geom_uri, allocator = alloc,
+	))
+	// id 32: prepareRename on `shifted`
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":32,"method":"textDocument/prepareRename","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":2,"character":6}}}}}}`,
+		geom_uri, allocator = alloc,
+	))
+	// id 33: rename `shifted` -> `translated` across `geom.st` and `app.st`
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":33,"method":"textDocument/rename","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":2,"character":6}},"newName":"translated"}}}}`,
+		geom_uri, allocator = alloc,
+	))
+	// id 34: invalid rename to reserved keyword `match` -> expect JSON-RPC error
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":34,"method":"textDocument/rename","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":2,"character":6}},"newName":"match"}}}}`,
+		geom_uri, allocator = alloc,
+	))
+	// id 35: workspace/symbol query `"shift"`
+	frame_rpc(&stream, `{"jsonrpc":"2.0","id":35,"method":"workspace/symbol","params":{"query":"shift"}}`)
+	// id 36: textDocument/formatting on `messy.st`
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":36,"method":"textDocument/formatting","params":{{"textDocument":{{"uri":"%s"}},"options":{{"tabSize":4,"insertSpaces":false}}}}}}`,
+		messy_uri, allocator = alloc,
+	))
+	frame_rpc(&stream, `{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}`)
+	frame_rpc(&stream, `{"jsonrpc":"2.0","method":"exit","params":null}`)
+
+	msgs, exit_code := run_test_session(strings.to_string(stream), alloc)
+	testing.expect_value(t, exit_code, 0)
+
+	// Verify capabilities advertised in `initialize` (id 1)
+	if init_resp, ok_i := find_rpc_response(msgs, 1); ok_i {
+		res_obj, _ := json_get_obj(init_resp, "result")
+		caps, _ := json_get_obj(res_obj, "capabilities")
+		refs_p, _ := json_get_bool(caps, "referencesProvider")
+		ws_p, _ := json_get_bool(caps, "workspaceSymbolProvider")
+		fmt_p, _ := json_get_bool(caps, "documentFormattingProvider")
+		_, has_ren := json_get_obj(caps, "renameProvider")
+		testing.expect(t, refs_p && ws_p && fmt_p && has_ren, "Expected refactoring & formatting providers in initialize capabilities")
+	}
+
+	// id 30: 3 locations (1 decl in geom.st + 2 calls in app.st); id 31: 2 locations (2 calls in app.st)
+	if r30, ok30 := find_rpc_response(msgs, 30); ok30 {
+		arr30, has30 := json_get_arr(r30, "result")
+		testing.expectf(t, has30 && len(arr30) == 3, "Expected 3 references (with decl), got %d", len(arr30))
+	}
+	if r31, ok31 := find_rpc_response(msgs, 31); ok31 {
+		arr31, has31 := json_get_arr(r31, "result")
+		testing.expectf(t, has31 && len(arr31) == 2, "Expected 2 references (without decl), got %d", len(arr31))
+	}
+
+	// id 32: prepareRename returns placeholder == "shifted"
+	if r32, ok32 := find_rpc_response(msgs, 32); ok32 {
+		obj32, has32 := json_get_obj(r32, "result")
+		testing.expect(t, has32, "Expected prepareRename object")
+		ph, _ := json_get_str(obj32, "placeholder")
+		testing.expect_value(t, ph, "shifted")
+	}
+
+	// id 33: WorkspaceEdit modifies BOTH `geom_uri` (1 edit) and `app_uri` (2 edits)
+	if r33, ok33 := find_rpc_response(msgs, 33); ok33 {
+		we, _ := json_get_obj(r33, "result")
+		changes, _ := json_get_obj(we, "changes")
+		geom_edits, has_g := json_get_arr(changes, geom_uri)
+		app_edits, has_a := json_get_arr(changes, app_uri)
+		testing.expectf(t, has_g && len(geom_edits) == 1, "Expected 1 rename edit in geom.st, got %d", len(geom_edits))
+		testing.expectf(t, has_a && len(app_edits) == 2, "Expected 2 rename edits in app.st, got %d", len(app_edits))
+	}
+
+	// id 34: keyword rename rejected with JSON-RPC error
+	if r34, ok34 := find_rpc_response(msgs, 34); ok34 {
+		_, has_err := json_get_obj(r34, "error")
+		testing.expect(t, has_err, "Expected RPC error when renaming to reserved keyword 'match'")
+	}
+
+	// id 35: workspace/symbol finds `shifted`
+	if r35, ok35 := find_rpc_response(msgs, 35); ok35 {
+		syms, has_s := json_get_arr(r35, "result")
+		testing.expect(t, has_s && len(syms) >= 1, "Expected workspace/symbol to find 'shifted'")
+		if len(syms) >= 1 {
+			s0, _ := syms[0].(json.Object)
+			sname, _ := json_get_str(s0, "name")
+			testing.expect_value(t, sname, "shifted")
+		}
+	}
+
+	// id 36: formatting canonicalizes `messy.st` while preserving comments
+	if r36, ok36 := find_rpc_response(msgs, 36); ok36 {
+		fedits, has_f := json_get_arr(r36, "result")
+		testing.expect(t, has_f && len(fedits) == 1, "Expected 1 full-document formatting edit")
+		if len(fedits) == 1 {
+			e0, _ := fedits[0].(json.Object)
+			nt, _ := json_get_str(e0, "newText")
+			want_fmt := "// header comment\ndef calc(a: Int, b: Int): Int =\n\tval s = a + b * 2 // inline\n\ts\n"
+			testing.expect_value(t, nt, want_fmt)
+		}
+	}
+}

@@ -1,14 +1,17 @@
 package main
 
 import "core:fmt"
+import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 
 import "ast"
 import "compile"
+import "format"
 import "heap"
 import "instructions"
 import "lsp"
+import "repl"
 import "testrunner"
 import "tests"
 import "utils"
@@ -110,7 +113,179 @@ run_target :: proc(filepath: string, disasm: bool, program_args: []string = nil)
 	vm.run_vm(&state, alloc)
 }
 
+bundle_target :: proc(filepath: string, out_path: string, target_bin: string, disasm: bool) {
+	arena := utils.make_arena()
+	alloc := virtual.arena_allocator(arena)
+	defer cleanup_compilation_arena(arena)
+
+	written, berr, ok := compile.bundle_to_executable(filepath, out_path, target_bin, alloc)
+	if !ok {
+		fmt.eprintfln("Error: %s", berr)
+		os.exit(1)
+	}
+	if disasm {
+		if star_bytes, sok := instructions.try_extract_bundled_star_from_file(written, alloc); sok {
+			bc, methods, consts, _, _, rok := instructions.try_read_star_bytes_with_meta(star_bytes, written, alloc)
+			if rok {
+				defer delete(methods)
+				show_const_pool(consts)
+				instructions.show_instructions(bc)
+			}
+		}
+	}
+}
+
+run_eval_target :: proc(eval_code: string, disasm: bool, program_args: []string = nil) {
+	arena := utils.make_arena()
+	alloc := virtual.arena_allocator(arena)
+	defer cleanup_compilation_arena(arena)
+
+	bundle := compile.compile_inline_source(eval_code, "<eval>", alloc)
+	defer delete(bundle.methods)
+
+	if disasm {
+		show_const_pool(bundle.consts)
+		instructions.show_instructions(bundle.bytecode)
+	}
+
+	state := vm.VM {
+		program      = bundle.bytecode,
+		methods      = bundle.methods,
+		const_pool   = bundle.consts,
+		program_args = program_args,
+	}
+	vm.run_vm(&state, alloc)
+}
+
+read_all_stdin_bytes :: proc(alloc: mem.Allocator) -> (string, bool) {
+	buf := make([dynamic]u8, 0, 1024, alloc)
+	chunk: [4096]u8
+	for {
+		n, err := os.read(os.stdin, chunk[:])
+		if n > 0 {
+			append(&buf, ..chunk[:n])
+		}
+		if n <= 0 || err != nil {
+			break
+		}
+	}
+	return string(buf[:]), true
+}
+
+run_format_cli :: proc(cli: ^ParsedCli) -> int {
+	arena := utils.make_arena()
+	alloc := virtual.arena_allocator(arena)
+	defer cleanup_compilation_arena(arena)
+
+	opts := format.FormatOptions {
+		use_spaces = cli.fmt_spaces,
+		tab_size   = cli.fmt_tabsize if cli.fmt_tabsize > 0 else 4,
+	}
+
+	if cli.fmt_stdin {
+		raw, _ := read_all_stdin_bytes(alloc)
+		formatted, ferr, ok := format.format_source(raw, "<stdin>", alloc, opts)
+		if !ok {
+			fmt.eprintfln("Error: %s", ferr)
+			return 1
+		}
+		if cli.fmt_check {
+			return 0 if formatted == raw else 1
+		}
+		fmt.print(formatted)
+		return 0
+	}
+
+	files, terr, tok_ok := format.collect_format_targets(cli.targets[:], alloc)
+	if !tok_ok {
+		fmt.eprintfln("Error: %s", terr)
+		return 1
+	}
+
+	unformatted_count := 0
+	error_count := 0
+	for fp in files {
+		raw_bytes, rerr := os.read_entire_file(fp, alloc)
+		if rerr != nil {
+			fmt.eprintfln("Error: Failed to read '%s': %v", fp, rerr)
+			error_count += 1
+			continue
+		}
+		raw_str := string(raw_bytes)
+		formatted, ferr, fok := format.format_source(raw_str, fp, alloc, opts)
+		if !fok {
+			fmt.eprintfln("Error: %s", ferr)
+			error_count += 1
+			continue
+		}
+		if cli.fmt_stdout {
+			fmt.print(formatted)
+			continue
+		}
+		if formatted != raw_str {
+			unformatted_count += 1
+			if cli.fmt_check {
+				fmt.eprintfln("Would reformat %s", fp)
+			} else {
+				werr := os.write_entire_file_from_string(fp, formatted)
+				if werr != nil {
+					fmt.eprintfln("Error: Failed to write '%s': %v", fp, werr)
+					error_count += 1
+				}
+			}
+		}
+	}
+
+	if error_count > 0 {
+		return 1
+	}
+	if cli.fmt_check && unformatted_count > 0 {
+		return 1
+	}
+	return 0
+}
+
+try_run_self_bundled_executable :: proc() -> bool {
+	probe_arena := utils.make_arena()
+	probe_alloc := virtual.arena_allocator(probe_arena)
+	star_bytes, exe_path, has_bundle := instructions.try_extract_bundled_star_from_self(probe_alloc)
+	if !has_bundle {
+		utils.destroy_arena(probe_arena)
+		return false
+	}
+
+	BundledJob :: struct {
+		star_bytes: []u8,
+		exe_path:   string,
+		alloc:      mem.Allocator,
+	}
+	vm.run_on_large_stack(
+		BundledJob{star_bytes = star_bytes, exe_path = exe_path, alloc = probe_alloc},
+		proc(job: BundledJob) {
+			bc, methods, consts, _, err_msg, ok := instructions.try_read_star_bytes_with_meta(job.star_bytes, job.exe_path, job.alloc)
+			if !ok {
+				fmt.eprintln(err_msg)
+				os.exit(1)
+			}
+			defer delete(methods)
+			state := vm.VM {
+				program      = bc,
+				methods      = methods,
+				const_pool   = consts,
+				program_args = os.args[1:],
+			}
+			vm.run_vm(&state, job.alloc)
+		},
+	)
+	cleanup_compilation_arena(probe_arena)
+	return true
+}
+
 main :: proc() {
+	if try_run_self_bundled_executable() {
+		return
+	}
+
 	cli, err_msg, ok := parse_cli_args(os.args[1:])
 	defer destroy_parsed_cli(&cli)
 
@@ -162,24 +337,55 @@ main :: proc() {
 		}
 		return
 
-	case .Emit, .Merge, .Info, .Run:
-		RunJob :: struct {
-			targets:   []string,
+	case .Fmt:
+		code := run_format_cli(&cli)
+		if code != 0 {
+			os.exit(code)
+		}
+		return
+
+	case .Repl:
+		ReplJob :: struct {
 			lib_paths: []string,
-			prog_args: []string,
-			out_path:  string,
-			mode:      CliMode,
-			disasm:    bool,
+			code:      ^int,
+		}
+		code := 0
+		vm.run_on_large_stack(ReplJob{lib_paths = cli.lib_paths[:], code = &code}, proc(job: ReplJob) {
+			if len(job.lib_paths) > 0 {
+				compile.set_extra_lib_paths(job.lib_paths)
+			}
+			defer if len(job.lib_paths) > 0 {
+				compile.clear_extra_lib_paths()
+			}
+			job.code^ = repl.run_interactive_repl()
+		})
+		if code != 0 {
+			os.exit(code)
+		}
+		return
+
+	case .Eval, .Bundle, .Emit, .Merge, .Info, .Run:
+		RunJob :: struct {
+			targets:    []string,
+			lib_paths:  []string,
+			prog_args:  []string,
+			out_path:   string,
+			target_bin: string,
+			eval_code:  string,
+			mode:       CliMode,
+			disasm:     bool,
 		}
 		job := new(RunJob)
 		defer free(job)
 		job^ = RunJob {
-			targets   = cli.targets[:],
-			lib_paths = cli.lib_paths[:],
-			prog_args = cli.prog_args[:],
-			out_path  = cli.out_path,
-			mode      = cli.mode,
-			disasm    = cli.disasm,
+			targets    = cli.targets[:],
+			lib_paths  = cli.lib_paths[:],
+			prog_args  = cli.prog_args[:],
+			out_path   = cli.out_path,
+			target_bin = cli.target_bin,
+			eval_code  = cli.eval_code,
+			mode       = cli.mode,
+			disasm     = cli.disasm,
 		}
 		// Run on a dedicated large stack so deeply nested native callbacks fail cleanly
 		// with a StackOverflowError instead of exhausting the default host stack.
@@ -190,12 +396,18 @@ main :: proc() {
 			defer if len(job.lib_paths) > 0 {
 				compile.clear_extra_lib_paths()
 			}
+			if job.mode == .Eval {
+				run_eval_target(job.eval_code, job.disasm, job.prog_args)
+				return
+			}
 			if job.mode == .Merge {
 				merge_star_targets(job.targets, job.out_path, job.disasm)
 				return
 			}
 			for target, idx in job.targets {
 				#partial switch job.mode {
+				case .Bundle:
+					bundle_target(target, job.out_path, job.target_bin, job.disasm)
 				case .Emit:
 					emit_star_target(target, job.out_path, job.disasm)
 				case .Info:

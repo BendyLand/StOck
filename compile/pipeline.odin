@@ -8,6 +8,8 @@ import "core:strings"
 import "../ast"
 import "../heap"
 import inst "../instructions"
+import "../parser"
+import tok "../tokens"
 import "../types"
 
 // ============================================================================
@@ -54,6 +56,127 @@ compile_to_star :: proc(input_path: string, out_path: string, arena: mem.Allocat
 
 	inst.write_star_file_with_meta(target_out, bytecode[:], label_map, emitter.consts[:], meta, arena)
 	return target_out
+}
+
+// Compiles a `.st` file, package directory, or `.star` archive and bundles it with the host
+// (or `--target-bin`) `stock` VM binary into a zero-dependency standalone native executable.
+bundle_to_executable :: proc(
+	input_path: string,
+	out_path: string,
+	target_bin: string,
+	arena: mem.Allocator,
+) -> (written_path: string, err_msg: string, ok: bool) {
+	target_out := out_path if out_path != "" else inst.default_bundle_output_path(input_path, target_bin, arena)
+
+	star_bytes: []u8
+	if is_existing_star_archive(input_path, arena) {
+		bc, methods, consts, meta, rerr, rok := inst.try_read_star_file_with_meta(input_path, arena)
+		if !rok {
+			return "", rerr, false
+		}
+		defer delete(methods)
+		if meta.has_meta && meta.is_library {
+			return "", fmt.aprintf("Cannot bundle library archive '%s' without an entrypoint (@main or top-level code)", input_path, allocator = arena), false
+		}
+		star_bytes = inst.encode_star_bytes_with_meta(bc[:], methods, consts, meta, arena)
+	} else {
+		units := load_package_graph_from_entry(input_path, arena)
+		emitter, compiler := compile_package_units_detailed(units, arena)
+		if is_library_compilation(compiler, units) {
+			return "", fmt.aprintf("Cannot bundle library '%s' without an entrypoint (@main or top-level statements)", input_path, allocator = arena), false
+		}
+		meta := build_star_archive_meta(compiler, units, false)
+		bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena, emitter.consts[:])
+		defer delete(label_map)
+		star_bytes = inst.encode_star_bytes_with_meta(bytecode[:], label_map, emitter.consts[:], meta, arena)
+	}
+
+	werr, wok := inst.write_bundled_executable(target_out, target_bin, star_bytes, arena)
+	if !wok {
+		return "", werr, false
+	}
+	return target_out, "", true
+}
+
+// Compiles an in-memory source snippet (e.g. `stock -e '<code>'`) relative to the working directory.
+compile_inline_source :: proc(source: string, virtual_label: string, arena: mem.Allocator) -> CompiledBundle {
+	prog := parser.parse_source(source, virtual_label, arena)
+	prog.Filepath = virtual_label
+	units := load_package_graph_from_ast(prog, arena)
+	if len(units) > 0 && units[0].is_root {
+		units[0].dir_path = "."
+	}
+	emitter := compile_package_units(units, arena)
+	bc, label_map := inst.resolve_labels_with_map(emitter.code[:], arena, emitter.consts[:])
+	return CompiledBundle{
+		bytecode = bc,
+		methods  = label_map,
+		consts   = emitter.consts[:],
+	}
+}
+
+// Non-exiting compiler probe/compile helper for interactive `stock repl` turns.
+// When `emit_bytecode` is false, performs full lex/parse/resolve/typecheck/compile under diagnostic capture
+// without resolving labels, returning the formatted static type of `probe_var` (if requested).
+try_compile_repl_source :: proc(
+	source: string,
+	probe_var: string,
+	emit_bytecode: bool,
+	arena: mem.Allocator,
+) -> (
+	bundle: CompiledBundle,
+	inferred_type: string,
+	diags: []tok.CapturedDiagnostic,
+	ok: bool,
+) {
+	tok.begin_diagnostic_capture(arena)
+	defer tok.end_diagnostic_capture()
+
+	prog := parser.parse_source(source, "<repl>", arena)
+	prog.Filepath = "<repl>"
+	units := load_package_graph_from_ast(prog, arena)
+	if len(units) > 0 && units[0].is_root {
+		units[0].dir_path = "."
+	}
+	emitter, compiler := compile_package_units_detailed(units, arena)
+	captured := tok.get_captured_diagnostics()
+	has_err := false
+	for d in captured {
+		if d.severity == .Error {
+			has_err = true
+			break
+		}
+	}
+	if has_err {
+		out_diags := make([]tok.CapturedDiagnostic, len(captured), arena)
+		copy(out_diags, captured)
+		return CompiledBundle{}, "", out_diags, false
+	}
+
+	if probe_var != "" && compiler != nil {
+		inferred_type = "Any"
+		if fd, has_fd := compiler.top_vars[probe_var]; has_fd {
+			eff_t := fd.Type
+			if eff_t == nil && fd.Init != nil && len(units) > 0 && len(units[0].files) > 0 {
+				root_lf := &units[0].files[0]
+				fs := make_func_scope(arena, units[0].id, "<repl>", &root_lf.imports, "", "", "", false)
+				eff_t = infer_concrete_expr_type(compiler, &fs, fd.Init, false)
+			}
+			if eff_t != nil {
+				inferred_type = format_st_type(eff_t, arena, "Any", true)
+			}
+		}
+	}
+
+	if emit_bytecode {
+		bc, label_map := inst.resolve_labels_with_map(emitter.code[:], arena, emitter.consts[:])
+		bundle = CompiledBundle{
+			bytecode = bc,
+			methods  = label_map,
+			consts   = emitter.consts[:],
+		}
+	}
+	return bundle, inferred_type, nil, true
 }
 
 is_library_compilation :: proc(c: ^StCompiler, units: []^PackageUnit) -> bool {

@@ -531,6 +531,12 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		     "poll", "wait", "hasPending", "isInterrupted", "count", "send", "kill", "raise":
 			return true
 		}
+	case "Ffi#Module":
+		switch name {
+		case "open", "libc", "libm", "nullPtr", "null", "sizeofPtr", "ext", "fromAddress",
+		     "alloc", "free", "cString", "withBuffer", "withCString", "memcpy":
+			return true
+		}
 	case "List#Module", "Array#Module":
 		switch name {
 		case "empty", "of", "apply", "fill", "range", "fromSeq", "fromList":
@@ -606,6 +612,7 @@ resolve_stdlib_module_handle :: proc(fs: ^FuncScope, name: string) -> (string, b
 	case "AtomicInt":     return "AtomicInt#Module", true
 	case "Poll":          return "Poll#Module", true
 	case "Signal":        return "Signal#Module", true
+	case "Ffi":           return "Ffi#Module", true
 	case "Assert":        return "Assert#Module", true
 	case "IoError":       return "IoError#Module", true
 	case "NetError":      return "NetError#Module", true
@@ -809,6 +816,7 @@ resolve_is_type_descriptor :: proc(c: ^StCompiler, fs: ^FuncScope, t: ^ast.StTyp
 		     "Iterator", "Range", "StringBuilder", "Regex", "RegexMatch", "DateTime", "Duration", "File",
 		     "ParsedUrl", "Json", "CliSpec", "ParsedArgs", "TcpStream", "TcpListener", "UdpSocket", "HttpResponse",
 		     "Future", "Task", "Channel", "Mutex", "AtomicInt",
+		     "Ffi", "DynLib", "FfiFn", "CPtr",
 		     "StdIn", "StdOut", "StdErr", "Console", "IO", "Math":
 			return x.Name
 		case "View":
@@ -1374,7 +1382,8 @@ canonical_extension_head :: proc(
 		     "File", "SeekFrom", "FileStat", "DirEntry", "ProcessResult", "ChildProcess",
 		     "DateTime", "Duration", "ParsedUrl", "Json", "CliSpec", "ParsedArgs",
 		     "TcpStream", "TcpListener", "UdpSocket", "HttpResponse",
-		     "Future", "Task", "Channel", "Mutex", "AtomicInt", "Poll", "Signal":
+		     "Future", "Task", "Channel", "Mutex", "AtomicInt", "Poll", "Signal",
+		     "Ffi", "DynLib", "FfiFn", "CPtr":
 			return x.Name
 		}
 		tmp_fs := FuncScope{pkg_id = pkg_id, file_imports = file_imports}

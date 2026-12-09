@@ -100,11 +100,27 @@ clear_extra_lib_paths :: proc() {
 	configured_lib_paths = nil
 }
 
-get_effective_lib_paths :: proc(arena: mem.Allocator) -> []string {
-	out := make([dynamic]string, 0, len(configured_lib_paths) + 4, arena)
+get_effective_lib_paths :: proc(arena: mem.Allocator, importer_dir: string = "") -> []string {
+	out := make([dynamic]string, 0, len(configured_lib_paths) + 8, arena)
 	for p in configured_lib_paths {
 		if p != "" {
 			append(&out, p)
+		}
+	}
+	if m, has_m := discover_manifest_for_dir(importer_dir, arena); has_m {
+		for lp in m.lib_paths {
+			if lp != "" && !slice.contains(out[:], lp) {
+				append(&out, lp)
+			}
+		}
+	}
+	if ws := tok.get_workspace_root_override(); ws != "" && ws != importer_dir {
+		if wm, has_wm := discover_manifest_for_dir(ws, arena); has_wm {
+			for lp in wm.lib_paths {
+				if lp != "" && !slice.contains(out[:], lp) {
+					append(&out, lp)
+				}
+			}
 		}
 	}
 	env_val, has_env := os.lookup_env("STOCK_LIB_PATH", arena)
@@ -121,6 +137,7 @@ get_effective_lib_paths :: proc(arena: mem.Allocator) -> []string {
 			}
 		}
 	}
+	append_standard_user_lib_paths(&out, arena)
 	return out[:]
 }
 
@@ -191,7 +208,8 @@ load_package_graph_from_entry :: proc(entry_path: string, arena: mem.Allocator) 
 		topo_order  = make([dynamic]^PackageUnit, 0, arena),
 	}
 
-	cleaned := path_clean(entry_path, arena)
+	resolved_entry := resolve_manifest_entry_target(entry_path, arena)
+	cleaned := path_clean(resolved_entry, arena)
 	root_unit := new(PackageUnit, arena)
 	root_unit.id = ""
 	root_unit.canon_key = fmt.aprintf("__root__:%s", cleaned, allocator = arena)
@@ -441,6 +459,70 @@ find_sibling_package_files :: proc(search_dir: string, target_pkg: string, exclu
 	return matched[:]
 }
 
+classify_manifest_target :: proc(target: string, arena: mem.Allocator) -> (string, ImportResolutionKind, bool) {
+	resolved := resolve_manifest_dependency_root(target, arena)
+	if strings.has_suffix(resolved, ".star") && !os.is_dir(resolved) && os.exists(resolved) {
+		return resolved, .StarArchive, true
+	}
+	if os.is_dir(resolved) {
+		return resolved, .Directory, true
+	}
+	if tok.source_file_exists(resolved) {
+		return resolved, .SingleFile, true
+	}
+	st_cand := fmt.aprintf("%s.st", resolved, allocator = arena)
+	if tok.source_file_exists(st_cand) {
+		return st_cand, .SingleFile, true
+	}
+	star_cand := fmt.aprintf("%s.star", resolved, allocator = arena)
+	if !os.is_dir(star_cand) && os.exists(star_cand) {
+		return star_cand, .StarArchive, true
+	}
+	return "", .Directory, false
+}
+
+lookup_dep_in_manifest :: proc(m: ^ProjectManifest, raw: string, arena: mem.Allocator) -> (string, ImportResolutionKind, bool) {
+	if m == nil || len(m.dependencies) == 0 {
+		return "", .Directory, false
+	}
+	if direct, ok := m.dependencies[raw]; ok {
+		return classify_manifest_target(direct, arena)
+	}
+	if slash := strings.index_byte(raw, '/'); slash > 0 {
+		head := raw[:slash]
+		sub := raw[slash + 1:]
+		if base_dep, ok := m.dependencies[head]; ok {
+			dep_root := resolve_manifest_dependency_root(base_dep, arena)
+			if os.is_dir(dep_root) {
+				sub_cand := path_join(dep_root, sub, arena)
+				return classify_manifest_target(sub_cand, arena)
+			}
+		}
+	}
+	return "", .Directory, false
+}
+
+try_resolve_manifest_dependency :: proc(
+	importer_dir: string,
+	ws_base: string,
+	raw: string,
+	arena: mem.Allocator,
+) -> (string, ImportResolutionKind, bool) {
+	if m, has_m := discover_manifest_for_dir(importer_dir, arena); has_m {
+		if target, kind, ok := lookup_dep_in_manifest(m, raw, arena); ok {
+			return target, kind, true
+		}
+	}
+	if ws_base != "" && path_clean(importer_dir, arena) != path_clean(ws_base, arena) {
+		if wm, has_wm := discover_manifest_for_dir(ws_base, arena); has_wm {
+			if target, kind, ok := lookup_dep_in_manifest(wm, raw, arena); ok {
+				return target, kind, true
+			}
+		}
+	}
+	return "", .Directory, false
+}
+
 try_resolve_import_location :: proc(
 	importer_file: string,
 	importer_dir: string,
@@ -469,7 +551,7 @@ try_resolve_import_location :: proc(
 			if !os.is_dir(ws_star) && os.exists(ws_star) {
 				return ws_star, .StarArchive, nil, true
 			}
-			for lp in get_effective_lib_paths(arena) {
+			for lp in get_effective_lib_paths(arena, importer_dir) {
 				if os.is_dir(lp) {
 					cand := path_join(lp, raw, arena)
 					if !os.is_dir(cand) && os.exists(cand) {
@@ -532,8 +614,13 @@ try_resolve_import_location :: proc(
 			}
 		}
 
-		// 4. Configured `-L` / `--lib` library directories & `.star` archives (plus `STOCK_LIB_PATH`)
-		for lp in get_effective_lib_paths(arena) {
+		// 3b. Project manifest (`stock.toml`) `[dependencies]` mappings
+		if m_target, m_kind, m_ok := try_resolve_manifest_dependency(importer_dir, ws_base, raw, arena); m_ok {
+			return m_target, m_kind, nil, true
+		}
+
+		// 4. Configured `-L` / `--lib` library directories & `.star` archives (plus `stock.toml` `lib_paths`, `STOCK_LIB_PATH`, `~/.stock/lib`)
+		for lp in get_effective_lib_paths(arena, importer_dir) {
 			if os.is_dir(lp) {
 				lp_star := path_join(lp, fmt.aprintf("%s.star", raw, allocator = arena), arena)
 				if !os.is_dir(lp_star) && os.exists(lp_star) {
@@ -541,7 +628,13 @@ try_resolve_import_location :: proc(
 				}
 				lp_dir := path_join(lp, raw, arena)
 				if os.is_dir(lp_dir) {
-					return lp_dir, .Directory, nil, true
+					resolved_dir := resolve_manifest_dependency_root(lp_dir, arena)
+					if os.is_dir(resolved_dir) {
+						return resolved_dir, .Directory, nil, true
+					}
+					if tok.source_file_exists(resolved_dir) {
+						return resolved_dir, .SingleFile, nil, true
+					}
 				}
 				lp_st := path_join(lp, fmt.aprintf("%s.st", raw, allocator = arena), arena)
 				if tok.source_file_exists(lp_st) {
@@ -913,7 +1006,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			// 0. Built-in virtual stdlib imports
 			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/iter" || imp.Path == "std/ordering" ||
 			   imp.Path == "std/errors" || imp.Path == "std/result" || imp.Path == "std/text" || imp.Path == "std/encoding" ||
-			   imp.Path == "std/concurrent" || imp.Path == "std/sync" {
+			   imp.Path == "std/concurrent" || imp.Path == "std/sync" || imp.Path == "std/ffi" {
 				for sel in imp.Selectors {
 					if !sel.IsWildcard && sel.LocalName != "_" {
 						lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
@@ -946,6 +1039,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			   imp.Path == "Mutex" || imp.Path == "std/sync/Mutex" || imp.Path == "std/concurrent/Mutex" ||
 			   imp.Path == "AtomicInt" || imp.Path == "std/sync/AtomicInt" || imp.Path == "std/concurrent/AtomicInt" ||
 			   imp.Path == "Signal" || imp.Path == "std/signal" || imp.Path == "std/signal/Signal" || imp.Path == "std/os/Signal" ||
+			   imp.Path == "Ffi" || imp.Path == "std/ffi/Ffi" ||
 			   imp.Path == "Assert" || imp.Path == "std/test" || imp.Path == "std/test/Assert" {
 				canon_mod := "Path"
 				default_alias := "Path"
@@ -990,6 +1084,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				case "AtomicInt", "std/sync/AtomicInt", "std/concurrent/AtomicInt": canon_mod = "AtomicInt"; default_alias = "AtomicInt"
 				case "Signal", "std/signal/Signal", "std/os/Signal": canon_mod = "Signal"; default_alias = "Signal"
 				case "std/signal":      canon_mod = "Signal";  default_alias = "signal"
+				case "Ffi", "std/ffi/Ffi": canon_mod = "Ffi"; default_alias = "Ffi"
 				case "Assert", "std/test/Assert": canon_mod = "Assert"; default_alias = "Assert"
 				case "std/test":        canon_mod = "Assert";  default_alias = "test"
 				}
@@ -1009,6 +1104,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 							   sel.OrigName == "Args" || sel.OrigName == "Cli" ||
 							   sel.OrigName == "Task" || sel.OrigName == "Future" || sel.OrigName == "Channel" ||
 							   sel.OrigName == "Poll" || sel.OrigName == "Mutex" || sel.OrigName == "AtomicInt" || sel.OrigName == "Signal" ||
+							   sel.OrigName == "Ffi" || sel.OrigName == "DynLib" || sel.OrigName == "FfiFn" || sel.OrigName == "CPtr" ||
 							   sel.OrigName == "NetError" || sel.OrigName == "IoError" {
 								lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
 									pkg_id    = "$builtin$",

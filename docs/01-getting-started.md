@@ -97,10 +97,13 @@ You only need one command (`stock <file.st>`) to get going. Later on, these buil
 
 | Task | Command |
 | --- | --- |
-| Run a `.st` file or package folder | `stock app.st [args...]` |
+| Run a `.st` file or `stock.toml` project | `stock app.st [args...]` |
+| Evaluate a quick one-liner | `stock -e 'println(1 + 2)'` |
+| Start the interactive REPL | `stock repl` |
+| Format `.st` source files | `stock fmt` |
 | Run `@test` unit tests | `stock test` |
-| Compile to a standalone `.star` file | `stock app.st -o app.star` |
-| Run a compiled `.star` file | `stock app.star [args...]` |
+| Bundle a standalone native executable | `stock bundle app.st -o my_app` |
+| Compile to a portable `.star` archive | `stock app.st -o app.star` |
 | Start the Language Server for editors | `stock lsp` |
 | See all CLI flags | `stock --help` |
 
@@ -108,7 +111,7 @@ You only need one command (`stock <file.st>`) to get going. Later on, these buil
 
 ## 5. Optional: Editor Setup (`stock lsp`)
 
-StOck includes a built-in Language Server (`stock lsp`) that gives you live error squiggles, hover types, go-to-definition, and dot-autocompletion.
+StOck includes a built-in Language Server (`stock lsp`) that gives you live error squiggles, hover types, go-to-definition, find-references, cross-file rename refactoring, workspace symbol search, formatting, and dot-autocompletion.
 
 - **Helix:** Run `./editors/helix/install.sh` to install the Tree-sitter syntax highlighter and register `stock-lsp`, then check `hx --health stock`.
 - **Neovim:** Add a `FileType` autocmd starting `cmd = { "stock", "lsp" }` for `*.st` files (see the full snippet in the root [`README.md`](../README.md#editor-setup-stock-lsp)).

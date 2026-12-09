@@ -4,10 +4,13 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:slice"
 import "core:strings"
 
 import "../ast"
 import "../compile"
+import "../format"
+import tok "../tokens"
 import "../utils"
 
 // ============================================================================
@@ -42,7 +45,7 @@ LSP_COMP_ENUM_MEMBER  :: 20
 LSP_COMP_CONSTANT     :: 21
 
 STOCK_KEYWORDS := [?]string{
-	"def", "val", "var", "class", "case", "trait", "object", "enum", "type",
+	"def", "val", "var", "class", "case", "trait", "object", "enum", "type", "extension",
 	"package", "import", "using", "private", "override", "extends", "with",
 	"match", "if", "then", "else", "for", "yield", "while", "do",
 	"return", "break", "continue", "defer", "comptime", "new",
@@ -50,7 +53,7 @@ STOCK_KEYWORDS := [?]string{
 }
 
 STOCK_BUILTIN_TYPES := [?]string{
-	"Int", "Long", "Short", "Byte", "Double", "Float", "Boolean", "Char", "String", "Unit", "Any",
+	"Int", "Long", "ULong", "UInt", "Short", "Byte", "Double", "Float", "Boolean", "Char", "String", "Bytes", "Unit", "Any",
 }
 
 // ============================================================================
@@ -1176,5 +1179,541 @@ handle_signature_help :: proc(s: ^LspServer, id: RpcId, params: json.Object, all
 	strings.write_int(&b, active_param)
 	strings.write_byte(&b, '}')
 
+	send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+}
+
+// ============================================================================
+// 6. Refactoring & Workspace Capabilities:
+//    `textDocument/references`, `textDocument/prepareRename`,
+//    `textDocument/rename`, `workspace/symbol`, `textDocument/formatting`
+// ============================================================================
+
+LspSpanHit :: struct {
+	filepath: string,
+	span:     ast.ByteSpan,
+	range:    compile.LspRange,
+	raw_text: string,
+}
+
+resolve_sym_def_at_cursor :: proc(
+	snap: ^compile.AnalysisSnapshot,
+	ifile: ^compile.IndexedFile,
+	byte_off: int,
+) -> (def: compile.SymDef, cursor_span: ast.ByteSpan, ok: bool) {
+	if ref, has_ref := find_best_ref_at_byte(ifile, byte_off); has_ref && ref.target_id != "" {
+		if d, has_d := snap.defs[ref.target_id]; has_d && d.filepath != "" && d.filepath != "<input>" {
+			return d, ref.span, true
+		}
+	}
+	if d, has_def := find_def_at_name_byte(snap, ifile, byte_off); has_def && d.filepath != "" && d.filepath != "<input>" {
+		return d, d.name_span, true
+	}
+	return {}, {}, false
+}
+
+collect_workspace_st_files :: proc(s: ^LspServer, alloc: mem.Allocator) -> []string {
+	seen := make(map[string]bool, allocator = alloc)
+	out := make([dynamic]string, 0, 16, alloc)
+
+	for doc_fp in s.open_docs {
+		canon := tok.normalize_overlay_path(doc_fp, alloc)
+		if canon != "" && !seen[canon] && tok.source_file_exists(canon) {
+			seen[canon] = true
+			append(&out, canon)
+		}
+	}
+
+	if s.root_path != "" && os.is_dir(s.root_path) {
+		files, _, fok := format.collect_format_targets([]string{s.root_path}, alloc)
+		if fok {
+			for fp in files {
+				canon := tok.normalize_overlay_path(fp, alloc)
+				if canon != "" && !seen[canon] {
+					seen[canon] = true
+					append(&out, canon)
+				}
+			}
+		}
+	}
+
+	slice.sort(out[:])
+	return out[:]
+}
+
+append_unique_hit :: proc(
+	hits: ^[dynamic]LspSpanHit,
+	seen: ^map[string]bool,
+	filepath: string,
+	li: compile.LineIndex,
+	span: ast.ByteSpan,
+	alloc: mem.Allocator,
+) {
+	if filepath == "" || filepath == "<input>" || span.end <= span.start {
+		return
+	}
+	key := fmt.aprintf("%s:%d:%d", filepath, span.start, span.end, allocator = alloc)
+	if seen[key] {
+		return
+	}
+	seen[key] = true
+	raw := ""
+	if span.start >= 0 && span.end <= len(li.source) {
+		raw = li.source[span.start:span.end]
+	}
+	append(hits, LspSpanHit{
+		filepath = strings.clone(filepath, alloc),
+		span     = span,
+		range    = compile.byte_span_to_lsp_range(li, span),
+		raw_text = strings.clone(raw, alloc),
+	})
+}
+
+collect_refs_in_snapshot :: proc(
+	snap: ^compile.AnalysisSnapshot,
+	target_def: compile.SymDef,
+	include_decl: bool,
+	hits: ^[dynamic]LspSpanHit,
+	seen: ^map[string]bool,
+	covered_files: ^map[string]bool,
+	alloc: mem.Allocator,
+) {
+	if snap == nil {
+		return
+	}
+
+	// Match `target_def` in `snap` by its canonical `(filepath, name_span)` coordinate so
+	// cross-entry snapshots (where package IDs differ, e.g. `""` vs `"pkg$0$lib"`) match identically.
+	matched_ids := make(map[string]bool, allocator = alloc)
+	for did, d in snap.defs {
+		if d.filepath == target_def.filepath && d.name_span == target_def.name_span && d.name == target_def.name {
+			matched_ids[did] = true
+			if include_decl {
+				if dfile, ok := snap.files[d.filepath]; ok {
+					append_unique_hit(hits, seen, d.filepath, dfile.line_index, d.name_span, alloc)
+				}
+			}
+		}
+	}
+
+	for fp, ifile in snap.files {
+		covered_files[fp] = true
+		if len(matched_ids) == 0 {
+			continue
+		}
+		for r in ifile.refs {
+			if r.target_id != "" && matched_ids[r.target_id] {
+				append_unique_hit(hits, seen, fp, ifile.line_index, r.span, alloc)
+			}
+		}
+	}
+}
+
+gather_all_symbol_occurrences :: proc(
+	s: ^LspServer,
+	primary_snap: ^compile.AnalysisSnapshot,
+	target_def: compile.SymDef,
+	include_decl: bool,
+	alloc: mem.Allocator,
+) -> []LspSpanHit {
+	hits := make([dynamic]LspSpanHit, 0, 16, alloc)
+	seen := make(map[string]bool, allocator = alloc)
+	covered := make(map[string]bool, allocator = alloc)
+
+	if include_decl {
+		if dfile, ok := primary_snap.files[target_def.filepath]; ok {
+			append_unique_hit(&hits, &seen, target_def.filepath, dfile.line_index, target_def.name_span, alloc)
+		} else if src, sok := tok.read_source_file(target_def.filepath, alloc); sok {
+			li := compile.build_line_index(src, alloc)
+			append_unique_hit(&hits, &seen, target_def.filepath, li, target_def.name_span, alloc)
+		}
+	}
+
+	collect_refs_in_snapshot(primary_snap, target_def, include_decl, &hits, &seen, &covered, alloc)
+
+	// Local variables and parameters cannot escape their defining file.
+	is_file_local := target_def.kind == .LocalVal || target_def.kind == .LocalVar || target_def.kind == .Param
+	if !is_file_local {
+		ws_files := collect_workspace_st_files(s, alloc)
+		for wfp in ws_files {
+			if covered[wfp] {
+				continue
+			}
+			sub_snap := compile.analyze_entry_for_lsp(wfp, alloc)
+			collect_refs_in_snapshot(sub_snap, target_def, include_decl, &hits, &seen, &covered, alloc)
+		}
+	}
+
+	slice.sort_by(hits[:], proc(a, b: LspSpanHit) -> bool {
+		if a.filepath != b.filepath {
+			return a.filepath < b.filepath
+		}
+		if a.span.start != b.span.start {
+			return a.span.start < b.span.start
+		}
+		return a.span.end < b.span.end
+	})
+	return hits[:]
+}
+
+handle_references :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: mem.Allocator) {
+	path, pos, ok := extract_doc_path_and_pos(params, alloc)
+	if !ok {
+		send_rpc_result(&s.transport, id, "[]", alloc)
+		return
+	}
+	snap, ifile := ensure_file_in_snapshot(s, path)
+	if snap == nil || ifile == nil {
+		send_rpc_result(&s.transport, id, "[]", alloc)
+		return
+	}
+
+	include_decl := true
+	if ctx_obj, has_ctx := json_get_obj(params, "context"); has_ctx {
+		if inc_val, has_inc := json_get_bool(ctx_obj, "includeDeclaration"); has_inc {
+			include_decl = inc_val
+		}
+	}
+
+	byte_off := compile.lsp_pos_to_byte_offset(ifile.line_index, pos)
+	target_def, _, dok := resolve_sym_def_at_cursor(snap, ifile, byte_off)
+	if !dok || target_def.name_span.end <= target_def.name_span.start {
+		send_rpc_result(&s.transport, id, "[]", alloc)
+		return
+	}
+
+	hits := gather_all_symbol_occurrences(s, snap, target_def, include_decl, alloc)
+
+	b := strings.builder_make(alloc)
+	strings.write_byte(&b, '[')
+	for h, idx in hits {
+		if idx > 0 do strings.write_byte(&b, ',')
+		uri := path_to_file_uri(h.filepath, alloc)
+		strings.write_string(&b, "{\"uri\":")
+		write_json_escaped_string(&b, uri)
+		strings.write_string(&b, ",\"range\":")
+		write_lsp_range_json(&b, h.range)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_byte(&b, ']')
+	send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+}
+
+strip_backticks :: proc(raw: string) -> string {
+	if len(raw) >= 2 && raw[0] == '`' && raw[len(raw) - 1] == '`' {
+		return raw[1 : len(raw) - 1]
+	}
+	return raw
+}
+
+is_reserved_keyword :: proc(name: string) -> bool {
+	for kw in STOCK_KEYWORDS {
+		if kw == name do return true
+	}
+	return false
+}
+
+validate_rename_identifier :: proc(new_name: string) -> (err_msg: string, ok: bool) {
+	if len(new_name) == 0 {
+		return "New symbol name cannot be empty", false
+	}
+	if len(new_name) >= 2 && new_name[0] == '`' && new_name[len(new_name) - 1] == '`' {
+		inner := new_name[1 : len(new_name) - 1]
+		if len(inner) == 0 || strings.contains_any(inner, "`\r\n") {
+			return "Invalid backticked identifier", false
+		}
+		return "", true
+	}
+	first := new_name[0]
+	if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_') {
+		return "Identifier must start with a letter or '_'", false
+	}
+	for i := 1; i < len(new_name); i += 1 {
+		c := new_name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return "Identifier may only contain letters, digits, or '_'", false
+		}
+	}
+	if is_reserved_keyword(new_name) {
+		return "Identifier is a reserved StOck keyword (wrap in backticks to use as an identifier)", false
+	}
+	return "", true
+}
+
+is_def_renameable :: proc(d: compile.SymDef) -> bool {
+	if d.filepath == "" || d.filepath == "<input>" || d.name == "" || d.name == "this" || d.kind == .Constructor || d.kind == .Package {
+		return false
+	}
+	return d.name_span.end > d.name_span.start
+}
+
+handle_prepare_rename :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: mem.Allocator) {
+	path, pos, ok := extract_doc_path_and_pos(params, alloc)
+	if !ok {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+	snap, ifile := ensure_file_in_snapshot(s, path)
+	if snap == nil || ifile == nil {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+
+	byte_off := compile.lsp_pos_to_byte_offset(ifile.line_index, pos)
+	target_def, cursor_span, dok := resolve_sym_def_at_cursor(snap, ifile, byte_off)
+	if !dok || !is_def_renameable(target_def) || cursor_span.end <= cursor_span.start {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+
+	src := ifile.line_index.source
+	if cursor_span.start < 0 || cursor_span.end > len(src) || strip_backticks(src[cursor_span.start:cursor_span.end]) != target_def.name {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+
+	rng := compile.byte_span_to_lsp_range(ifile.line_index, cursor_span)
+	b := strings.builder_make(alloc)
+	strings.write_string(&b, "{\"range\":")
+	write_lsp_range_json(&b, rng)
+	strings.write_string(&b, ",\"placeholder\":")
+	write_json_escaped_string(&b, src[cursor_span.start:cursor_span.end])
+	strings.write_byte(&b, '}')
+	send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+}
+
+handle_rename :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: mem.Allocator) {
+	path, pos, ok := extract_doc_path_and_pos(params, alloc)
+	if !ok {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+	new_name, has_new := json_get_str(params, "newName")
+	if !has_new {
+		send_rpc_error(&s.transport, id, -32602, "Missing 'newName' parameter for rename", alloc)
+		return
+	}
+	if verr, vok := validate_rename_identifier(new_name); !vok {
+		send_rpc_error(&s.transport, id, -32602, verr, alloc)
+		return
+	}
+
+	snap, ifile := ensure_file_in_snapshot(s, path)
+	if snap == nil || ifile == nil {
+		send_rpc_result(&s.transport, id, "null", alloc)
+		return
+	}
+
+	byte_off := compile.lsp_pos_to_byte_offset(ifile.line_index, pos)
+	target_def, _, dok := resolve_sym_def_at_cursor(snap, ifile, byte_off)
+	if !dok || !is_def_renameable(target_def) {
+		send_rpc_error(&s.transport, id, -32602, "Cannot rename built-in or non-symbol element", alloc)
+		return
+	}
+
+	hits := gather_all_symbol_occurrences(s, snap, target_def, true, alloc)
+
+	// Group valid non-overlapping identifier occurrences by file URI
+	file_order := make([dynamic]string, 0, 4, alloc)
+	by_file := make(map[string][dynamic]LspSpanHit, allocator = alloc)
+
+	for h in hits {
+		if strip_backticks(h.raw_text) != target_def.name {
+			continue
+		}
+		if _, exists := by_file[h.filepath]; !exists {
+			by_file[h.filepath] = make([dynamic]LspSpanHit, 0, 4, alloc)
+			append(&file_order, h.filepath)
+		}
+		arr := by_file[h.filepath]
+		if len(arr) > 0 && h.span.start < arr[len(arr) - 1].span.end {
+			continue
+		}
+		append(&arr, h)
+		by_file[h.filepath] = arr
+	}
+
+	b := strings.builder_make(alloc)
+	strings.write_string(&b, "{\"changes\":{")
+	for fp, fidx in file_order {
+		if fidx > 0 do strings.write_byte(&b, ',')
+		uri := path_to_file_uri(fp, alloc)
+		write_json_escaped_string(&b, uri)
+		strings.write_string(&b, ":[")
+		edits := by_file[fp]
+		for ed, eidx in edits {
+			if eidx > 0 do strings.write_byte(&b, ',')
+			strings.write_string(&b, "{\"range\":")
+			write_lsp_range_json(&b, ed.range)
+			strings.write_string(&b, ",\"newText\":")
+			write_json_escaped_string(&b, new_name)
+			strings.write_byte(&b, '}')
+		}
+		strings.write_byte(&b, ']')
+	}
+	strings.write_string(&b, "}}")
+	send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+}
+
+sym_kind_to_lsp_kind :: proc(k: compile.SymKind) -> (int, bool) {
+	#partial switch k {
+	case .Class:       return LSP_SYM_CLASS, true
+	case .Trait:       return LSP_SYM_INTERFACE, true
+	case .Object:      return LSP_SYM_MODULE, true
+	case .Enum:        return LSP_SYM_ENUM, true
+	case .EnumCase:    return LSP_SYM_ENUM_MEMBER, true
+	case .TypeAlias:   return LSP_SYM_TYPE_PARAM, true
+	case .Constructor: return LSP_SYM_CONSTRUCTOR, true
+	case .Method:      return LSP_SYM_METHOD, true
+	case .Function:    return LSP_SYM_FUNCTION, true
+	case .Field:       return LSP_SYM_FIELD, true
+	}
+	return 0, false
+}
+
+WorkspaceSymEntry :: struct {
+	name:      string,
+	container: string,
+	kind:      int,
+	filepath:  string,
+	span:      ast.ByteSpan,
+	range:     compile.LspRange,
+}
+
+collect_workspace_syms_from_snap :: proc(
+	snap: ^compile.AnalysisSnapshot,
+	query_low: string,
+	out: ^[dynamic]WorkspaceSymEntry,
+	seen: ^map[string]bool,
+	covered: ^map[string]bool,
+	alloc: mem.Allocator,
+) {
+	if snap == nil {
+		return
+	}
+	for fp, ifile in snap.files {
+		covered[fp] = true
+		for did in ifile.file_defs {
+			d, ok := snap.defs[did]
+			if !ok || d.filepath == "" || d.filepath == "<input>" || d.name == "" || d.name == "$error" || d.name_span.end <= d.name_span.start {
+				continue
+			}
+			lkind, keep := sym_kind_to_lsp_kind(d.kind)
+			if !keep {
+				continue
+			}
+			container := compile.clean_qkey_display(d.owner_qkey) if d.owner_qkey != "" else ""
+			if len(query_low) > 0 {
+				nlow := strings.to_lower(d.name, alloc)
+				clow := strings.to_lower(container, alloc)
+				if !strings.contains(nlow, query_low) && !strings.contains(clow, query_low) {
+					continue
+				}
+			}
+			key := fmt.aprintf("%s:%d:%d:%s", d.filepath, d.name_span.start, d.name_span.end, d.name, allocator = alloc)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			append(out, WorkspaceSymEntry{
+				name      = strings.clone(d.name, alloc),
+				container = strings.clone(container, alloc),
+				kind      = lkind,
+				filepath  = strings.clone(d.filepath, alloc),
+				span      = d.name_span,
+				range     = compile.byte_span_to_lsp_range(ifile.line_index, d.name_span),
+			})
+		}
+	}
+}
+
+handle_workspace_symbol :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: mem.Allocator) {
+	raw_query, _ := json_get_str(params, "query")
+	query_low := strings.to_lower(strings.trim_space(raw_query), alloc)
+
+	entries := make([dynamic]WorkspaceSymEntry, 0, 32, alloc)
+	seen := make(map[string]bool, allocator = alloc)
+	covered := make(map[string]bool, allocator = alloc)
+
+	if s.active_snap != nil {
+		collect_workspace_syms_from_snap(s.active_snap, query_low, &entries, &seen, &covered, alloc)
+	}
+	for wfp in collect_workspace_st_files(s, alloc) {
+		if covered[wfp] {
+			continue
+		}
+		sub_snap := compile.analyze_entry_for_lsp(wfp, alloc)
+		collect_workspace_syms_from_snap(sub_snap, query_low, &entries, &seen, &covered, alloc)
+	}
+
+	slice.sort_by(entries[:], proc(a, b: WorkspaceSymEntry) -> bool {
+		if a.name != b.name do return a.name < b.name
+		if a.filepath != b.filepath do return a.filepath < b.filepath
+		return a.span.start < b.span.start
+	})
+
+	b := strings.builder_make(alloc)
+	strings.write_byte(&b, '[')
+	for e, idx in entries {
+		if idx > 0 do strings.write_byte(&b, ',')
+		uri := path_to_file_uri(e.filepath, alloc)
+		strings.write_string(&b, "{\"name\":")
+		write_json_escaped_string(&b, e.name)
+		strings.write_string(&b, ",\"kind\":")
+		strings.write_int(&b, e.kind)
+		if e.container != "" {
+			strings.write_string(&b, ",\"containerName\":")
+			write_json_escaped_string(&b, e.container)
+		}
+		strings.write_string(&b, ",\"location\":{\"uri\":")
+		write_json_escaped_string(&b, uri)
+		strings.write_string(&b, ",\"range\":")
+		write_lsp_range_json(&b, e.range)
+		strings.write_string(&b, "}}")
+	}
+	strings.write_byte(&b, ']')
+	send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
+}
+
+handle_formatting :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: mem.Allocator) {
+	path, ok := extract_doc_path(params, alloc)
+	if !ok {
+		send_rpc_result(&s.transport, id, "[]", alloc)
+		return
+	}
+	src, sok := tok.read_source_file(path, alloc)
+	if !sok {
+		send_rpc_result(&s.transport, id, "[]", alloc)
+		return
+	}
+
+	use_spaces := false
+	tab_size := 4
+	if opts_obj, has_opts := json_get_obj(params, "options"); has_opts {
+		if ins_sp, has_ins := json_get_bool(opts_obj, "insertSpaces"); has_ins {
+			use_spaces = ins_sp
+		}
+		if ts, has_ts := json_get_int(opts_obj, "tabSize"); has_ts && ts >= 1 && ts <= 16 {
+			tab_size = ts
+		}
+	}
+
+	formatted, _, fok := format.format_source(src, path, alloc, format.FormatOptions{
+		use_spaces = use_spaces,
+		tab_size   = tab_size,
+	})
+	if !fok || formatted == src {
+		send_rpc_result(&s.transport, id, "[]", alloc)
+		return
+	}
+
+	li := compile.build_line_index(src, alloc)
+	full_range := compile.byte_span_to_lsp_range(li, ast.ByteSpan{start = 0, end = len(src)})
+
+	b := strings.builder_make(alloc)
+	strings.write_string(&b, "[{\"range\":")
+	write_lsp_range_json(&b, full_range)
+	strings.write_string(&b, ",\"newText\":")
+	write_json_escaped_string(&b, formatted)
+	strings.write_string(&b, "}]")
 	send_rpc_result(&s.transport, id, strings.to_string(b), alloc)
 }

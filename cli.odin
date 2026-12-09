@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 
 import "testrunner"
@@ -12,6 +13,10 @@ STOCK_VERSION :: utils.STOCK_VERSION
 
 CliMode :: enum {
 	Run,
+	Eval,
+	Repl,
+	Fmt,
+	Bundle,
 	Emit,
 	Merge,
 	Info,
@@ -26,20 +31,31 @@ CliHelpTopic :: enum {
 	General,
 	Test,
 	Lsp,
+	Fmt,
+	Bundle,
+	Repl,
 }
 
 ParsedCli :: struct {
-	mode:       CliMode,
-	help_topic: CliHelpTopic,
-	disasm:     bool,
-	out_path:   string,
-	targets:    [dynamic]string,
-	lib_paths:  [dynamic]string,
-	prog_args:  [dynamic]string,
+	mode:        CliMode,
+	help_topic:  CliHelpTopic,
+	disasm:      bool,
+	out_path:    string,
+	target_bin:  string,
+	eval_code:   string,
+	targets:     [dynamic]string,
+	lib_paths:   [dynamic]string,
+	prog_args:   [dynamic]string,
+	// `stock fmt` options
+	fmt_check:   bool,
+	fmt_stdout:  bool,
+	fmt_stdin:   bool,
+	fmt_spaces:  bool,
+	fmt_tabsize: int,
 	// `stock test` options
-	test_opts:  testrunner.StockTestOptions,
+	test_opts:   testrunner.StockTestOptions,
 	// `stock lsp` options
-	lsp_stdio:  bool,
+	lsp_stdio:   bool,
 }
 
 destroy_parsed_cli :: proc(cli: ^ParsedCli) {
@@ -66,9 +82,37 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "Options:")
 		fmt.fprintln(w, "      --stdio              Communicate over standard input/output (default)")
 		fmt.fprintln(w, "  -h, --help               Show this help message")
+	case .Fmt:
+		fmt.fprintln(w, "Usage: stock fmt [options] [file_or_dir...]")
+		fmt.fprintln(w, "")
+		fmt.fprintln(w, "Options:")
+		fmt.fprintln(w, "      --check              Exit with status 1 if any file would be reformatted")
+		fmt.fprintln(w, "      --stdout             Write formatted source to stdout instead of in-place")
+		fmt.fprintln(w, "      --stdin              Read StOck source from stdin and write formatted output to stdout")
+		fmt.fprintln(w, "      --spaces[=<N>]       Indent with N spaces per level instead of tabs (default N=4)")
+		fmt.fprintln(w, "  -h, --help               Show this help message")
+	case .Bundle:
+		fmt.fprintln(w, "Usage: stock bundle [options] <filepath.st | filepath.star | pkg_dir>")
+		fmt.fprintln(w, "")
+		fmt.fprintln(w, "Options:")
+		fmt.fprintln(w, "  -o, --output <exe_path>  Output path for standalone executable")
+		fmt.fprintln(w, "      --target-bin <bin>   Host/cross-platform stock VM binary to embed (defaults to running stock)")
+		fmt.fprintln(w, "  -L, --lib <dir|file.star> Add precompiled .star library or search directory")
+		fmt.fprintln(w, "  -d, --disasm             Print constant pool and disassembled VM instructions")
+		fmt.fprintln(w, "  -h, --help               Show this help message")
+	case .Repl:
+		fmt.fprintln(w, "Usage: stock repl [-L <dir|file.star>]")
+		fmt.fprintln(w, "")
+		fmt.fprintln(w, "Options:")
+		fmt.fprintln(w, "  -L, --lib <dir|file.star> Add precompiled .star library or search directory")
+		fmt.fprintln(w, "  -h, --help               Show this help message")
 	case .General:
 		fmt.fprintln(w, "Usage: stock [options] <filepath.st | filepath.star | pkg_dir> [args...]")
-		fmt.fprintln(w, "       stock run [--disasm] [-L <lib>] <filepath.st | filepath.star | pkg_dir> [--] [args...]")
+		fmt.fprintln(w, "       stock run [--disasm] [-L <lib>] [filepath.st | filepath.star | pkg_dir] [--] [args...]")
+		fmt.fprintln(w, "       stock -e '<code>' [args...]")
+		fmt.fprintln(w, "       stock repl [-L <lib>]")
+		fmt.fprintln(w, "       stock fmt [--check] [--stdout] [--stdin] [file_or_dir...]")
+		fmt.fprintln(w, "       stock bundle [-o <out_exe>] [--target-bin <stock_bin>] [-L <lib>] <target>")
 		fmt.fprintln(w, "       stock --emit [-o <out.star>] [-L <lib>] [--disasm] <filepath.st | pkg_dir>")
 		fmt.fprintln(w, "       stock --merge <a.star> <b.star> [...] -o <out.star> [--disasm]")
 		fmt.fprintln(w, "       stock --info <filepath.star | filepath.st | pkg_dir>")
@@ -76,8 +120,10 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "       stock lsp [--stdio]")
 		fmt.fprintln(w, "")
 		fmt.fprintln(w, "Options (accepted before or after target file):")
+		fmt.fprintln(w, "  -e, --eval '<code>'      Evaluate inline StOck code and forward trailing [args...]")
+		fmt.fprintln(w, "      --bundle             Produce a zero-dependency standalone native executable")
 		fmt.fprintln(w, "      --emit               Compile .st source/package to a .star bytecode archive")
-		fmt.fprintln(w, "  -o, --output <out.star>  Output path for .star archive (implies --emit; required with --merge)")
+		fmt.fprintln(w, "  -o, --output <path>      Output path for .star archive or bundled executable")
 		fmt.fprintln(w, "  -m, --merge              Combine two or more .star archives into a single .star archive")
 		fmt.fprintln(w, "  -i, --info               Inspect packages, classes, and symbols defined in a .star archive")
 		fmt.fprintln(w, "  -L, --lib <dir|file.star> Add precompiled .star library or search directory (repeatable)")
@@ -170,6 +216,19 @@ is_lib_flag :: proc(arg: string) -> bool {
 	return false
 }
 
+is_eval_flag :: proc(arg: string) -> bool {
+	if arg == "-e" || arg == "--eval" do return true
+	if strings.has_prefix(arg, "--eval=") do return true
+	if len(arg) > 2 && strings.has_prefix(arg, "-e") && arg[2] != '-' do return true
+	return false
+}
+
+is_target_bin_flag :: proc(arg: string) -> bool {
+	if arg == "--target-bin" do return true
+	if strings.has_prefix(arg, "--target-bin=") do return true
+	return false
+}
+
 // Parses `os.args[1:]` in a flexible, position-independent manner while preserving
 // program argument forwarding (`stock prog.st [prog_args...]`) and `--` passthrough.
 parse_cli_args :: proc(
@@ -192,6 +251,8 @@ parse_cli_args :: proc(
 	subcmd_index := -1
 	saw_emit := false
 	saw_explicit_emit := false
+	saw_bundle := false
+	saw_eval := false
 	saw_merge := false
 	saw_info := false
 	saw_internal_test := false
@@ -203,8 +264,26 @@ parse_cli_args :: proc(
 		if a == "--" {
 			break
 		}
+		if !saw_positional_before_subcmd && detected_subcmd == "" && is_eval_flag(a) {
+			saw_eval = true
+			break
+		}
 		if a == "--test" && !saw_positional_before_subcmd && detected_subcmd == "" {
 			saw_internal_test = true
+			p1 += 1
+			continue
+		}
+		if a == "--bundle" {
+			saw_bundle = true
+			p1 += 1
+			continue
+		}
+		if is_target_bin_flag(a) {
+			saw_bundle = true
+			if a == "--target-bin" {
+				p1 += 2
+				continue
+			}
 			p1 += 1
 			continue
 		}
@@ -255,11 +334,18 @@ parse_cli_args :: proc(
 						if ch == 'm' do saw_merge = true
 						continue
 					}
+					if ch == 'e' && !saw_positional_before_subcmd && detected_subcmd == "" {
+						saw_eval = true
+						break
+					}
 					if ch == 'o' || ch == 'f' || ch == 'L' {
 						if ch == 'o' do saw_emit = true
 						if ci == len(a) - 1 do skip_next = true
 						break
 					}
+					break
+				}
+				if saw_eval {
 					break
 				}
 				if skip_next {
@@ -272,7 +358,7 @@ parse_cli_args :: proc(
 		}
 		if !saw_positional_before_subcmd && detected_subcmd == "" {
 			switch a {
-			case "test", "lsp", "run", "info", "merge", "help", "version":
+			case "test", "lsp", "run", "info", "merge", "bundle", "repl", "fmt", "help", "version":
 				detected_subcmd = a
 				subcmd_index = p1
 				p1 += 1
@@ -283,7 +369,7 @@ parse_cli_args :: proc(
 		p1 += 1
 	}
 
-	if saw_internal_test && detected_subcmd == "" && !saw_emit && !saw_info && !saw_merge {
+	if saw_internal_test && detected_subcmd == "" && !saw_emit && !saw_info && !saw_merge && !saw_bundle && !saw_eval {
 		for a, idx in raw_args {
 			if a == "--test" do continue
 			if a == "-h" || a == "--help" {
@@ -322,6 +408,12 @@ parse_cli_args :: proc(
 				cli.help_topic = .Test
 			case "lsp":
 				cli.help_topic = .Lsp
+			case "fmt":
+				cli.help_topic = .Fmt
+			case "bundle":
+				cli.help_topic = .Bundle
+			case "repl":
+				cli.help_topic = .Repl
 			case "run", "info", "merge":
 				cli.help_topic = .General
 			case:
@@ -425,6 +517,258 @@ parse_cli_args :: proc(
 		}
 		cli.test_opts.targets = cli.targets[:]
 		cli.test_opts.lib_paths = cli.lib_paths[:]
+		return cli, "", true
+
+	case "repl":
+		cli.mode = .Repl
+		i := 0
+		for i < len(raw_args) {
+			if i == subcmd_index {
+				i += 1
+				continue
+			}
+			a := raw_args[i]
+			if a == "-h" || a == "--help" {
+				cli.mode = .Help
+				cli.help_topic = .Repl
+				return cli, "", true
+			} else if is_lib_flag(a) {
+				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-L", "--lib", "-L", err_alloc)
+				if !vok do return cli, emsg, false
+				append(&cli.lib_paths, val)
+			} else {
+				return cli, fmt.aprintf("Unknown 'stock repl' argument '%s'", a, allocator = err_alloc), false
+			}
+			i += 1
+		}
+		return cli, "", true
+
+	case "fmt":
+		cli.mode = .Fmt
+		cli.fmt_tabsize = 4
+		after_dd := false
+		i := 0
+		for i < len(raw_args) {
+			if i == subcmd_index {
+				i += 1
+				continue
+			}
+			a := raw_args[i]
+			if !after_dd && a == "--" {
+				after_dd = true
+				i += 1
+				continue
+			}
+			if after_dd {
+				append(&cli.targets, a)
+				i += 1
+				continue
+			}
+			if a == "--check" {
+				cli.fmt_check = true
+			} else if a == "--stdout" {
+				cli.fmt_stdout = true
+			} else if a == "--stdin" || a == "-" {
+				cli.fmt_stdin = true
+			} else if a == "--spaces" {
+				cli.fmt_spaces = true
+			} else if strings.has_prefix(a, "--spaces=") {
+				cli.fmt_spaces = true
+				num_str := a[len("--spaces="):]
+				n, nok := strconv.parse_int(num_str)
+				if !nok || n < 1 || n > 16 {
+					return cli, fmt.aprintf("Invalid space count in '%s' (expected 1..16)", a, allocator = err_alloc), false
+				}
+				cli.fmt_tabsize = n
+			} else if a == "-h" || a == "--help" {
+				cli.mode = .Help
+				cli.help_topic = .Fmt
+				return cli, "", true
+			} else if len(a) > 1 && a[0] == '-' {
+				return cli, fmt.aprintf("Unknown option '%s' for 'stock fmt'", a, allocator = err_alloc), false
+			} else {
+				append(&cli.targets, a)
+			}
+			i += 1
+		}
+		if cli.fmt_stdin && len(cli.targets) > 0 {
+			return cli, "Cannot combine '--stdin' with file or directory paths in 'stock fmt'", false
+		}
+		return cli, "", true
+	}
+
+	// ------------------------------------------------------------------------
+	// Eval one-liner mode (`stock -e '<code>' [args...]` / `stock --eval ...`)
+	// ------------------------------------------------------------------------
+	if saw_eval && detected_subcmd == "" {
+		cli.mode = .Eval
+		got_eval := false
+		after_dd := false
+		i := 0
+		for i < len(raw_args) {
+			a := raw_args[i]
+			if !got_eval {
+				if a == "--disasm" || a == "-d" {
+					cli.disasm = true
+				} else if a == "-h" || a == "--help" {
+					cli.mode = .Help
+					return cli, "", true
+				} else if a == "-V" || a == "--version" {
+					cli.mode = .Version
+					return cli, "", true
+				} else if is_lib_flag(a) {
+					val, emsg, vok := consume_flag_value(raw_args, &i, a, "-L", "--lib", "-L", err_alloc)
+					if !vok do return cli, emsg, false
+					append(&cli.lib_paths, val)
+				} else if is_eval_flag(a) {
+					val, emsg, vok := consume_flag_value(raw_args, &i, a, "-e", "--eval", "-e", err_alloc)
+					if !vok do return cli, emsg, false
+					cli.eval_code = val
+					got_eval = true
+				} else if len(a) > 2 && a[0] == '-' && a[1] != '-' {
+					for ci in 1 ..< len(a) {
+						switch a[ci] {
+						case 'd':
+							cli.disasm = true
+						case 'h':
+							cli.mode = .Help
+							return cli, "", true
+						case 'V':
+							cli.mode = .Version
+							return cli, "", true
+						case 'L':
+							val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-L", "library path", err_alloc)
+							if !vok do return cli, emsg, false
+							append(&cli.lib_paths, val)
+						case 'e':
+							val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-e", "inline code", err_alloc)
+							if !vok do return cli, emsg, false
+							cli.eval_code = val
+							got_eval = true
+						case:
+							return cli, fmt.aprintf("Unknown short option '-%c' in '%s'", a[ci], a, allocator = err_alloc), false
+						}
+						if a[ci] == 'L' || a[ci] == 'e' do break
+					}
+				} else {
+					return cli, fmt.aprintf("Unexpected option '%s' before '-e'", a, allocator = err_alloc), false
+				}
+			} else {
+				if !after_dd && a == "--" {
+					after_dd = true
+					i += 1
+					continue
+				}
+				if !after_dd && (a == "--disasm" || a == "-d") {
+					cli.disasm = true
+				} else {
+					append(&cli.prog_args, a)
+				}
+			}
+			i += 1
+		}
+		if !got_eval {
+			return cli, "Missing inline code after '-e'", false
+		}
+		return cli, "", true
+	}
+
+	// ------------------------------------------------------------------------
+	// Bundle mode (`stock bundle ...` or `--bundle`)
+	// ------------------------------------------------------------------------
+	if (saw_bundle || detected_subcmd == "bundle") && detected_subcmd != "run" {
+		if saw_explicit_emit {
+			return cli, "Cannot combine '--bundle' with '--emit'", false
+		}
+		if saw_merge {
+			return cli, "Cannot combine '--bundle' with '--merge'", false
+		}
+		if saw_info {
+			return cli, "Cannot combine '--bundle' with '--info'", false
+		}
+		cli.mode = .Bundle
+		after_dd := false
+		i := 0
+		for i < len(raw_args) {
+			if i == subcmd_index {
+				i += 1
+				continue
+			}
+			a := raw_args[i]
+			if !after_dd && a == "--" {
+				after_dd = true
+				i += 1
+				continue
+			}
+			if after_dd {
+				append(&cli.targets, a)
+				i += 1
+				continue
+			}
+			if a == "--bundle" {
+				// already in Bundle mode
+			} else if a == "--disasm" || a == "-d" {
+				cli.disasm = true
+			} else if a == "-h" || a == "--help" {
+				cli.mode = .Help
+				cli.help_topic = .Bundle
+				return cli, "", true
+			} else if a == "-V" || a == "--version" {
+				cli.mode = .Version
+				return cli, "", true
+			} else if is_target_bin_flag(a) {
+				val, emsg, vok := consume_flag_value(raw_args, &i, a, "", "--target-bin", "--target-bin", err_alloc)
+				if !vok do return cli, emsg, false
+				cli.target_bin = val
+			} else if is_output_flag(a) {
+				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-o", "--output", "-o", err_alloc)
+				if !vok do return cli, emsg, false
+				cli.out_path = val
+			} else if is_lib_flag(a) {
+				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-L", "--lib", "-L", err_alloc)
+				if !vok do return cli, emsg, false
+				append(&cli.lib_paths, val)
+			} else if len(a) > 2 && a[0] == '-' && a[1] != '-' {
+				for ci in 1 ..< len(a) {
+					switch a[ci] {
+					case 'd':
+						cli.disasm = true
+					case 'h':
+						cli.mode = .Help
+						cli.help_topic = .Bundle
+						return cli, "", true
+					case 'V':
+						cli.mode = .Version
+						return cli, "", true
+					case 'o':
+						val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-o", "output path", err_alloc)
+						if !vok do return cli, emsg, false
+						cli.out_path = val
+					case 'L':
+						val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-L", "library path", err_alloc)
+						if !vok do return cli, emsg, false
+						append(&cli.lib_paths, val)
+					case:
+						return cli, fmt.aprintf("Unknown short option '-%c' in '%s'", a[ci], a, allocator = err_alloc), false
+					}
+					if a[ci] == 'o' || a[ci] == 'L' do break
+				}
+			} else if len(a) > 1 && a[0] == '-' {
+				return cli, fmt.aprintf("Unknown option '%s' for 'stock bundle'", a, allocator = err_alloc), false
+			} else {
+				append(&cli.targets, a)
+			}
+			i += 1
+		}
+		if len(cli.targets) == 0 && os.exists("stock.toml") {
+			append(&cli.targets, ".")
+		}
+		if len(cli.targets) == 0 {
+			return cli, "Missing input .st / .star file or package directory for 'stock bundle'", false
+		}
+		if len(cli.targets) > 1 {
+			return cli, "Expected a single target for 'stock bundle'", false
+		}
 		return cli, "", true
 	}
 
@@ -756,6 +1100,9 @@ parse_cli_args :: proc(
 		i += 1
 	}
 
+	if len(cli.targets) == 0 && detected_subcmd == "run" && os.exists("stock.toml") {
+		append(&cli.targets, ".")
+	}
 	if len(cli.targets) == 0 {
 		return cli, "Missing input .st / .star file or package directory", false
 	}

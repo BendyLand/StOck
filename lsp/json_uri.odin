@@ -80,6 +80,15 @@ json_get_int :: proc(obj: json.Object, key: string) -> (int, bool) {
 	return 0, false
 }
 
+json_get_bool :: proc(obj: json.Object, key: string) -> (bool, bool) {
+	if v, ok := obj[key]; ok {
+		if b, is_b := v.(json.Boolean); is_b {
+			return bool(b), true
+		}
+	}
+	return false, false
+}
+
 hex_digit_val :: proc(c: u8) -> (u8, bool) {
 	if c >= '0' && c <= '9' do return c - '0', true
 	if c >= 'a' && c <= 'f' do return c - 'a' + 10, true

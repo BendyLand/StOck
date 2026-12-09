@@ -1,6 +1,6 @@
 # StOck
 
-**StOck** is an expressive, statically typed programming language (`.st`) with clean indentation-based syntax and a batteries-included standard library. You can run `.st` files directly like scripts, or compile multi-file projects into standalone `.star` bytecode archives powered by a lightweight virtual machine written in [Odin](https://odin-lang.org/).
+**StOck** is an expressive, statically typed programming language (`.st`) with clean indentation-based syntax and a batteries-included standard library. You can run `.st` files and `-e` one-liners directly like scripts, explore interactively in `stock repl`, compile multi-file `stock.toml` projects into portable `.star` bytecode archives, or produce zero-dependency single-file native executables with `stock bundle` — all powered by a lightweight virtual machine written in [Odin](https://odin-lang.org/).
 
 **Documentation:** [https://bendyland.github.io/StOck/](https://bendyland.github.io/StOck/)
 
@@ -96,7 +96,7 @@ Start with the [interactive browser docs](https://bendyland.github.io/StOck/) or
 | **[2. Language Basics](docs/02-language-basics.md)** | `val` vs `var`, everyday types, `s"..."` strings, indentation blocks, `if` / `for` / `while`, functions & lambdas |
 | **[3. Data Modeling & Pattern Matching](docs/03-data-and-matching.md)** | Tuples, `case class` records, `enum` variants, exhaustive `match` expressions, `class`, `trait`, and `object` |
 | **[4. Collections, Errors & Files](docs/04-collections-and-errors.md)** | `List`, `Map`, `Set`, `ArrayBuffer`, `Option[T]`, `Result[T, E]`, file I/O (`Fs`, `Path`), and `defer` |
-| **[5. Packages, Testing & Bytecode](docs/05-modules-testing-and-more.md)** | Multi-file `package` / `import` structure, built-in `@test` suites, `.star` archives, and `comptime` |
+| **[5. Packages, Testing & Distribution](docs/05-modules-testing-and-more.md)** | Multi-file `package` / `import` & `stock.toml` manifests, `@test` suites, `.star` archives, `stock bundle` native executables, `std.ffi`, and `comptime` |
 
 ---
 
@@ -105,9 +105,14 @@ Start with the [interactive browser docs](https://bendyland.github.io/StOck/) or
 Flags (`--emit`, `-o`/`--output`, `-d`/`--disasm`, `-s`/`--star`, `-q`/`--quiet`, `-f`/`--filter`) can appear before or after the target path (anything after `--` is forwarded verbatim to your StOck program):
 
 ```sh
-# Run a .st file or multi-file package directory (with optional program args)
+# Run a .st file, stock.toml project directory, or -e one-liner
 ./stock path/to/program.st [args...]
-./stock path/to/program.st -- --raw-flag value
+./stock -e 'println(Sys.args.map(_.toUpperCase))' hello world
+./stock repl
+
+# Format .st source files canonically (or verify formatting in CI with --check)
+./stock fmt
+./stock fmt --check src/
 
 # Run directly as an executable script (`#!/usr/bin/env stock` on line 1)
 chmod +x path/to/script.st
@@ -117,9 +122,14 @@ chmod +x path/to/script.st
 ./stock test
 ./stock test --star tests/stock/ --filter=regex -q
 
-# Compile to a standalone .star bytecode archive and run it anywhere
-./stock --emit path/to/program.st
-./stock path/to/program.st -o app.star
+# Bundle into a zero-dependency standalone native executable
+./stock bundle path/to/program.st -o my_app
+./my_app --custom-flag value
+
+# Compile to a portable .star bytecode archive (or inspect / merge .star libraries)
+./stock --emit path/to/program.st -o app.star
+./stock --info app.star
+./stock --merge lib_a.star lib_b.star -o combined.star
 ./stock app.star [args...]
 
 # Inspect the constant pool and disassembled VM instructions
@@ -144,13 +154,13 @@ Most everyday types and modules (`println`, `String`, `List`, `Map`, `Set`, `Opt
 | **Concurrency, Poll & Signals** | `Task`, `Future[T]`, `Channel[T]`, `Poll`, `Mutex`, `AtomicInt`, `Signal` | Multi-core worker-VM `Task.spawn` / `Task.parMap`, bounded/rendezvous MPMC `Channel` + `select`, non-blocking pipe/socket `Poll`, and async-signal-safe OS `Signal` trapping |
 | **Collections & Streams** | `List`, `Array`, `ArrayBuffer`, `Deque`, `PriorityQueue`, `Map`, `MutableMap`, `Set`, `MutableSet`, `Iterator`, `Ordering` | Immutable & mutable collections, lazy `O(1)`-memory `Iterator`/`View`, `a -> b`, `++`, `|>`, `Ordering.by` |
 | **Files, CLI, OS & Time** | `Path`, `Fs`, `File`, `Cli`/`Args`, `StdIn`/`StdOut`/`Console`, `Sys`, `Process`, `Time`, `DateTime`, `Duration` | Declarative `Cli.spec` arg parser, file I/O, deadlock-free `ChildProcess.communicate` & `Sys.onSignal`, `Duration` & `DateTime` calendar math |
-| **Crypto, Math & Testing** | `Crypto`, `Math`, `@test`, `Assert` (`std.test`) | OS CSPRNG, SHA-2/SHA-3/BLAKE2b/BLAKE3/HMAC/CRC32, math intrinsics, and `@test` unit test suites |
+| **Crypto, FFI, Math & Testing** | `Crypto`, `Ffi` (`DynLib`, `FfiFn`, `CPtr`), `Math`, `@test`, `Assert` (`std.test`) | OS CSPRNG, SHA-2/SHA-3/BLAKE2b/BLAKE3/HMAC/CRC32, cross-platform C `dlopen`/`dlsym` FFI bindings, math intrinsics, and `@test` unit test suites |
 
 ---
 
 ## Editor Setup (`stock lsp`)
 
-`./stock lsp` speaks standard LSP 3.17 over `stdin`/`stdout`—providing live syntax & type diagnostics, hover types and doc comments, go-to-definition, signature help, and dot/scope autocompletion.
+`./stock lsp` speaks standard LSP 3.17 over `stdin`/`stdout`—providing live syntax & type diagnostics, hover types and doc comments, go-to-definition, find-references, cross-file rename refactoring, workspace symbol search, canonical document formatting, signature help, and dot/scope autocompletion.
 
 ### Helix (`editors/helix/` + `editors/tree-sitter-stock/`)
 

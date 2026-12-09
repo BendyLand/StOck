@@ -43,6 +43,7 @@ STDLIB_IMPORT_MODULES := [?]StdModuleDoc{
 	{"std.concurrent", "std.concurrent", "module std.concurrent", "Multi-core parallel worker-VM Tasks/Futures, bounded/unbounded/rendezvous MPMC Channels, and non-blocking I/O Poll multiplexing."},
 	{"std.sync", "std.sync", "module std.sync", "Thread-safe mutual exclusion locks (Mutex) and 64-bit atomic integers (AtomicInt)."},
 	{"std.signal", "std.signal", "module std.signal", "Async-signal-safe OS signal trapping, callbacks, polling, and delivery (Signal)."},
+	{"std.ffi", "std.ffi", "module std.ffi", "Cross-platform C dynamic library loader (dlopen/dlsym), C-ABI call trampoline, and raw C memory pointer helpers (Ffi, DynLib, FfiFn, CPtr)."},
 	{"std.result", "std.result", "module std.result", "Result[T, E] combinators and recoverable error types."},
 	{"std.errors", "std.errors", "module std.errors", "Structured IoError and NetError ADTs."},
 	{"std.test", "std.test", "module std.test", "Native @test assertions (Assert: assertEq, assertNe, assertApprox, assertSome, assertOk, fail)."},
@@ -94,6 +95,7 @@ STDLIB_MODULE_DOCS := [?]StdModuleDoc{
 	{"AtomicInt", "std.sync", "object AtomicInt", "Lock-free 64-bit atomic integer companion (AtomicInt(initial))."},
 	{"Poll", "std.concurrent", "object Poll", "Non-blocking readiness multiplexer across File pipes and TcpStream / TcpListener / UdpSocket handles (Poll.readable, Poll.writable)."},
 	{"Signal", "std.signal", "object Signal", "Async-signal-safe OS signal trapping, callback registration, polling, waiting, and delivery (SIGINT, SIGTERM, SIGHUP, SIGUSR1, SIGUSR2, ...)."},
+	{"Ffi", "std.ffi", "object Ffi", "Cross-platform C dynamic library loader, C-ABI function bindings, and raw C pointer/buffer helpers (Ffi.open, Ffi.libc, Ffi.libm, Ffi.alloc, Ffi.withBuffer, Ffi.withCString)."},
 	{"NetError", "std.errors", "enum NetError", "Typed network/HTTP error ADT (ConnectionRefused, TimedOut, DnsFailed, TlsFailed, InvalidUrl, ProtocolError, Closed, ...)."},
 	{"IoError", "std.errors", "enum IoError", "Typed filesystem/process error ADT (NotFound, PermissionDenied, AlreadyExists, InvalidInput, ...)."},
 	{"Regex", "std.regex", "object Regex", "Regular expression compilation, matching, capture extraction, replacement, and splitting."},
@@ -1056,6 +1058,73 @@ SIGNAL_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"raise", true, "(sig: String | Int)", "Result[Unit, IoError]", "def raise(sig: String | Int): Result[Unit, IoError]", "Sends OS signal sig to the current process."},
 }
 
+FFI_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"open", true, "(path: String)", "Result[DynLib, IoError]", "def open(path: String): Result[DynLib, IoError]", "Loads an external C shared library (.so, .dylib, or .dll) at runtime."},
+	{"libc", true, "()", "Result[DynLib, IoError]", "def libc(): Result[DynLib, IoError]", "Opens the host platform's standard C runtime library."},
+	{"libm", true, "()", "Result[DynLib, IoError]", "def libm(): Result[DynLib, IoError]", "Opens the host platform's standard C math library."},
+	{"nullPtr", false, "", "CPtr", "val nullPtr: CPtr", "The null C pointer (address 0)."},
+	{"sizeofPtr", false, "", "Int", "val sizeofPtr: Int", "Byte width of a native C pointer on the host architecture (8 on 64-bit)."},
+	{"ext", false, "", "String", "val ext: String", "Platform shared-library filename extension (\"so\", \"dylib\", or \"dll\")."},
+	{"fromAddress", true, "(addr: Int)", "CPtr", "def fromAddress(addr: Int): CPtr", "Wraps a raw integer memory address as a CPtr."},
+	{"alloc", true, "(size: Int)", "CPtr", "def alloc(size: Int): CPtr", "Allocates a zero-initialized C heap buffer of size bytes (free with Ffi.free)."},
+	{"free", true, "(ptr: CPtr)", "Unit", "def free(ptr: CPtr): Unit", "Frees a C heap buffer previously allocated via Ffi.alloc or Ffi.cString and zeroes ptr."},
+	{"cString", true, "(text: String)", "CPtr", "def cString(text: String): CPtr", "Allocates a NUL-terminated UTF-8 C string buffer (free with Ffi.free)."},
+	{"withBuffer", true, "(size: Int, body: CPtr => T)", "T", "def withBuffer[T](size: Int, body: CPtr => T): T", "Allocates a temporary zero-initialized C buffer of size bytes and frees it automatically when body returns."},
+	{"withCString", true, "(text: String, body: CPtr => T)", "T", "def withCString[T](text: String, body: CPtr => T): T", "Allocates a temporary NUL-terminated UTF-8 C string and frees it automatically when body returns."},
+	{"memcpy", true, "(dst: CPtr, src: CPtr, len: Int)", "Unit", "def memcpy(dst: CPtr, src: CPtr, len: Int): Unit", "Copies len raw bytes from src to dst."},
+}
+
+DYNLIB_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"path", false, "", "String", "def path: String", "Path or SONAME used to open this shared library."},
+	{"isClosed", false, "", "Boolean", "def isClosed: Boolean", "True after close() has unloaded this shared library."},
+	{"close", true, "()", "Unit", "def close(): Unit", "Unloads this dynamic library handle."},
+	{"symbol", true, "(name: String)", "Result[CPtr, IoError]", "def symbol(name: String): Result[CPtr, IoError]", "Looks up a raw exported C symbol address by name (dlsym / GetProcAddress)."},
+	{"bind", true, "(name: String, paramTypes: List[String], retType: String)", "Result[FfiFn, String]", "def bind(name: String, paramTypes: List[String], retType: String): Result[FfiFn, String]", "Binds an exported C function with the given C ABI parameter and return types."},
+	{"call", true, "(name: String, paramTypes: List[String], retType: String, args: List[Any])", "Result[Any, String]", "def call(name: String, paramTypes: List[String], retType: String, args: List[Any]): Result[Any, String]", "Looks up and invokes an exported C function in one step."},
+}
+
+FFI_FN_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"name", false, "", "String", "def name: String", "Exported C symbol name of this bound function."},
+	{"arity", false, "", "Int", "def arity: Int", "Number of C parameters expected by this function."},
+	{"returnType", false, "", "String", "def returnType: String", "C return type descriptor of this bound function."},
+	{"address", false, "", "CPtr", "def address: CPtr", "Raw function pointer address."},
+	{"call", true, "(args: Any...)", "Result[Any, String]", "def call(args: Any...): Result[Any, String]", "Invokes the bound C function using the host C ABI."},
+	{"callList", true, "(args: List[Any])", "Result[Any, String]", "def callList(args: List[Any]): Result[Any, String]", "Invokes the bound C function with arguments supplied as a List."},
+}
+
+CPTR_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"address", false, "", "Int", "def address: Int", "Raw 64-bit integer memory address."},
+	{"isNull", false, "", "Boolean", "def isNull: Boolean", "True when address == 0."},
+	{"nonNull", false, "", "Boolean", "def nonNull: Boolean", "True when address != 0."},
+	{"offset", true, "(bytes: Int)", "CPtr", "def offset(bytes: Int): CPtr", "Returns a new CPtr offset by bytes from this pointer."},
+	{"readI8", true, "(offset: Int = 0)", "Int", "def readI8(offset: Int = 0): Int", "Reads a signed 8-bit integer at byte offset."},
+	{"readU8", true, "(offset: Int = 0)", "Int", "def readU8(offset: Int = 0): Int", "Reads an unsigned 8-bit integer at byte offset."},
+	{"readI16", true, "(offset: Int = 0)", "Int", "def readI16(offset: Int = 0): Int", "Reads a signed 16-bit integer at byte offset."},
+	{"readU16", true, "(offset: Int = 0)", "Int", "def readU16(offset: Int = 0): Int", "Reads an unsigned 16-bit integer at byte offset."},
+	{"readI32", true, "(offset: Int = 0)", "Int", "def readI32(offset: Int = 0): Int", "Reads a signed 32-bit integer at byte offset."},
+	{"readU32", true, "(offset: Int = 0)", "Int", "def readU32(offset: Int = 0): Int", "Reads an unsigned 32-bit integer at byte offset."},
+	{"readI64", true, "(offset: Int = 0)", "Long", "def readI64(offset: Int = 0): Long", "Reads a signed 64-bit integer at byte offset."},
+	{"readU64", true, "(offset: Int = 0)", "ULong", "def readU64(offset: Int = 0): ULong", "Reads an unsigned 64-bit integer at byte offset."},
+	{"readF32", true, "(offset: Int = 0)", "Double", "def readF32(offset: Int = 0): Double", "Reads a 32-bit float at byte offset as Double."},
+	{"readF64", true, "(offset: Int = 0)", "Double", "def readF64(offset: Int = 0): Double", "Reads a 64-bit double at byte offset."},
+	{"readPtr", true, "(offset: Int = 0)", "CPtr", "def readPtr(offset: Int = 0): CPtr", "Reads a native pointer at byte offset."},
+	{"readCString", true, "(offset: Int = 0)", "String", "def readCString(offset: Int = 0): String", "Reads a NUL-terminated UTF-8 C string starting at byte offset."},
+	{"readBytes", true, "(len: Int)", "Bytes", "def readBytes(len: Int): Bytes", "Copies len bytes starting at this pointer (or (offset, len)) into a StOck Bytes buffer."},
+	{"writeI8", true, "(offsetOrVal: Int, val: Int = ...)", "Unit", "def writeI8(offset: Int, value: Int): Unit", "Writes an 8-bit integer at offset (or at offset 0 when called with 1 arg)."},
+	{"writeU8", true, "(offsetOrVal: Int, val: Int = ...)", "Unit", "def writeU8(offset: Int, value: Int): Unit", "Writes an unsigned 8-bit integer at offset (or at offset 0 when called with 1 arg)."},
+	{"writeI16", true, "(offsetOrVal: Int, val: Int = ...)", "Unit", "def writeI16(offset: Int, value: Int): Unit", "Writes a 16-bit integer at offset (or at offset 0 when called with 1 arg)."},
+	{"writeU16", true, "(offsetOrVal: Int, val: Int = ...)", "Unit", "def writeU16(offset: Int, value: Int): Unit", "Writes an unsigned 16-bit integer at offset (or at offset 0 when called with 1 arg)."},
+	{"writeI32", true, "(offsetOrVal: Int, val: Int = ...)", "Unit", "def writeI32(offset: Int, value: Int): Unit", "Writes a 32-bit integer at offset (or at offset 0 when called with 1 arg)."},
+	{"writeU32", true, "(offsetOrVal: Int, val: Int = ...)", "Unit", "def writeU32(offset: Int, value: Int): Unit", "Writes an unsigned 32-bit integer at offset (or at offset 0 when called with 1 arg)."},
+	{"writeI64", true, "(offsetOrVal: Long, val: Long = ...)", "Unit", "def writeI64(offset: Int, value: Long): Unit", "Writes a 64-bit integer at offset (or at offset 0 when called with 1 arg)."},
+	{"writeU64", true, "(offsetOrVal: ULong, val: ULong = ...)", "Unit", "def writeU64(offset: Int, value: ULong): Unit", "Writes an unsigned 64-bit integer at offset (or at offset 0 when called with 1 arg)."},
+	{"writeF32", true, "(offsetOrVal: Double, val: Double = ...)", "Unit", "def writeF32(offset: Int, value: Double): Unit", "Writes a 32-bit float at offset (or at offset 0 when called with 1 arg)."},
+	{"writeF64", true, "(offsetOrVal: Double, val: Double = ...)", "Unit", "def writeF64(offset: Int, value: Double): Unit", "Writes a 64-bit double at offset (or at offset 0 when called with 1 arg)."},
+	{"writePtr", true, "(offsetOrVal: CPtr, val: CPtr = ...)", "Unit", "def writePtr(offset: Int, value: CPtr): Unit", "Writes a native pointer at offset (or at offset 0 when called with 1 arg)."},
+	{"writeBytes", true, "(data: Bytes)", "Unit", "def writeBytes(data: Bytes): Unit", "Copies data bytes into C memory at offset 0 (or (offset, data))."},
+	{"writeCString", true, "(text: String)", "Unit", "def writeCString(text: String): Unit", "Writes a NUL-terminated UTF-8 string into C memory at offset 0 (or (offset, text))."},
+}
+
 lookup_stdlib_module_doc :: proc(mod_name: string) -> (StdModuleDoc, bool) {
 	for m in STDLIB_MODULE_DOCS {
 		if m.name == mod_name {
@@ -1091,6 +1160,7 @@ get_stdlib_module_members :: proc(mod_name: string) -> []StdMemberInfo {
 	case "AtomicInt":     return ATOMIC_INT_MODULE_MEMBERS[:]
 	case "Poll":          return POLL_MODULE_MEMBERS[:]
 	case "Signal":        return SIGNAL_MODULE_MEMBERS[:]
+	case "Ffi":           return FFI_MODULE_MEMBERS[:]
 	case "Regex":         return REGEX_MODULE_MEMBERS[:]
 	case "Bytes":         return BYTES_MODULE_MEMBERS[:]
 	case "StringBuilder": return STRING_BUILDER_MODULE_MEMBERS[:]
@@ -1167,6 +1237,12 @@ get_stdlib_instance_members :: proc(type_head: string) -> []StdMemberInfo {
 		return MUTEX_INSTANCE_MEMBERS[:]
 	case "AtomicInt":
 		return ATOMIC_INT_INSTANCE_MEMBERS[:]
+	case "DynLib":
+		return DYNLIB_INSTANCE_MEMBERS[:]
+	case "FfiFn":
+		return FFI_FN_INSTANCE_MEMBERS[:]
+	case "CPtr":
+		return CPTR_INSTANCE_MEMBERS[:]
 	case "ProcessResult":
 		return PROCESS_RESULT_MEMBERS[:]
 	case "ChildProcess":

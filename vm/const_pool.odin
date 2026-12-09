@@ -398,7 +398,7 @@ serialize_value_rec :: proc(
 		}
 		return my_idx, true
 
-	case ^heap.ArrayBuffer, ^heap.Deque, ^heap.PriorityQueue, ^heap.StringBuilder, ^heap.FileHandle, ^heap.ChildProcess, ^heap.Iterator, ^heap.NetSocket, ^heap.ConcurrentHandle:
+	case ^heap.ArrayBuffer, ^heap.Deque, ^heap.PriorityQueue, ^heap.StringBuilder, ^heap.FileHandle, ^heap.ChildProcess, ^heap.Iterator, ^heap.NetSocket, ^heap.ConcurrentHandle, ^heap.FfiHandle:
 		return -1, false
 	}
 	return -1, false

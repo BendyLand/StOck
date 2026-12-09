@@ -96,7 +96,7 @@
   (#any-of? @namespace
     "Fs" "Path" "Math" "ULong" "Sys" "Process" "Time" "StdIn" "StdOut" "StdErr" "Console"
     "Assert" "Iterator" "Ordering" "Crypto" "Base64" "Url" "Json" "Csv" "Toml" "Cli" "Args" "Net" "Http"
-    "Task" "Future" "Channel" "Mutex" "AtomicInt" "Poll" "Signal"))
+    "Task" "Future" "Channel" "Mutex" "AtomicInt" "Poll" "Signal" "Ffi"))
 
 ; Built-in types
 ((identifier) @type.builtin
@@ -109,6 +109,7 @@
     "DateTime" "Duration" "ParsedUrl" "Json" "CliSpec" "ParsedArgs"
     "TcpStream" "TcpListener" "UdpSocket" "HttpResponse"
     "Future" "Task" "Channel" "Mutex" "AtomicInt"
+    "DynLib" "FfiFn" "CPtr"
     "ProcessResult" "ChildProcess"))
 
 ((identifier) @keyword.storage.type

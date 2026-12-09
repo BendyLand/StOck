@@ -1076,7 +1076,7 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 			if tpkg, is_pkg := resolve_import_alias(c, fs, id.Name); is_pkg {
 				q := pkg_qual(tpkg, e.Member, c.arena)
 				if vd, is_tv := c.top_vars[q]; is_tv && vd.Type != nil {
-					return vd.Type
+					return qualify_def_site_type(c, c.decl_sites[q], vd.Type)
 				}
 				if _, is_obj := c.objects[q]; is_obj {
 					return make_named_type(q, nil, c.arena)
@@ -1095,10 +1095,10 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 				}
 				if qobj, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
 					if ft, ok := resolve_owner_field_type(c, qobj, e.Member); ok && ft != nil {
-						return ft
+						return qualify_def_site_type(c, c.decl_sites[qobj], ft)
 					}
-					if md, _, ok_m := find_method_on_qtype(c, qobj, e.Member); ok_m && !md.HasParens && md.ReturnType != nil {
-						return md.ReturnType
+					if md, msite, ok_m := find_method_on_qtype(c, qobj, e.Member); ok_m && !md.HasParens && md.ReturnType != nil {
+						return qualify_def_site_type(c, msite, md.ReturnType)
 					}
 				}
 			}
@@ -1107,10 +1107,10 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 		if recv_t != nil {
 			if qk := resolve_type_to_user_qkey(c, fs, recv_t); qk != "" {
 				if ft, ok := resolve_owner_field_type(c, qk, e.Member); ok && ft != nil {
-					return ft
+					return qualify_def_site_type(c, c.decl_sites[qk], ft)
 				}
-				if md, _, ok_m := find_method_on_qtype(c, qk, e.Member); ok_m && !md.HasParens && md.ReturnType != nil {
-					return md.ReturnType
+				if md, msite, ok_m := find_method_on_qtype(c, qk, e.Member); ok_m && !md.HasParens && md.ReturnType != nil {
+					return qualify_def_site_type(c, msite, md.ReturnType)
 				}
 			}
 			resolved_recv := resolve_type_alias(c, fs.pkg_id, fs.file_imports, recv_t)
@@ -1167,8 +1167,8 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 					}
 				}
 			}
-			if _, md, is_tf := resolve_pkg_func(c, fs, id.Name); is_tf && md.ReturnType != nil {
-				return md.ReturnType
+			if qfn, md, is_tf := resolve_pkg_func(c, fs, id.Name); is_tf && md.ReturnType != nil {
+				return qualify_def_site_type(c, c.decl_sites[qfn], md.ReturnType)
 			}
 			if pinfo, ok_p := lookup_prelude_function(id.Name); ok_p {
 				if t := parse_simple_stdlib_ret_type(pinfo.ret_type, nil, c.arena); t != nil {
@@ -1183,7 +1183,7 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 						return make_named_type(q, e.TypeArgs, c.arena)
 					}
 					if md, is_tf := c.top_funcs[q]; is_tf && md.ReturnType != nil {
-						return md.ReturnType
+						return qualify_def_site_type(c, c.decl_sites[q], md.ReturnType)
 					}
 				}
 				if mod_name, is_mod := resolve_ident_as_stdlib_module(c, fs, id.Name); is_mod {
@@ -1196,8 +1196,8 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 				}
 				if !is_shadowed(c, fs, id.Name) {
 					if qobj, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
-						if md, _, ok_m := find_method_on_qtype(c, qobj, mc.Member); ok_m && md.ReturnType != nil {
-							return md.ReturnType
+						if md, msite, ok_m := find_method_on_qtype(c, qobj, mc.Member); ok_m && md.ReturnType != nil {
+							return qualify_def_site_type(c, msite, md.ReturnType)
 						}
 					}
 				}
@@ -1206,8 +1206,8 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 			if recv_t != nil {
 				if mc.Member == "copy" do return recv_t
 				if qk := resolve_type_to_user_qkey(c, fs, recv_t); qk != "" {
-					if md, _, ok_m := find_method_on_qtype(c, qk, mc.Member); ok_m && md.ReturnType != nil {
-						return md.ReturnType
+					if md, msite, ok_m := find_method_on_qtype(c, qk, mc.Member); ok_m && md.ReturnType != nil {
+						return qualify_def_site_type(c, msite, md.ReturnType)
 					}
 				}
 				resolved_recv := resolve_type_alias(c, fs.pkg_id, fs.file_imports, recv_t)

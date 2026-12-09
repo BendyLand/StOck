@@ -129,6 +129,8 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 			return mix_u64(transmute(u64)id)
 		case ^heap.ConcurrentHandle:
 			return mix_u64(u64(uintptr(x.ptr)))
+		case ^heap.FfiHandle:
+			return mix_u64(u64(x.addr) ~ u64(uintptr(x.ptr)) ~ u64(x.kind))
 		case ^heap.Array, ^heap.ArrayBuffer, ^heap.Deque, ^heap.PriorityQueue,
 		     ^heap.StringBuilder, ^heap.Regex, ^heap.FileHandle, ^heap.ChildProcess,
 		     ^heap.Closure, ^heap.Cell, ^heap.Iterator, ^heap.NetSocket:
@@ -424,6 +426,11 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 		cb, is_cb := obj_b.(^heap.ConcurrentHandle)
 		if is_ca && is_cb {
 			return ca.kind == cb.kind && ca.ptr == cb.ptr
+		}
+		fa, is_fa := obj_a.(^heap.FfiHandle)
+		fb, is_fb := obj_b.(^heap.FfiHandle)
+		if is_fa && is_fb {
+			return fa.kind == fb.kind && fa.addr == fb.addr && fa.ptr == fb.ptr
 		}
 		if is_ba && is_bb {
 			if len(ba) != len(bb) {
@@ -854,6 +861,22 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 			case .Channel:   strings.write_string(b, "Channel(...)")
 			case .Mutex:     strings.write_string(b, "Mutex")
 			case .AtomicInt: strings.write_string(b, "AtomicInt(...)")
+			}
+			return
+		case ^heap.FfiHandle:
+			if x.format_fn != nil {
+				x.format_fn(x, b)
+				return
+			}
+			switch x.kind {
+			case .DynLib: strings.write_string(b, "DynLib(...)")
+			case .FfiFn:  strings.write_string(b, "FfiFn(...)")
+			case .CPtr:
+				if x.addr == 0 {
+					strings.write_string(b, "CPtr(null)")
+				} else {
+					fmt.sbprintf(b, "CPtr(0x%x)", u64(x.addr))
+				}
 			}
 			return
 		}

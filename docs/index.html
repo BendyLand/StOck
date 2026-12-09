@@ -1296,6 +1296,7 @@
             <li><a href="#mod-net"><code>Net</code> &amp; <code>Http</code> <span class="nav-pkg">std.net</span></a></li>
             <li><a href="#mod-time"><code>Time</code>, <code>DateTime</code> &amp; <code>Duration</code> <span class="nav-pkg">std.time</span></a></li>
             <li><a href="#mod-crypto"><code>Crypto</code> <span class="nav-pkg">std.crypto</span></a></li>
+            <li><a href="#mod-ffi"><code>Ffi</code> &amp; <code>CPtr</code> <span class="nav-pkg">std.ffi</span></a></li>
             <li><a href="#mod-math"><code>Math</code> <span class="nav-pkg">std.math</span></a></li>
             <li><a href="#mod-test"><code>@test</code> &amp; <code>Assert</code> <span class="nav-pkg">std.test</span></a></li>
             <li><a href="#overview">Runtime &amp; <code>comptime</code> Notes</a></li>
@@ -1847,14 +1848,15 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
           </div>
 
           <div class="cat-card">
-            <h4>Concurrency, Net, CLI, OS, Time &amp; Crypto</h4>
-            <p>Multi-core Tasks/Channels, non-blocking Poll, OS Signals, TCP/TLS/HTTP, CLI specs, subprocesses &amp; crypto.</p>
+            <h4>Concurrency, Net, CLI, OS, FFI, Time &amp; Crypto</h4>
+            <p>Multi-core Tasks/Channels, non-blocking Poll, OS Signals, C FFI (dlopen/dlsym), TCP/TLS/HTTP, CLI specs, subprocesses &amp; crypto.</p>
             <div class="cat-links">
               <a class="method-chip" href="#mod-concurrent">Task / Channel / Poll</a>
               <a class="method-chip" href="#mod-net">Net &amp; Http</a>
               <a class="method-chip" href="#mod-cli">Cli &amp; Args</a>
               <a class="method-chip" href="#mod-sys">Sys &amp; Signal</a>
               <a class="method-chip" href="#mod-process">Process</a>
+              <a class="method-chip" href="#mod-ffi">Ffi &amp; CPtr</a>
               <a class="method-chip" href="#mod-time">Time / DateTime / Duration</a>
               <a class="method-chip" href="#mod-crypto">Crypto</a>
               <a class="method-chip" href="#mod-math">Math</a>
@@ -1865,7 +1867,7 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
 
         <!-- Collapsible Full Module Import Table (keeps upfront density low while remaining 1 click away) -->
         <details class="directory-drawer" id="module-directory-drawer">
-          <summary>All 25 Standard Library Import Paths &amp; Comptime Matrix</summary>
+          <summary>All 26 Standard Library Import Paths &amp; Comptime Matrix</summary>
       <section class="doc-section" id="module-index" data-skip-index="true">
         <div class="module-header">
           <div class="module-title-block">
@@ -1976,6 +1978,12 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
                 <td><a href="#mod-concurrent"><code>Task</code>, <code>Future</code>, <code>Channel</code>, <code>Poll</code>, <code>Mutex</code>, <code>AtomicInt</code></a></td>
                 <td><span class="badge badge-runtime">Multi-Core &amp; Poll</span></td>
                 <td>Isolated multi-core worker-VM threads, bounded/unbounded/rendezvous channels + <code>select</code>, atomics, mutexes, and non-blocking I/O polling</td>
+              </tr>
+              <tr>
+                <td><code>std.ffi</code></td>
+                <td><a href="#mod-ffi"><code>Ffi</code>, <code>DynLib</code>, <code>FfiFn</code>, <code>CPtr</code></a></td>
+                <td><span class="badge badge-runtime">C Dynamic FFI</span></td>
+                <td>Cross-platform <code>dlopen</code>/<code>dlsym</code> C shared library loader, C-ABI function trampoline, and typed <code>CPtr</code> memory helpers</td>
               </tr>
               <tr>
                 <td><code>std.cli</code></td>
@@ -3417,6 +3425,35 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
               <div class="api-sig"><span class="fn-name">assertSome</span>(opt[, msg]): <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="fn-name">assertNone</span>(opt[, msg]): <span class="fn-ret">Unit</span> &nbsp;|&nbsp; <span class="fn-name">assertOk</span>(res[, msg]): <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="fn-name">assertErr</span>(res[, msg]): <span class="fn-ret">E</span></div>
             </div>
             <p class="api-desc">Asserts the expected <code>Option</code> or <code>Result</code> variant and returns the unwrapped inner payload directly for downstream assertions.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="doc-section" id="mod-ffi">
+        <div class="module-header">
+          <div class="module-title-block">
+            <h2><code>Ffi</code>, <code>DynLib</code>, <code>FfiFn</code> &amp; <code>CPtr</code> <a class="anchor-link" href="#mod-ffi">#</a></h2>
+            <div class="module-import-line"><span class="lbl">Import:</span> <code>import std.ffi.{Ffi, DynLib, FfiFn, CPtr}</code></div>
+          </div>
+          <div class="badges"><span class="badge badge-runtime">Native C FFI</span></div>
+        </div>
+        <p class="section-desc">
+          Dynamically load external C shared libraries (<code>.so</code>, <code>.dylib</code>, <code>.dll</code>) at runtime and invoke exported C ABI functions (`i8`..`i64`, `u8`..`u64`, `usize`, `bool`, `f32`, `f64`, `cstring`, `ptr`, `void`) with zero external VM dependencies.
+        </p>
+
+        <div class="api-grid">
+          <article class="api-card" id="ffi-open-bind" data-name="Ffi.open / libc / libm / DynLib.bind / call / symbol / close" data-module="Ffi" data-aliases="dlopen dlsym DynLib FfiFn bind symbol libc libm">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Ffi.</span><span class="fn-name">open</span>(path): <span class="fn-ret">Result[DynLib, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">libc</span>() / <span class="fn-name">libm</span>() &nbsp;|&nbsp; <span class="fn-owner">lib.</span><span class="fn-name">bind</span>(name, paramTypes, retType): <span class="fn-ret">Result[FfiFn, String]</span></div>
+            </div>
+            <p class="api-desc">Opens a shared library and binds C symbols as directly callable <code>FfiFn</code> handles (<code>fn(args...)?</code> or <code>fn.call(args...)?</code>). Passing a StOck <code>String</code> to a <code>"cstring"</code> parameter allocates and frees a temporary NUL-terminated buffer automatically; passing <code>Bytes</code> to <code>"ptr"</code> passes the raw buffer address.</p>
+          </article>
+
+          <article class="api-card" id="ffi-cptr" data-name="Ffi.nullPtr / alloc / free / withBuffer / withCString / memcpy / CPtr.readI32 / writeI32 / readF64 / readCString / offset" data-module="CPtr" data-aliases="CPtr nullPtr sizeofPtr fromAddress withBuffer withCString readI8 readU8 readI16 readI32 readI64 readF64 readPtr readBytes writeBytes">
+            <div class="api-card-head">
+              <div class="api-sig"><span class="fn-owner">Ffi.</span><span class="fn-name">withBuffer</span>(size, ptr =&gt; ...) &nbsp;|&nbsp; <span class="fn-name">withCString</span>(s, ptr =&gt; ...) &nbsp;|&nbsp; <span class="fn-owner">ptr.</span><span class="fn-name">readI32</span>([off]) / <span class="fn-name">writeI32</span>([off,] val) / <span class="fn-name">readF64</span> / <span class="fn-name">readCString</span> / <span class="fn-name">offset</span>(bytes)</div>
+            </div>
+            <p class="api-desc">Scoped (<code>withBuffer</code>, <code>withCString</code>) and manual (<code>alloc</code> / <code>free</code>) C heap allocation with typed fixed-width integer, float, pointer, <code>Bytes</code>, and NUL-terminated string readers/writers on <code>CPtr</code>.</p>
           </article>
         </div>
       </section>

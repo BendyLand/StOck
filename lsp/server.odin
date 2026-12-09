@@ -97,6 +97,16 @@ handle_rpc_message :: proc(s: ^LspServer, msg_val: json.Value, alloc: mem.Alloca
 		handle_completion(s, id, params, alloc)
 	case "textDocument/signatureHelp":
 		handle_signature_help(s, id, params, alloc)
+	case "textDocument/references":
+		handle_references(s, id, params, alloc)
+	case "textDocument/prepareRename":
+		handle_prepare_rename(s, id, params, alloc)
+	case "textDocument/rename":
+		handle_rename(s, id, params, alloc)
+	case "textDocument/formatting":
+		handle_formatting(s, id, params, alloc)
+	case "workspace/symbol":
+		handle_workspace_symbol(s, id, params, alloc)
 
 	case:
 		// Per JSON-RPC 2.0 & LSP 3.17: respond with MethodNotFound for requests, ignore unknown notifications
@@ -138,7 +148,11 @@ handle_initialize :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: 
 	strings.write_string(&res, "\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":{\"includeText\":true}},")
 	strings.write_string(&res, "\"hoverProvider\":true,")
 	strings.write_string(&res, "\"definitionProvider\":true,")
+	strings.write_string(&res, "\"referencesProvider\":true,")
+	strings.write_string(&res, "\"renameProvider\":{\"prepareProvider\":true},")
 	strings.write_string(&res, "\"documentSymbolProvider\":true,")
+	strings.write_string(&res, "\"workspaceSymbolProvider\":true,")
+	strings.write_string(&res, "\"documentFormattingProvider\":true,")
 	strings.write_string(&res, "\"completionProvider\":{\"triggerCharacters\":[\".\",\"/\",\"\\\"\"]},")
 	strings.write_string(&res, "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}")
 	strings.write_string(&res, "},\"serverInfo\":{\"name\":\"stock-lsp\",\"version\":\"" + utils.STOCK_VERSION + "\"}}")

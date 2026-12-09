@@ -374,7 +374,7 @@ marshal_shared_node_rec :: proc(
 		}
 		return my_idx, "", true
 
-	case ^heap.FileHandle, ^heap.ChildProcess, ^heap.NetSocket, ^heap.Iterator, ^heap.PriorityQueue:
+	case ^heap.FileHandle, ^heap.ChildProcess, ^heap.NetSocket, ^heap.Iterator, ^heap.PriorityQueue, ^heap.FfiHandle:
 		if allow_unshareable_skip {
 			g.nodes[my_idx] = SharedNode{kind = .Primitive, prim = types.data(nil, nil)}
 			return my_idx, "", true

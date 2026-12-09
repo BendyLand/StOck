@@ -532,7 +532,8 @@ canonicalize_type_head :: proc(c: ^StCompiler, fs: ^FuncScope, raw_name: string)
 	     "StringBuilder", "Regex", "RegexMatch", "File", "SeekFrom", "FileStat", "DirEntry",
 	     "ProcessResult", "ChildProcess", "DateTime", "Duration",
 	     "ParsedUrl", "Json", "CliSpec", "ParsedArgs", "TcpStream", "TcpListener", "UdpSocket", "HttpResponse",
-	     "Future", "Channel", "Mutex", "AtomicInt", "Poll", "Signal":
+	     "Future", "Channel", "Mutex", "AtomicInt", "Poll", "Signal",
+	     "Ffi", "DynLib", "FfiFn", "CPtr":
 		return raw_name
 	}
 	if dot := strings.index_byte(raw_name, '.'); dot > 0 {
@@ -1191,6 +1192,9 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 			if callee_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, callee_t); callee_r != nil {
 				if ft, is_ft := callee_r^.(ast.StFuncType); is_ft {
 					return ft.ReturnType
+				}
+				if nt_c, is_nt_c := callee_r^.(ast.StNamedType); is_nt_c && canonicalize_type_head(c, fs, nt_c.Name) == "FfiFn" {
+					return make_result_type("Any", "String", c.arena)
 				}
 				if nt_c, is_nt_c := callee_r^.(ast.StNamedType); is_nt_c && canonicalize_type_head(c, fs, nt_c.Name) == "Json" && len(e.Args) == 1 {
 					return callee_r
@@ -2176,6 +2180,32 @@ infer_stdlib_module_call_type :: proc(
 		case "resetAll", "clear", "clearPending":
 			return make_named_type("Unit", nil, c.arena)
 		}
+	case "Ffi#Module":
+		switch member {
+		case "open", "libc", "libm":
+			return make_result_type("DynLib", "IoError", c.arena)
+		case "nullPtr", "null", "fromAddress", "alloc", "cString":
+			return make_named_type("CPtr", nil, c.arena)
+		case "sizeofPtr":
+			return make_named_type("Int", nil, c.arena)
+		case "ext":
+			return make_named_type("String", nil, c.arena)
+		case "free", "memcpy":
+			return make_named_type("Unit", nil, c.arena)
+		case "withBuffer", "withCString":
+			if len(call.TypeArgs) == 1 {
+				return call.TypeArgs[0]
+			}
+			if len(call.Args) >= 2 {
+				ft := infer_concrete_expr_type(c, fs, call.Args[1], emit_diagnostics)
+				if ft != nil {
+					if fn_t, is_fn := ft^.(ast.StFuncType); is_fn && fn_t.ReturnType != nil {
+						return fn_t.ReturnType
+					}
+				}
+			}
+			return nil
+		}
 	}
 	return nil
 }
@@ -2350,6 +2380,57 @@ infer_builtin_member_call_type :: proc(
 			return make_named_type("Unit", nil, c.arena)
 		case "compareAndSwap":
 			return make_named_type("Boolean", nil, c.arena)
+		}
+	}
+	if head == "DynLib" {
+		switch member {
+		case "path":
+			return make_named_type("String", nil, c.arena)
+		case "isClosed":
+			return make_named_type("Boolean", nil, c.arena)
+		case "close":
+			return make_named_type("Unit", nil, c.arena)
+		case "symbol":
+			return make_result_type("CPtr", "IoError", c.arena)
+		case "bind":
+			return make_result_type("FfiFn", "String", c.arena)
+		case "call":
+			return make_result_type("Any", "String", c.arena)
+		}
+	}
+	if head == "FfiFn" {
+		switch member {
+		case "name", "returnType":
+			return make_named_type("String", nil, c.arena)
+		case "arity":
+			return make_named_type("Int", nil, c.arena)
+		case "address":
+			return make_named_type("CPtr", nil, c.arena)
+		case "call", "apply", "callList":
+			return make_result_type("Any", "String", c.arena)
+		}
+	}
+	if head == "CPtr" {
+		switch member {
+		case "address", "readI8", "readU8", "readI16", "readU16", "readI32", "readU32":
+			return make_named_type("Int", nil, c.arena)
+		case "readI64":
+			return make_named_type("Long", nil, c.arena)
+		case "readU64":
+			return make_named_type("ULong", nil, c.arena)
+		case "readF32", "readF64":
+			return make_named_type("Double", nil, c.arena)
+		case "isNull", "nonNull":
+			return make_named_type("Boolean", nil, c.arena)
+		case "offset", "readPtr":
+			return make_named_type("CPtr", nil, c.arena)
+		case "readCString":
+			return make_named_type("String", nil, c.arena)
+		case "readBytes":
+			return make_named_type("Bytes", nil, c.arena)
+		case "writeI8", "writeU8", "writeI16", "writeU16", "writeI32", "writeU32",
+		     "writeI64", "writeU64", "writeF32", "writeF64", "writePtr", "writeBytes", "writeCString":
+			return make_named_type("Unit", nil, c.arena)
 		}
 	}
 	if head == "String" {
