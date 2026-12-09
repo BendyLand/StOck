@@ -318,10 +318,30 @@ remap_const_index_map :: proc(m: ^map[string]int, old_to_new: []int, arena: mem.
 	m^ = remapped
 }
 
+@(private = "file")
+is_root_pkg_entry_label :: proc(lbl: string) -> bool {
+	if strings.has_prefix(lbl, "__lambda_") || strings.has_prefix(lbl, "$impl$") {
+		return false
+	}
+	if strings.has_prefix(lbl, "test$") {
+		return true
+	}
+	body := lbl
+	prefixes := []string{"__init_obj$", "object$", "enum$", "ctor$", "init$", "top$"}
+	for p in prefixes {
+		if strings.has_prefix(body, p) {
+			body = body[len(p):]
+			break
+		}
+	}
+	return !strings.has_prefix(body, "pkg$")
+}
+
 prune_and_peephole_bundle :: proc(
 	c: ^StCompiler,
 	defs_code: []^inst.LabeledInstruction,
 	main_code: []^inst.LabeledInstruction,
+	preserve_library_exports: bool = false,
 ) -> (
 	[dynamic]^inst.LabeledInstruction,
 	[dynamic]heap.ConstEntry,
@@ -360,6 +380,47 @@ prune_and_peephole_bundle :: proc(
 	for bi in 0 ..< len(blocks) {
 		if blocks[bi].is_root {
 			enqueue_live_block(&ctx, bi)
+			continue
+		}
+		if preserve_library_exports {
+			for lbl in blocks[bi].entry_labels {
+				if is_root_pkg_entry_label(lbl) {
+					enqueue_live_block(&ctx, bi)
+					break
+				}
+			}
+		}
+	}
+	if preserve_library_exports {
+		for qcls in c.classes {
+			if !strings.has_prefix(qcls, "pkg$") {
+				ctx.live_types[qcls] = true
+			}
+		}
+		for qobj in c.objects {
+			if !strings.has_prefix(qobj, "pkg$") {
+				ctx.live_types[fmt.aprintf("object$%s", qobj, allocator = arena)] = true
+			}
+		}
+		for qen in c.enum_decls {
+			if !strings.has_prefix(qen, "pkg$") {
+				ctx.live_types[fmt.aprintf("enum$%s", qen, allocator = arena)] = true
+			}
+		}
+		for k, cidx in c.pure_objects {
+			if !strings.has_prefix(k, "pkg$") {
+				mark_const_live(&ctx, cidx)
+			}
+		}
+		for k, cidx in c.comptime_obj_fields {
+			if !strings.has_prefix(k, "pkg$") {
+				mark_const_live(&ctx, cidx)
+			}
+		}
+		for k, cidx in c.comptime_vars {
+			if !strings.has_prefix(k, "pkg$") {
+				mark_const_live(&ctx, cidx)
+			}
 		}
 	}
 

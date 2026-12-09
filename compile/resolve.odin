@@ -547,24 +547,83 @@ infer_static_type_qkey :: proc(c: ^StCompiler, fs: ^FuncScope, explicit_t: ^ast.
 	if init_expr != nil {
 		#partial switch e in init_expr^ {
 		case ast.StIdent:
+			if e.Name == "this" && fs.enclosing_class != "" {
+				return fs.enclosing_class
+			}
 			if lb, ok := lookup_local(fs, e.Name); ok && lb.type_qkey != "" {
 				return lb.type_qkey
+			}
+		case ast.StMember:
+			if id, is_id := e.Object^.(ast.StIdent); is_id {
+				if tpkg, is_p := resolve_import_alias(c, fs, id.Name); is_p {
+					q := pkg_qual(tpkg, e.Member, c.arena)
+					if _, ok := c.objects[q]; ok do return q
+					if fd, ok := c.top_vars[q]; ok && fd.Type != nil {
+						site := c.decl_sites[q]
+						sfs := make_func_scope(c.arena, site.pkg_id, site.filepath, site.file_imports, "", "", "", false)
+						return infer_static_type_qkey(c, &sfs, fd.Type, nil)
+					}
+				}
+			}
+			owner_q := infer_static_type_qkey(c, fs, nil, e.Object)
+			if owner_q != "" {
+				if cls, ok := c.classes[owner_q]; ok {
+					site := c.decl_sites[owner_q]
+					for p in cls.Params {
+						if p.Name == e.Member && p.Type != nil {
+							sfs := make_func_scope(c.arena, site.pkg_id, site.filepath, site.file_imports, owner_q, "", "", true)
+							return infer_static_type_qkey(c, &sfs, p.Type, nil)
+						}
+					}
+					for f in cls.Fields {
+						if f.Name == e.Member && f.Type != nil {
+							sfs := make_func_scope(c.arena, site.pkg_id, site.filepath, site.file_imports, owner_q, "", "", true)
+							return infer_static_type_qkey(c, &sfs, f.Type, nil)
+						}
+					}
+				}
+				if obj, ok := c.objects[owner_q]; ok {
+					site := c.decl_sites[owner_q]
+					for f in obj.Fields {
+						if f.Name == e.Member && f.Type != nil {
+							sfs := make_func_scope(c.arena, site.pkg_id, site.filepath, site.file_imports, "", owner_q, "", true)
+							return infer_static_type_qkey(c, &sfs, f.Type, nil)
+						}
+					}
+				}
 			}
 		case ast.StCall:
 			if id, is_id := e.Callee^.(ast.StIdent); is_id {
 				if qcls, ok := resolve_pkg_class(c, fs, id.Name); ok {
 					return qcls
 				}
+				if qfn, md, ok := resolve_pkg_func(c, fs, id.Name); ok && md.ReturnType != nil && len(md.TypeParams) == 0 {
+					site := c.decl_sites[qfn]
+					sfs := make_func_scope(c.arena, site.pkg_id, site.filepath, site.file_imports, "", "", "", false)
+					return infer_static_type_qkey(c, &sfs, md.ReturnType, nil)
+				}
 			} else if mem_c, is_mem := e.Callee^.(ast.StMember); is_mem {
 				if id, is_id := mem_c.Object^.(ast.StIdent); is_id {
 					if tpkg, is_p := resolve_import_alias(c, fs, id.Name); is_p {
 						q := pkg_qual(tpkg, mem_c.Member, c.arena)
 						if _, ok := c.classes[q]; ok do return q
+						if md, ok := c.top_funcs[q]; ok && md.ReturnType != nil && len(md.TypeParams) == 0 {
+							site := c.decl_sites[q]
+							sfs := make_func_scope(c.arena, site.pkg_id, site.filepath, site.file_imports, "", "", "", false)
+							return infer_static_type_qkey(c, &sfs, md.ReturnType, nil)
+						}
 					}
 					if qen, _, ok := resolve_pkg_enum(c, fs, id.Name); ok do return qen
 				}
 				if mem_c.Member == "copy" {
 					return infer_static_type_qkey(c, fs, nil, mem_c.Object)
+				}
+				rec_q := infer_static_type_qkey(c, fs, nil, mem_c.Object)
+				if rec_q != "" {
+					if md, msite, ok := find_method_on_qtype(c, rec_q, mem_c.Member); ok && md.ReturnType != nil && len(md.TypeParams) == 0 {
+						sfs := make_func_scope(c.arena, msite.pkg_id, msite.filepath, msite.file_imports, "", "", "", false)
+						return infer_static_type_qkey(c, &sfs, md.ReturnType, nil)
+					}
 				}
 			}
 		}

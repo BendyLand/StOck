@@ -58,4 +58,37 @@ test_star_binary_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(consts_out[2].str_name), 4)
 	testing.expect_value(t, consts_out[3].kind, heap.ConstEntryKind.Regex)
 	testing.expect_value(t, consts_out[3].str_name, "^abc+$")
+
+	// Metadata-less archive reports `has_meta == false`
+	_, methods_legacy, _, meta_legacy := read_star_file_with_meta(star_path, alloc)
+	defer delete(methods_legacy)
+	testing.expect(t, !meta_legacy.has_meta, "Expected raw v1 archive without SMET trailer to report has_meta = false")
+
+	// Archive with library interface metadata round-trips all fields cleanly
+	meta_star_path, _ := filepath.join({tmp_dir, "with_meta.star"}, alloc)
+	meta_in := StarArchiveMeta {
+		version    = STAR_VERSION,
+		has_meta   = true,
+		is_library = true,
+		main_func  = "",
+		packages   = []StarPackageEntry{
+			{
+				orig_pkg_id  = "",
+				declared_pkg = "demo",
+				stub_files   = []string{"package demo\nclass Box(val x: Int)\n"},
+				pure_objects = []StarConstBinding{{name = "Singleton", const_idx = 0}},
+				comptime_vars = []StarConstBinding{{name = "LIMIT", const_idx = 1}},
+			},
+		},
+	}
+	write_star_file_with_meta(meta_star_path, bc_in, methods, consts, meta_in, alloc)
+	_, methods_m, _, meta_out := read_star_file_with_meta(meta_star_path, alloc)
+	defer delete(methods_m)
+	testing.expect(t, meta_out.has_meta, "Expected SMET metadata trailer to be read")
+	testing.expect(t, meta_out.is_library, "Expected is_library = true")
+	testing.expect_value(t, len(meta_out.packages), 1)
+	testing.expect_value(t, meta_out.packages[0].declared_pkg, "demo")
+	testing.expect_value(t, len(meta_out.packages[0].stub_files), 1)
+	testing.expect_value(t, meta_out.packages[0].pure_objects[0].name, "Singleton")
+	testing.expect_value(t, meta_out.packages[0].comptime_vars[0].const_idx, 1)
 }

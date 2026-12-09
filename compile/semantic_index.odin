@@ -190,7 +190,9 @@ analyze_entry_for_lsp :: proc(entry_filepath: string, arena: mem.Allocator) -> ^
 			fp := tok.normalize_overlay_path(raw_fp, arena)
 			li, has_li := extra_line_indices[fp]
 			if !has_li {
-				if src, ok := tok.read_source_file(fp, arena); ok {
+				if lf.stub_source != "" {
+					li = build_line_index(lf.stub_source, arena)
+				} else if src, ok := tok.read_source_file(fp, arena); ok {
 					li = build_line_index(src, arena)
 				} else {
 					li = build_line_index("", arena)

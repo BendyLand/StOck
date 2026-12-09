@@ -6,9 +6,9 @@ odin-vm/output*
 odin-vm/summary.txt
 odin-vm/leaks*
 odin-vm/odin-vm
-example*.st
 problems.txt
 test_results
 *.star
 stock
 dist
+plan.txt

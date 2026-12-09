@@ -519,6 +519,8 @@ handle_definition :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: 
 					case .Directory:
 						st_files := compile.list_st_files_in_dir(ck, alloc)
 						if len(st_files) > 0 do target_file = st_files[0]
+					case .StarArchive:
+						target_file = ""
 					}
 					if target_file != "" {
 						b := strings.builder_make(alloc)

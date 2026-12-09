@@ -8,6 +8,8 @@ import "core:slice"
 import "core:strings"
 
 import "../ast"
+import "../heap"
+import inst "../instructions"
 import "../parser"
 import tok "../tokens"
 import "../utils"
@@ -43,25 +45,77 @@ make_file_imports :: proc(arena: mem.Allocator) -> FileImports {
 }
 
 LoadedFile :: struct {
-	prog:    ^ast.StProgram,
-	imports: FileImports,
+	prog:                    ^ast.StProgram,
+	imports:                 FileImports,
+	stub_source:             string,
+	resolved_import_targets: map[string]string,
+}
+
+LoadedStarLib :: struct {
+	filepath:   string,
+	lib_uid:    int,
+	bytecode:   ^[dynamic]^inst.Instruction,
+	methods:    map[string]int,
+	consts:     []heap.ConstEntry,
+	meta:       inst.StarArchiveMeta,
+	pkg_id_map: map[string]string, // orig_pkg_id ("" or "pkg$0$...") -> new PackageUnit.id
+	root_types: map[string]bool,   // declared class/trait/enum/object/type names in archive root pkg
 }
 
 PackageUnit :: struct {
-	id:           string, // "" for root package, "pkg$0$graph" for imported packages
-	declared_pkg: string, // declared `package <name>` (or directory basename fallback)
-	canon_key:    string,
-	dir_path:     string,
-	is_root:      bool,
-	files:        [dynamic]LoadedFile,
+	id:                  string, // "" for root package, "pkg$0$graph" for imported packages
+	declared_pkg:        string, // declared `package <name>` (or directory basename fallback)
+	canon_key:           string,
+	dir_path:            string,
+	is_root:             bool,
+	is_precompiled_star: bool,
+	is_precompiled_sub:  bool,
+	star_lib:            ^LoadedStarLib,
+	star_sub_units:      map[string]^PackageUnit,
+	files:               [dynamic]LoadedFile,
 }
 
 PackageLoader :: struct {
-	arena:       mem.Allocator,
-	by_key:      map[string]^PackageUnit,
-	visit_state: map[string]int, // 0 = unvisited, 1 = visiting, 2 = visited
-	topo_order:  [dynamic]^PackageUnit,
-	pkg_counter: int,
+	arena:        mem.Allocator,
+	by_key:       map[string]^PackageUnit,
+	visit_state:  map[string]int, // 0 = unvisited, 1 = visiting, 2 = visited
+	topo_order:   [dynamic]^PackageUnit,
+	pkg_counter:  int,
+	star_counter: int,
+}
+
+@(thread_local) configured_lib_paths: []string
+
+set_extra_lib_paths :: proc(paths: []string) {
+	configured_lib_paths = paths
+}
+
+clear_extra_lib_paths :: proc() {
+	configured_lib_paths = nil
+}
+
+get_effective_lib_paths :: proc(arena: mem.Allocator) -> []string {
+	out := make([dynamic]string, 0, len(configured_lib_paths) + 4, arena)
+	for p in configured_lib_paths {
+		if p != "" {
+			append(&out, p)
+		}
+	}
+	env_val, has_env := os.lookup_env("STOCK_LIB_PATH", arena)
+	if has_env && len(env_val) > 0 {
+		sep: byte = ';' if ODIN_OS == .Windows else ':'
+		start := 0
+		for i := 0; i <= len(env_val); i += 1 {
+			if i == len(env_val) || env_val[i] == sep {
+				part := strings.trim_space(env_val[start:i])
+				if len(part) > 0 {
+					append(&out, part)
+				}
+				start = i + 1
+			}
+		}
+	}
+	return out[:]
 }
 
 // ============================================================================
@@ -238,6 +292,19 @@ ImportResolutionKind :: enum {
 	Directory,
 	SingleFile,
 	SiblingPackage,
+	StarArchive,
+}
+
+peek_star_declared_pkg :: proc(star_path: string, arena: mem.Allocator) -> (string, bool) {
+	_, methods, _, meta, _, ok := inst.try_read_star_file_with_meta(star_path, arena)
+	if !ok {
+		return "", false
+	}
+	delete(methods)
+	if meta.has_meta && len(meta.packages) > 0 && meta.packages[0].declared_pkg != "" {
+		return meta.packages[0].declared_pkg, true
+	}
+	return "", false
 }
 
 peek_file_package_name :: proc(filepath: string, arena: mem.Allocator) -> string {
@@ -345,6 +412,33 @@ try_resolve_import_location :: proc(
 
 	is_rel := strings.has_prefix(raw, "./") || strings.has_prefix(raw, "../")
 
+	// Explicit `.star` file import (e.g. `import "./mylib.star"` or `import "libs/mylib.star"`)
+	if strings.has_suffix(raw, ".star") {
+		rel_star := path_join(importer_dir, raw, arena)
+		if !os.is_dir(rel_star) && os.exists(rel_star) {
+			return rel_star, .StarArchive, nil, true
+		}
+		if !is_rel {
+			ws_root := tok.get_workspace_root_override()
+			ws_base := ws_root if ws_root != "" else "."
+			ws_star := path_join(ws_base, raw, arena)
+			if !os.is_dir(ws_star) && os.exists(ws_star) {
+				return ws_star, .StarArchive, nil, true
+			}
+			for lp in get_effective_lib_paths(arena) {
+				if os.is_dir(lp) {
+					cand := path_join(lp, raw, arena)
+					if !os.is_dir(cand) && os.exists(cand) {
+						return cand, .StarArchive, nil, true
+					}
+				} else if path_base(lp, arena) == raw && os.exists(lp) {
+					return lp, .StarArchive, nil, true
+				}
+			}
+		}
+		return "", .StarArchive, nil, false
+	}
+
 	// 1. Relative to the importing file's directory
 	rel_cand := path_join(importer_dir, raw, arena)
 	if os.is_dir(rel_cand) {
@@ -353,6 +447,10 @@ try_resolve_import_location :: proc(
 	rel_file := fmt.aprintf("%s.st", rel_cand, allocator = arena)
 	if tok.source_file_exists(rel_file) {
 		return rel_file, .SingleFile, nil, true
+	}
+	rel_star := fmt.aprintf("%s.star", rel_cand, allocator = arena)
+	if !os.is_dir(rel_star) && os.exists(rel_star) {
+		return rel_star, .StarArchive, nil, true
 	}
 
 	// 2. Relative to project/workspace root (unless explicitly `./` or `../`)
@@ -367,6 +465,10 @@ try_resolve_import_location :: proc(
 		if tok.source_file_exists(ws_file) {
 			return ws_file, .SingleFile, nil, true
 		}
+		ws_star := fmt.aprintf("%s.star", ws_cand, allocator = arena)
+		if !os.is_dir(ws_star) && os.exists(ws_star) {
+			return ws_star, .StarArchive, nil, true
+		}
 
 		// 3. Sibling `.st` files in `importer_dir` (or workspace root) declaring `package <raw>`
 		sibs := find_sibling_package_files(importer_dir, raw, importer_file, arena)
@@ -379,6 +481,52 @@ try_resolve_import_location :: proc(
 			if len(ws_sibs) > 0 {
 				key := fmt.aprintf("%s#pkg:%s", path_clean(ws_base, arena), raw, allocator = arena)
 				return key, .SiblingPackage, ws_sibs, true
+			}
+		}
+
+		// 4. Configured `-L` / `--lib` library directories & `.star` archives (plus `STOCK_LIB_PATH`)
+		for lp in get_effective_lib_paths(arena) {
+			if os.is_dir(lp) {
+				lp_star := path_join(lp, fmt.aprintf("%s.star", raw, allocator = arena), arena)
+				if !os.is_dir(lp_star) && os.exists(lp_star) {
+					return lp_star, .StarArchive, nil, true
+				}
+				lp_dir := path_join(lp, raw, arena)
+				if os.is_dir(lp_dir) {
+					return lp_dir, .Directory, nil, true
+				}
+				lp_st := path_join(lp, fmt.aprintf("%s.st", raw, allocator = arena), arena)
+				if tok.source_file_exists(lp_st) {
+					return lp_st, .SingleFile, nil, true
+				}
+				// Fallback: check `.star` archives in `lp` whose declared `package` matches `raw`
+				if fd, oerr := os.open(lp); oerr == nil {
+					entries, rerr := os.read_dir(fd, -1, arena)
+					os.close(fd)
+					if rerr == nil {
+						star_names := make([dynamic]string, 0, arena)
+						for e in entries {
+							if strings.has_suffix(e.name, ".star") {
+								append(&star_names, e.name)
+							}
+						}
+						slice.sort(star_names[:])
+						for sname in star_names {
+							cand := path_join(lp, sname, arena)
+							if !os.is_dir(cand) {
+								if dpkg, pok := peek_star_declared_pkg(cand, arena); pok && dpkg == raw {
+									return cand, .StarArchive, nil, true
+								}
+							}
+						}
+					}
+				}
+			} else if os.exists(lp) {
+				base := path_base(lp, arena)
+				stem := base[:len(base) - 5] if strings.has_suffix(base, ".star") else base
+				if dpkg, pok := peek_star_declared_pkg(lp, arena); (pok && dpkg == raw) || stem == raw {
+					return lp, .StarArchive, nil, true
+				}
 			}
 		}
 	}
@@ -482,6 +630,118 @@ load_or_get_imported_package :: proc(
 				imports = make_file_imports(arena),
 			})
 		}
+
+	case .StarArchive:
+		bc, raw_methods, consts, meta, rerr, rok := inst.try_read_star_file_with_meta(canon_key, arena)
+		if !rok {
+			loader_error(importer_file, imp.Line, 0, "%s", rerr)
+			return nil
+		}
+		arena_methods := make(map[string]int, len(raw_methods), arena)
+		for mk, mv in raw_methods {
+			arena_methods[mk] = mv
+		}
+		delete(raw_methods)
+
+		if !meta.has_meta || len(meta.packages) == 0 {
+			loader_error(
+				importer_file, imp.Line, 0,
+				"Cannot import legacy .star archive '%s' without module interface metadata (recompile it with 'stock --emit')",
+				canon_key,
+			)
+			return nil
+		}
+
+		sub_units := make(map[string]^PackageUnit, allocator = arena)
+		pkg_id_map := make(map[string]string, allocator = arena)
+
+		// First materialize bundled dependency packages (`meta.packages[1..]`) in topological order
+		for pi in 1 ..< len(meta.packages) {
+			spkg := meta.packages[pi]
+			sub_u := new(PackageUnit, arena)
+			sub_idx := loader.pkg_counter
+			loader.pkg_counter += 1
+			sub_u.id = fmt.aprintf("pkg$%d$%s", sub_idx, spkg.declared_pkg, allocator = arena)
+			sub_u.declared_pkg = spkg.declared_pkg
+			sub_u.canon_key = fmt.aprintf("%s#sub:%s", dedupe_key, spkg.orig_pkg_id, allocator = arena)
+			sub_u.dir_path = path_dir(canon_key, arena)
+			sub_u.is_root = false
+			sub_u.is_precompiled_sub = true
+			sub_u.star_sub_units = sub_units
+			sub_u.files = make([dynamic]LoadedFile, 0, len(spkg.stub_files), arena)
+
+			for sf, sfi in spkg.stub_files {
+				vpath := fmt.aprintf("%s#%s_%d.st", canon_key, spkg.declared_pkg, sfi, allocator = arena)
+				sprog := parser.parse_source(sf, vpath, arena)
+				append(&sub_u.files, LoadedFile{
+					prog        = sprog,
+					imports     = make_file_imports(arena),
+					stub_source = sf,
+				})
+			}
+
+			sub_units[spkg.orig_pkg_id] = sub_u
+			pkg_id_map[spkg.orig_pkg_id] = sub_u.id
+			loader.by_key[sub_u.canon_key] = sub_u
+			resolve_package_imports(loader, sub_u)
+		}
+
+		root_entry := meta.packages[0]
+		unit.dir_path = path_dir(canon_key, arena)
+		unit.declared_pkg = root_entry.declared_pkg
+		if unit.declared_pkg == "" {
+			base := path_base(canon_key, arena)
+			unit.declared_pkg = base[:len(base) - 5] if strings.has_suffix(base, ".star") else base
+		}
+		unit.is_precompiled_star = true
+		unit.star_sub_units = sub_units
+
+		root_types := make(map[string]bool, allocator = arena)
+		for sf, sfi in root_entry.stub_files {
+			vpath := fmt.aprintf("%s#%s_%d.st", canon_key, unit.declared_pkg, sfi, allocator = arena)
+			sprog := parser.parse_source(sf, vpath, arena)
+			for decl in sprog.Decls {
+				#partial switch d in decl {
+				case ast.StClassDecl:     root_types[d.Name] = true
+				case ast.StTraitDecl:     root_types[d.Name] = true
+				case ast.StObjectDecl:    root_types[d.Name] = true
+				case ast.StEnumDecl:      root_types[d.Name] = true
+				case ast.StTypeAliasDecl: root_types[d.Name] = true
+				}
+			}
+			append(&unit.files, LoadedFile{
+				prog        = sprog,
+				imports     = make_file_imports(arena),
+				stub_source = sf,
+			})
+		}
+
+		idx := loader.pkg_counter
+		loader.pkg_counter += 1
+		unit.id = fmt.aprintf("pkg$%d$%s", idx, unit.declared_pkg, allocator = arena)
+		pkg_id_map[""] = unit.id
+		if root_entry.orig_pkg_id != "" {
+			pkg_id_map[root_entry.orig_pkg_id] = unit.id
+		}
+
+		lib_uid := loader.star_counter
+		loader.star_counter += 1
+		slib := new(LoadedStarLib, arena)
+		slib^ = LoadedStarLib {
+			filepath   = canon_key,
+			lib_uid    = lib_uid,
+			bytecode   = bc,
+			methods    = arena_methods,
+			consts     = consts,
+			meta       = meta,
+			pkg_id_map = pkg_id_map,
+			root_types = root_types,
+		}
+		unit.star_lib = slib
+		loader.by_key[dedupe_key] = unit
+
+		resolve_package_imports(loader, unit)
+		return unit
 	}
 
 	idx := loader.pkg_counter
@@ -529,11 +789,60 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 	arena := loader.arena
 	loader.visit_state[unit.canon_key] = 1
 	for &lf in unit.files {
+		if lf.resolved_import_targets == nil {
+			lf.resolved_import_targets = make(map[string]string, allocator = arena)
+		}
 		fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
 		// Package aliases introduced earlier in this file (`import core "../core"`), so later
 		// selective imports can go through them: `import core.{Point}` / `import core.Registry.*`.
 		alias_units := make(map[string]^PackageUnit, allocator = arena)
 		for imp in lf.prog.Imports {
+			// 0a. Synthetic bundled sub-package imports inside `.star` interface stubs
+			if strings.has_prefix(imp.Path, "__star_owner__/") {
+				rest := imp.Path[len("__star_owner__/"):]
+				if hash := strings.last_index_byte(rest, '#'); hash > 0 && unit.star_sub_units != nil {
+					orig_pid := rest[:hash]
+					owner_name := rest[hash + 1:]
+					if sub_u, ok := unit.star_sub_units[orig_pid]; ok {
+						register_owner_member_import(&lf.imports, pkg_qual(sub_u.id, owner_name, arena), imp)
+					}
+				}
+				continue
+			}
+			if strings.has_prefix(imp.Path, "__star_dep__/") {
+				orig_pid := imp.Path[len("__star_dep__/"):]
+				if unit.star_sub_units != nil {
+					if dep, ok := unit.star_sub_units[orig_pid]; ok {
+						if len(imp.Selectors) > 0 {
+							for sel in imp.Selectors {
+								if sel.IsWildcard {
+									if !slice.contains(lf.imports.using_pkgs[:], dep.id) {
+										append(&lf.imports.using_pkgs, dep.id)
+									}
+								} else if sel.LocalName == "_" {
+									lf.imports.hidden_syms[pkg_qual(dep.id, sel.OrigName, arena)] = true
+								} else {
+									lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
+										pkg_id    = dep.id,
+										orig_name = sel.OrigName,
+									}
+								}
+							}
+						} else {
+							local_alias := imp.Alias if imp.Alias != "" else dep.declared_pkg
+							if local_alias != "_" {
+								lf.imports.aliases[local_alias] = dep.id
+								alias_units[local_alias] = dep
+							}
+							if imp.IsUsing && !slice.contains(lf.imports.using_pkgs[:], dep.id) {
+								append(&lf.imports.using_pkgs, dep.id)
+							}
+						}
+					}
+				}
+				continue
+			}
+
 			// 0. Built-in virtual stdlib imports
 			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/errors" || imp.Path == "std/result" || imp.Path == "std/text" {
 				for sel in imp.Selectors {
@@ -727,6 +1036,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 						if dep != nil && unit_declares_enum_or_object(dep, owner_name) {
 							owner_qkey := pkg_qual(dep.id, owner_name, arena)
 							register_owner_member_import(&lf.imports, owner_qkey, imp)
+							lf.resolved_import_targets[imp.Path] = fmt.aprintf("__star_owner__/%s#%s", dep.id, owner_name, allocator = arena)
 							continue
 						}
 					}
@@ -737,6 +1047,9 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			dep := alias_dep if alias_dep != nil else load_or_get_imported_package(loader, fp, unit.dir_path, imp)
 			if dep == nil {
 				continue
+			}
+			if alias_dep == nil {
+				lf.resolved_import_targets[imp.Path] = fmt.aprintf("__star_dep__/%s", dep.id, allocator = arena)
 			}
 			if len(imp.Selectors) > 0 {
 				for sel in imp.Selectors {

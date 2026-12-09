@@ -39,18 +39,38 @@ compile_to_star :: proc(input_path: string, out_path: string, arena: mem.Allocat
 	target_out := out_path if out_path != "" else inst.default_star_output_path(input_path, arena)
 
 	if is_existing_star_archive(input_path, arena) {
-		bc, methods, consts := inst.read_star_file(input_path, arena)
+		bc, methods, consts, meta := inst.read_star_file_with_meta(input_path, arena)
 		defer delete(methods)
-		inst.write_star_file(target_out, bc[:], methods, consts, arena)
+		inst.write_star_file_with_meta(target_out, bc[:], methods, consts, meta, arena)
 		return target_out
 	}
 
-	emitter := compile_file(input_path, arena)
+	units := load_package_graph_from_entry(input_path, arena)
+	emitter, compiler := compile_package_units_detailed(units, arena)
+	is_lib := is_library_compilation(compiler, units)
+	meta := build_star_archive_meta(compiler, units, is_lib)
 	bytecode, label_map := inst.resolve_labels_with_map(emitter.code[:], arena, emitter.consts[:])
 	defer delete(label_map)
 
-	inst.write_star_file(target_out, bytecode[:], label_map, emitter.consts[:], arena)
+	inst.write_star_file_with_meta(target_out, bytecode[:], label_map, emitter.consts[:], meta, arena)
 	return target_out
+}
+
+is_library_compilation :: proc(c: ^StCompiler, units: []^PackageUnit) -> bool {
+	if c.main_func_key != "" || c.test_counter > 0 {
+		return false
+	}
+	for u in units {
+		if !u.is_root do continue
+		for lf in u.files {
+			for decl in lf.prog.Decls {
+				if _, is_te := decl.(ast.StTopExpr); is_te {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // Loads a precompiled `.star` archive directly, or compiles `.st` source/package on the fly.
@@ -151,6 +171,8 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 
 	object_order := make([dynamic]ObjectInitItem, 0, arena)
 	emitted_top_funcs := make(map[string]bool, allocator = arena)
+	relocated_star_libs := make(map[string]RelocatedStarState, allocator = arena)
+	has_root_top_expr := false
 
 	// Pass 1: Register declarations across all packages in topological order
 	for unit in units {
@@ -175,13 +197,15 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 					c.objects[q] = d
 					c.decl_sites[q] = site
 					if d.IsPrivate do c.private_syms[q] = true
-					append(&object_order, ObjectInitItem{
-						qkey         = q,
-						decl         = d,
-						pkg_id       = unit.id,
-						filepath     = fp,
-						file_imports = &lf.imports,
-					})
+					if !unit.is_precompiled_star && !unit.is_precompiled_sub {
+						append(&object_order, ObjectInitItem{
+							qkey         = q,
+							decl         = d,
+							pkg_id       = unit.id,
+							filepath     = fp,
+							file_imports = &lf.imports,
+						})
+					}
 					if unit.is_root {
 						for m in d.Methods {
 							if m.IsTest {
@@ -249,16 +273,23 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 						if d.IsPrivate do c.private_syms[q] = true
 					}
 				case ast.StTopExpr:
-					// executed in Stage 5b
+					if unit.is_root do has_root_top_expr = true
 				}
 			}
 		}
 	}
 
-	// Stage 1: Emit all classes, objects, enum methods, trait defaults, and pure helper `def`s
+	// Stage 1: Link precompiled `.star` libraries and emit all classes, objects, enum methods, trait defaults, and pure helper `def`s
+	for unit in units {
+		if unit.is_precompiled_star && unit.star_lib != nil {
+			relocated_star_libs[unit.id] = link_star_library_defs(&c, unit.star_lib)
+		}
+	}
+
 	defs_emitter.code = make([dynamic]^inst.LabeledInstruction, 0, arena)
 	c.emitter = defs_emitter
 	for unit in units {
+		if unit.is_precompiled_star || unit.is_precompiled_sub do continue
 		for &lf in unit.files {
 			fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
 			for decl in lf.prog.Decls {
@@ -342,6 +373,7 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 
 	// Stage 3: Evaluate package-level `val`s on the compile-time VM and emit remaining non-@main `def`s
 	for unit in units {
+		if unit.is_precompiled_star || unit.is_precompiled_sub do continue
 		for &lf in unit.files {
 			fp := lf.prog.Filepath if lf.prog.Filepath != "" else "<input>"
 			file_fs := make_func_scope(arena, unit.id, fp, &lf.imports, "", "", "", false)
@@ -418,6 +450,14 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 	// objects read during initialization, then the objects themselves, then all remaining
 	// package-level initializers and top-level statements (in declaration order).
 	for unit in units {
+		if unit.is_precompiled_sub do continue
+		if unit.is_precompiled_star {
+			if st, ok := relocated_star_libs[unit.id]; ok && unit.star_lib != nil {
+				st_copy := st
+				emit_star_library_init(&c, unit.star_lib, &st_copy)
+			}
+			continue
+		}
 		mentions := make(map[string]bool, allocator = arena)
 		no_bound := make(map[string]bool, allocator = arena)
 		for item in object_order {
@@ -543,7 +583,8 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 
 	c.emitter = b
 	drain_pending_lambdas_to_defs(&c)
-	b.code, b.consts = prune_and_peephole_bundle(&c, c.code_defs[:], main_em.code[:])
+	is_lib := c.main_func_key == "" && !has_root_top_expr && c.test_counter == 0
+	b.code, b.consts = prune_and_peephole_bundle(&c, c.code_defs[:], main_em.code[:], is_lib)
 
 	out_c := new(StCompiler, arena)
 	out_c^ = c

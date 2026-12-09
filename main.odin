@@ -59,6 +59,21 @@ emit_star_target :: proc(filepath: string, out_path: string, disasm: bool) {
 	}
 }
 
+inspect_target :: proc(filepath: string, disasm: bool) {
+	arena := utils.make_arena()
+	alloc := virtual.arena_allocator(arena)
+	defer cleanup_compilation_arena(arena)
+
+	compile.print_target_info(filepath, alloc)
+	if disasm {
+		bundle := compile.load_or_compile_target(filepath, alloc)
+		defer delete(bundle.methods)
+		fmt.println("")
+		show_const_pool(bundle.consts)
+		instructions.show_instructions(bundle.bytecode)
+	}
+}
+
 run_target :: proc(filepath: string, disasm: bool, program_args: []string = nil) {
 	arena := utils.make_arena()
 	alloc := virtual.arena_allocator(arena)
@@ -133,30 +148,44 @@ main :: proc() {
 		}
 		return
 
-	case .Emit, .Run:
+	case .Emit, .Info, .Run:
 		RunJob :: struct {
 			targets:   []string,
+			lib_paths: []string,
 			prog_args: []string,
 			out_path:  string,
-			emit:      bool,
+			mode:      CliMode,
 			disasm:    bool,
 		}
 		job := new(RunJob)
 		defer free(job)
 		job^ = RunJob {
 			targets   = cli.targets[:],
+			lib_paths = cli.lib_paths[:],
 			prog_args = cli.prog_args[:],
 			out_path  = cli.out_path,
-			emit      = cli.mode == .Emit,
+			mode      = cli.mode,
 			disasm    = cli.disasm,
 		}
 		// Run on a dedicated large stack so deeply nested native callbacks fail cleanly
 		// with a StackOverflowError instead of exhausting the default host stack.
 		vm.run_on_large_stack(job, proc(job: ^RunJob) {
-			for target in job.targets {
-				if job.emit {
+			if len(job.lib_paths) > 0 {
+				compile.set_extra_lib_paths(job.lib_paths)
+			}
+			defer if len(job.lib_paths) > 0 {
+				compile.clear_extra_lib_paths()
+			}
+			for target, idx in job.targets {
+				#partial switch job.mode {
+				case .Emit:
 					emit_star_target(target, job.out_path, job.disasm)
-				} else {
+				case .Info:
+					if idx > 0 {
+						fmt.println("")
+					}
+					inspect_target(target, job.disasm)
+				case .Run:
 					run_target(target, job.disasm, job.prog_args)
 				}
 			}

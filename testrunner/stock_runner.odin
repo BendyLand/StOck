@@ -16,10 +16,11 @@ import "../utils"
 import "../vm"
 
 StockTestOptions :: struct {
-	targets:  []string,
-	filter:   string,
-	via_star: bool,
-	quiet:    bool,
+	targets:   []string,
+	lib_paths: []string,
+	filter:    string,
+	via_star:  bool,
+	quiet:     bool,
 }
 
 StockRunnerSummary :: struct {
@@ -146,6 +147,13 @@ run_stock_test_suites :: proc(opts: StockTestOptions) -> (StockRunnerSummary, bo
 	list_arena := utils.make_arena()
 	list_alloc := virtual.arena_allocator(list_arena)
 	defer utils.destroy_arena(list_arena)
+
+	if len(opts.lib_paths) > 0 {
+		compile.set_extra_lib_paths(opts.lib_paths)
+	}
+	defer if len(opts.lib_paths) > 0 {
+		compile.clear_extra_lib_paths()
+	}
 
 	suite_files := resolve_stock_test_targets(opts.targets, list_alloc)
 	if len(suite_files) == 0 {

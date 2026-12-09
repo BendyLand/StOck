@@ -27,8 +27,31 @@ import "../types"
 // - Method dispatch keys are sorted lexicographically for deterministic output.
 // ============================================================================
 
-STAR_MAGIC   :: "STAR"
-STAR_VERSION :: u32(1)
+STAR_MAGIC      :: "STAR"
+STAR_META_MAGIC :: "SMET"
+STAR_VERSION    :: u32(1)
+
+StarConstBinding :: struct {
+	name:      string,
+	const_idx: int,
+}
+
+StarPackageEntry :: struct {
+	orig_pkg_id:         string,
+	declared_pkg:        string,
+	stub_files:          []string,
+	pure_objects:        []StarConstBinding,
+	comptime_obj_fields: []StarConstBinding,
+	comptime_vars:       []StarConstBinding,
+}
+
+StarArchiveMeta :: struct {
+	version:    u32,
+	has_meta:   bool,
+	is_library: bool,
+	main_func:  string,
+	packages:   []StarPackageEntry,
+}
 
 DataTag :: enum u8 {
 	Nil    = 0,
@@ -122,19 +145,25 @@ write_data :: proc(buf: ^[dynamic]u8, d: types.Data) {
 // ============================================================================
 
 StarReader :: struct {
-	data: []u8,
-	pos:  int,
-	path: string,
+	data:    []u8,
+	pos:     int,
+	path:    string,
+	err_msg: string,
+	failed:  bool,
+	arena:   mem.Allocator,
 }
 
-corrupt_star :: proc(r: ^StarReader, detail: string) -> ! {
-	fmt.eprintfln("Invalid or corrupted .star bytecode file '%s': %s", r.path, detail)
-	os.exit(1)
+fail_star :: proc(r: ^StarReader, detail: string) {
+	if !r.failed {
+		r.failed = true
+		r.err_msg = fmt.aprintf("Invalid or corrupted .star bytecode file '%s': %s", r.path, detail, allocator = r.arena)
+	}
 }
 
 read_u8 :: proc(r: ^StarReader) -> u8 {
-	if r.pos + 1 > len(r.data) {
-		corrupt_star(r, "unexpected end of file")
+	if r.failed || r.pos + 1 > len(r.data) {
+		fail_star(r, "unexpected end of file")
+		return 0
 	}
 	v := r.data[r.pos]
 	r.pos += 1
@@ -142,8 +171,9 @@ read_u8 :: proc(r: ^StarReader) -> u8 {
 }
 
 read_u32 :: proc(r: ^StarReader) -> u32 {
-	if r.pos + 4 > len(r.data) {
-		corrupt_star(r, "unexpected end of file reading u32")
+	if r.failed || r.pos + 4 > len(r.data) {
+		fail_star(r, "unexpected end of file reading u32")
+		return 0
 	}
 	b0 := u32(r.data[r.pos])
 	b1 := u32(r.data[r.pos + 1]) << 8
@@ -154,8 +184,9 @@ read_u32 :: proc(r: ^StarReader) -> u32 {
 }
 
 read_u64 :: proc(r: ^StarReader) -> u64 {
-	if r.pos + 8 > len(r.data) {
-		corrupt_star(r, "unexpected end of file reading u64")
+	if r.failed || r.pos + 8 > len(r.data) {
+		fail_star(r, "unexpected end of file reading u64")
+		return 0
 	}
 	res: u64 = 0
 	for shift in 0 ..< 8 {
@@ -175,24 +206,36 @@ read_f64 :: proc(r: ^StarReader) -> f64 {
 
 read_count :: proc(r: ^StarReader) -> int {
 	raw := read_u32(r)
+	if r.failed {
+		return 0
+	}
 	if u64(raw) > u64(max(int)) {
-		corrupt_star(r, "section count exceeds host addressable range")
+		fail_star(r, "section count exceeds host addressable range")
+		return 0
 	}
 	return int(raw)
 }
 
 read_index :: proc(r: ^StarReader) -> int {
 	raw := read_i64(r)
+	if r.failed {
+		return 0
+	}
 	if raw < i64(min(int)) || raw > i64(max(int)) {
-		corrupt_star(r, "index exceeds host addressable range")
+		fail_star(r, "index exceeds host addressable range")
+		return 0
 	}
 	return int(raw)
 }
 
 read_str :: proc(r: ^StarReader, arena: mem.Allocator) -> string {
 	slen := read_count(r)
+	if r.failed {
+		return ""
+	}
 	if slen < 0 || r.pos + slen > len(r.data) {
-		corrupt_star(r, "string length out of bounds")
+		fail_star(r, "string length out of bounds")
+		return ""
 	}
 	raw := string(r.data[r.pos : r.pos + slen])
 	r.pos += slen
@@ -201,8 +244,12 @@ read_str :: proc(r: ^StarReader, arena: mem.Allocator) -> string {
 
 read_data :: proc(r: ^StarReader, arena: mem.Allocator) -> types.Data {
 	raw_tag := read_u8(r)
+	if r.failed {
+		return types.data(nil, nil)
+	}
 	if raw_tag > u8(max(DataTag)) {
-		corrupt_star(r, "unknown data tag")
+		fail_star(r, "unknown data tag")
+		return types.data(nil, nil)
 	}
 	switch DataTag(raw_tag) {
 	case .Nil:
@@ -214,7 +261,8 @@ read_data :: proc(r: ^StarReader, arena: mem.Allocator) -> types.Data {
 	case .Bool:
 		b := read_u8(r)
 		if b > 1 {
-			corrupt_star(r, "invalid boolean byte")
+			fail_star(r, "invalid boolean byte")
+			return types.data(false, nil)
 		}
 		return types.data(b != 0, nil)
 	case .Rune:
@@ -224,7 +272,33 @@ read_data :: proc(r: ^StarReader, arena: mem.Allocator) -> types.Data {
 	case .Ref:
 		return types.data(types.ref(read_i64(r)), nil)
 	}
-	corrupt_star(r, "unknown data tag")
+	fail_star(r, "unknown data tag")
+	return types.data(nil, nil)
+}
+
+write_const_bindings :: proc(buf: ^[dynamic]u8, bindings: []StarConstBinding) {
+	write_u32(buf, u32(len(bindings)))
+	for b in bindings {
+		write_str(buf, b.name)
+		write_i64(buf, i64(b.const_idx))
+	}
+}
+
+read_const_bindings :: proc(r: ^StarReader, arena: mem.Allocator) -> []StarConstBinding {
+	cnt := read_count(r)
+	if r.failed || cnt == 0 {
+		return nil
+	}
+	out := make([]StarConstBinding, cnt, arena)
+	for i in 0 ..< cnt {
+		name := read_str(r, arena)
+		cidx := read_index(r)
+		if r.failed {
+			return nil
+		}
+		out[i] = StarConstBinding{name = name, const_idx = cidx}
+	}
+	return out
 }
 
 // ============================================================================
@@ -236,6 +310,17 @@ write_star_file :: proc(
 	bytecode: []^Instruction,
 	methods: map[string]int,
 	consts: []heap.ConstEntry,
+	arena: mem.Allocator,
+) {
+	write_star_file_with_meta(out_path, bytecode, methods, consts, StarArchiveMeta{}, arena)
+}
+
+write_star_file_with_meta :: proc(
+	out_path: string,
+	bytecode: []^Instruction,
+	methods: map[string]int,
+	consts: []heap.ConstEntry,
+	meta: StarArchiveMeta,
 	arena: mem.Allocator,
 ) {
 	buf := make([dynamic]u8, 0, 4096, arena)
@@ -289,6 +374,25 @@ write_star_file :: proc(
 		}
 	}
 
+	// 5. Optional Module Interface & Library Metadata Trailer ("SMET")
+	if meta.has_meta {
+		append(&buf, 'S', 'M', 'E', 'T')
+		write_u8(&buf, 1 if meta.is_library else 0)
+		write_str(&buf, meta.main_func)
+		write_u32(&buf, u32(len(meta.packages)))
+		for pkg in meta.packages {
+			write_str(&buf, pkg.orig_pkg_id)
+			write_str(&buf, pkg.declared_pkg)
+			write_u32(&buf, u32(len(pkg.stub_files)))
+			for sf in pkg.stub_files {
+				write_str(&buf, sf)
+			}
+			write_const_bindings(&buf, pkg.pure_objects)
+			write_const_bindings(&buf, pkg.comptime_obj_fields)
+			write_const_bindings(&buf, pkg.comptime_vars)
+		}
+	}
+
 	err := os.write_entire_file(out_path, buf[:])
 	if err != nil {
 		fmt.eprintfln("Failed to write bytecode archive '%s': %v", out_path, err)
@@ -305,30 +409,75 @@ read_star_file :: proc(
 	methods: map[string]int,
 	consts: []heap.ConstEntry,
 ) {
-	raw, err := os.read_entire_file(filepath, arena)
-	if err != nil {
-		fmt.eprintfln("Failed to read bytecode archive '%s': %v", filepath, err)
+	bc, m, c, _ := read_star_file_with_meta(filepath, arena)
+	return bc, m, c
+}
+
+read_star_file_with_meta :: proc(
+	filepath: string,
+	arena: mem.Allocator,
+) -> (
+	bytecode: ^[dynamic]^Instruction,
+	methods: map[string]int,
+	consts: []heap.ConstEntry,
+	meta: StarArchiveMeta,
+) {
+	bc, m, c, mt, err_msg, ok := try_read_star_file_with_meta(filepath, arena)
+	if !ok {
+		fmt.eprintln(err_msg)
 		os.exit(1)
 	}
+	return bc, m, c, mt
+}
 
-	r := StarReader{data = raw, pos = 0, path = filepath}
+try_read_star_file_with_meta :: proc(
+	filepath: string,
+	arena: mem.Allocator,
+) -> (
+	bytecode: ^[dynamic]^Instruction,
+	methods: map[string]int,
+	consts: []heap.ConstEntry,
+	meta: StarArchiveMeta,
+	err_msg: string,
+	ok: bool,
+) {
+	raw, err := os.read_entire_file(filepath, arena)
+	if err != nil {
+		return nil, nil, nil, StarArchiveMeta{}, fmt.aprintf("Failed to read bytecode archive '%s': %v", filepath, err, allocator = arena), false
+	}
+
+	r := StarReader{data = raw, pos = 0, path = filepath, arena = arena}
 	if !has_star_magic(raw) {
-		corrupt_star(&r, "missing 'STAR' magic header")
+		fail_star(&r, "missing 'STAR' magic header")
+		return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
 	}
 	r.pos = 4
 
 	ver := read_u32(&r)
-	if ver != STAR_VERSION {
-		corrupt_star(&r, fmt.aprintf("unsupported .star version %d (expected %d)", ver, STAR_VERSION, allocator = arena))
+	if r.failed {
+		return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
 	}
+	if ver != STAR_VERSION {
+		fail_star(&r, fmt.aprintf("unsupported .star version %d (expected %d)", ver, STAR_VERSION, allocator = arena))
+		return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+	}
+	meta.version = ver
 
 	// 1. Constant Pool
 	const_count := read_count(&r)
+	if r.failed || const_count < 0 || const_count > len(raw) {
+		fail_star(&r, "invalid constant pool count")
+		return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+	}
 	const_slice := make([]heap.ConstEntry, const_count, arena)
 	for i in 0 ..< const_count {
 		raw_kind := read_u8(&r)
+		if r.failed {
+			return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+		}
 		if raw_kind > u8(max(heap.ConstEntryKind)) {
-			corrupt_star(&r, "unknown constant entry kind")
+			fail_star(&r, "unknown constant entry kind")
+			return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
 		}
 		kind := heap.ConstEntryKind(raw_kind)
 		prim := read_data(&r, arena)
@@ -336,17 +485,28 @@ read_star_file :: proc(
 		func_pc := read_i64(&r)
 
 		elem_count := read_count(&r)
+		if r.failed || elem_count < 0 || elem_count > len(raw) {
+			fail_star(&r, "invalid constant elem count")
+			return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+		}
 		elems := make([]int, elem_count, arena)
 		for j in 0 ..< elem_count {
 			elems[j] = read_index(&r)
 		}
 
 		field_count := read_count(&r)
+		if r.failed || field_count < 0 || field_count > len(raw) {
+			fail_star(&r, "invalid constant field count")
+			return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+		}
 		fields := make([]heap.ConstField, field_count, arena)
 		for j in 0 ..< field_count {
 			fname := read_str(&r, arena)
 			fidx := read_index(&r)
 			fields[j] = heap.ConstField{name = fname, const_idx = fidx}
+		}
+		if r.failed {
+			return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
 		}
 
 		const_slice[i] = heap.ConstEntry {
@@ -361,27 +521,44 @@ read_star_file :: proc(
 
 	// 2. Method Dispatch Table
 	method_count := read_count(&r)
+	if r.failed || method_count < 0 || method_count > len(raw) {
+		fail_star(&r, "invalid method count")
+		return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+	}
 	methods = make(map[string]int)
 	for _ in 0 ..< method_count {
 		k := read_str(&r, arena)
 		pc := read_index(&r)
+		if r.failed {
+			delete(methods)
+			return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+		}
 		methods[k] = pc
 	}
 
 	// 3. Resolved Instructions
 	inst_count := read_count(&r)
+	if r.failed || inst_count < 0 || inst_count > len(raw) {
+		delete(methods)
+		fail_star(&r, "invalid instruction count")
+		return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+	}
 	resolved := new([dynamic]^Instruction, arena)
 	resolved^ = make([dynamic]^Instruction, 0, inst_count, arena)
 
 	for _ in 0 ..< inst_count {
 		raw_op := read_u8(&r)
-		if raw_op > u8(max(ops.OpCode)) {
-			corrupt_star(&r, "unknown opcode")
+		if r.failed || raw_op > u8(max(ops.OpCode)) {
+			delete(methods)
+			fail_star(&r, "unknown opcode")
+			return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
 		}
 		op := ops.OpCode(raw_op)
 		has_op_byte := read_u8(&r)
-		if has_op_byte > 1 {
-			corrupt_star(&r, "invalid operand presence flag")
+		if r.failed || has_op_byte > 1 {
+			delete(methods)
+			fail_star(&r, "invalid operand presence flag")
+			return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
 		}
 		instr := new(Instruction, arena)
 		instr.opcode = op
@@ -390,12 +567,69 @@ read_star_file :: proc(
 		} else {
 			instr.operand = nil
 		}
+		if r.failed {
+			delete(methods)
+			return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+		}
 		append(resolved, instr)
 	}
 
-	if r.pos != len(r.data) {
-		corrupt_star(&r, "unexpected trailing bytes at end of archive")
+	// 4. Optional Module Interface & Library Metadata Trailer ("SMET")
+	if r.pos + 4 <= len(r.data) && string(r.data[r.pos : r.pos + 4]) == STAR_META_MAGIC {
+		r.pos += 4
+		meta.has_meta = true
+		is_lib_byte := read_u8(&r)
+		if r.failed || is_lib_byte > 1 {
+			delete(methods)
+			fail_star(&r, "invalid library flag")
+			return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+		}
+		meta.is_library = is_lib_byte == 1
+		meta.main_func = read_str(&r, arena)
+		pkg_count := read_count(&r)
+		if r.failed || pkg_count < 0 || pkg_count > len(raw) {
+			delete(methods)
+			fail_star(&r, "invalid metadata package count")
+			return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+		}
+		pkgs := make([]StarPackageEntry, pkg_count, arena)
+		for pi in 0 ..< pkg_count {
+			orig_id := read_str(&r, arena)
+			decl_pkg := read_str(&r, arena)
+			stub_cnt := read_count(&r)
+			if r.failed || stub_cnt < 0 || stub_cnt > len(raw) {
+				delete(methods)
+				fail_star(&r, "invalid stub file count")
+				return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+			}
+			stubs := make([]string, stub_cnt, arena)
+			for si in 0 ..< stub_cnt {
+				stubs[si] = read_str(&r, arena)
+			}
+			p_objs := read_const_bindings(&r, arena)
+			c_fields := read_const_bindings(&r, arena)
+			c_vars := read_const_bindings(&r, arena)
+			if r.failed {
+				delete(methods)
+				return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+			}
+			pkgs[pi] = StarPackageEntry {
+				orig_pkg_id         = orig_id,
+				declared_pkg        = decl_pkg,
+				stub_files          = stubs,
+				pure_objects        = p_objs,
+				comptime_obj_fields = c_fields,
+				comptime_vars       = c_vars,
+			}
+		}
+		meta.packages = pkgs
 	}
 
-	return resolved, methods, const_slice
+	if r.pos != len(r.data) {
+		delete(methods)
+		fail_star(&r, "unexpected trailing bytes at end of archive")
+		return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+	}
+
+	return resolved, methods, const_slice, meta, "", true
 }

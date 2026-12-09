@@ -813,3 +813,175 @@ test_bytecode_peephole_static_slots_and_rta_pruning :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, out, "Ring sum: 193\nShadow result: 140\nBlock args: 10036\n")
 }
+
+@(test)
+test_star_info_and_precompiled_star_library_linking :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	// ------------------------------------------------------------------------
+	// Part 1: Compile `examples/shadowgraph` as a standalone `.star` library,
+	// inspect it with `format_target_info`, and run `example14.st` against ONLY
+	// `shadowgraph.star` (with zero `.st` files for `shadowgraph`!).
+	// ------------------------------------------------------------------------
+	iso_dir, _ := filepath.join({h.tmp_dir, "iso_example14"}, h.alloc)
+	_ = os.make_directory(iso_dir)
+
+	sg_star, _ := filepath.join({iso_dir, "shadowgraph.star"}, h.alloc)
+	_ = compile.compile_to_star("examples/shadowgraph", sg_star, h.alloc)
+
+	sg_info := compile.format_target_info(sg_star, h.alloc)
+	testing.expect(t, strings.contains(sg_info, "STAR v1 (library)"), "Expected library format header in --info")
+	testing.expect(t, strings.contains(sg_info, "Package: shadowgraph"), "Expected package shadowgraph in --info")
+	testing.expect(t, strings.contains(sg_info, "class GraphNode(val id: Int, var weight: Int)"), "Expected GraphNode signature in --info")
+	testing.expect(t, strings.contains(sg_info, "var next: GraphNode"), "Expected GraphNode.next field in --info")
+	testing.expect(t, strings.contains(sg_info, "def walkSum(steps: Int): Int"), "Expected walkSum signature in --info")
+	testing.expect(t, strings.contains(sg_info, "class ShadowBox(val x: Int)"), "Expected ShadowBox preserved in library .star")
+	testing.expect(t, strings.contains(sg_info, "object BlockArgs"), "Expected BlockArgs object in --info")
+	testing.expect(t, strings.contains(sg_info, "def combine(a: Int, b: Int): Int"), "Expected combine signature in --info")
+
+	ex14_src, ex14_err := os.read_entire_file("examples/example14.st", h.alloc)
+	testing.expectf(t, ex14_err == nil, "Failed reading examples/example14.st: %v", ex14_err)
+	iso_ex14, _ := filepath.join({iso_dir, "example14.st"}, h.alloc)
+	_ = os.write_entire_file(iso_ex14, ex14_src)
+
+	app_star, _ := filepath.join({iso_dir, "example14.star"}, h.alloc)
+	_ = compile.compile_to_star(iso_ex14, app_star, h.alloc)
+
+	app_info := compile.format_target_info(app_star, h.alloc)
+	testing.expect(t, strings.contains(app_info, "executable, @main = runShadowAndCycles"), "Expected @main in executable --info")
+	testing.expect(t, strings.contains(app_info, "Package: shadowgraph (dependency)"), "Expected bundled dependency in --info")
+
+	bundle := compile.load_or_compile_target(app_star, h.alloc)
+	defer delete(bundle.methods)
+	_, still_pruned_shadow := bundle.methods["pkg$0$shadowgraph/ShadowBox.compute"]
+	testing.expect(t, !still_pruned_shadow, "Expected unused ShadowBox.compute from .star library to still be pruned after comptime folding")
+
+	state := vm.VM{
+		program               = bundle.bytecode,
+		methods               = bundle.methods,
+		const_pool            = bundle.consts,
+		capture_stdout        = true,
+		keep_alive_after_halt = true,
+	}
+	vm.run_vm(&state, h.alloc)
+	out1 := strings.clone(string(state.captured_stdout[:]), h.alloc)
+	state.keep_alive_after_halt = false
+	vm.destroy_vm_state(&state)
+	testing.expect_value(t, out1, "Ring sum: 193\nShadow result: 140\nBlock args: 10036\n")
+
+	// ------------------------------------------------------------------------
+	// Part 2: Multi-package transitive `.star` library (classes, default args,
+	// traits with default methods & fields, enums, pure objects, top-level vals)
+	// with ALL original library `.st` source directories deleted from disk!
+	// ------------------------------------------------------------------------
+	geom_dir, _ := filepath.join({h.tmp_dir, "src_geom"}, h.alloc)
+	phys_dir, _ := filepath.join({h.tmp_dir, "src_phys"}, h.alloc)
+	libs_dir, _ := filepath.join({h.tmp_dir, "compiled_libs"}, h.alloc)
+	client_dir, _ := filepath.join({h.tmp_dir, "client_app"}, h.alloc)
+	_ = os.make_directory(geom_dir)
+	_ = os.make_directory(phys_dir)
+	_ = os.make_directory(libs_dir)
+	_ = os.make_directory(client_dir)
+
+	geom_st, _ := filepath.join({geom_dir, "vec2.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(geom_st, `package geom
+
+case class Vec2(x: Int, y: Int):
+	def magSq(): Int = x * x + y * y
+`)
+
+	phys_st, _ := filepath.join({phys_dir, "physics.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(phys_st, `package physics
+
+import "../src_geom"
+
+trait Taggable:
+	val tagPrefix: String = "item"
+	def tagLabel(name: String): String = s"$tagPrefix:$name"
+
+enum StepMode:
+	case Fast
+	case Scaled(factor: Int)
+
+	def scale(): Int =
+		this match
+			case StepMode.Fast => 1
+			case StepMode.Scaled(f) => f
+
+class Body(val pos: geom.Vec2, var mass: Int = 10) extends Taggable:
+	var vel: Int = 2
+
+	def advance(dt: Int = 3, mode: StepMode = StepMode.Fast): Int =
+		this.vel = this.vel + dt * mode.scale()
+		this.pos.magSq() + this.mass * this.vel
+
+object Constants:
+	val BASE_OFFSET = 100
+	def adjust(v: Int): Int = v + BASE_OFFSET
+
+val LIB_VERSION = 7
+
+def originBody(m: Int = 4): Body =
+	Body(geom.Vec2(3, 4), m)
+`)
+
+	phys_star, _ := filepath.join({libs_dir, "physics-v1.star"}, h.alloc)
+	_ = compile.compile_to_star(phys_dir, phys_star, h.alloc)
+
+	// Delete ALL library `.st` source directories!
+	_ = os.remove_all(geom_dir)
+	_ = os.remove_all(phys_dir)
+
+	phys_info := compile.format_target_info(phys_star, h.alloc)
+	testing.expect(t, strings.contains(phys_info, "Package: physics"), "Expected physics package in --info")
+	testing.expect(t, strings.contains(phys_info, "trait Taggable"), "Expected Taggable trait in --info")
+	testing.expect(t, strings.contains(phys_info, "enum StepMode"), "Expected StepMode enum in --info")
+	testing.expect(t, strings.contains(phys_info, "Package: geom (dependency)"), "Expected geom bundled dependency in --info")
+
+	client_st, _ := filepath.join({client_dir, "main.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(client_st, `package main
+
+import "physics"
+
+class Sensor(val id: String) extends physics.Taggable
+
+@main def run(): Unit =
+	val b1 = physics.originBody()
+	val r1 = b1.advance()
+	val r2 = b1.advance(2, physics.StepMode.Scaled(5))
+	val s = Sensor("thermo")
+	val total = physics.Constants.adjust(r1 + r2) + physics.LIB_VERSION
+	println(s"${b1.tagLabel("body")}|${s.tagLabel(s.id)}|${b1.pos.magSq()}|$total")
+`)
+
+	lib_slice := []string{libs_dir}
+	compile.set_extra_lib_paths(lib_slice)
+	defer compile.clear_extra_lib_paths()
+
+	// Verify LSP semantic analysis succeeds cleanly against the precompiled `.star` library
+	snap := compile.analyze_entry_for_lsp(client_st, h.alloc)
+	if diags, has_d := snap.diagnostics[client_st]; has_d {
+		testing.expect_value(t, len(diags), 0)
+	}
+
+	client_bundle := compile.load_or_compile_target(client_st, h.alloc)
+	defer delete(client_bundle.methods)
+	cstate := vm.VM{
+		program               = client_bundle.bytecode,
+		methods               = client_bundle.methods,
+		const_pool            = client_bundle.consts,
+		capture_stdout        = true,
+		keep_alive_after_halt = true,
+	}
+	vm.run_vm(&cstate, h.alloc)
+	out2 := strings.trim_space(string(cstate.captured_stdout[:]))
+	cstate.keep_alive_after_halt = false
+	vm.destroy_vm_state(&cstate)
+
+	// b1 = Body(Vec2(3,4), mass=4), magSq=25, initial vel=2
+	// r1 = b1.advance(dt=3, Fast): vel = 2 + 3*1 = 5 -> 25 + 4*5 = 45
+	// r2 = b1.advance(dt=2, Scaled(5)): vel = 5 + 2*5 = 15 -> 25 + 4*15 = 85
+	// total = Constants.adjust(45 + 85) + 7 = 230 + 7 = 237
+	testing.expect_value(t, out2, "item:body|item:thermo|25|237")
+}

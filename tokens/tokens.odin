@@ -1208,7 +1208,7 @@ lex_interpolated_string :: proc(
 				if part_count == 0 {
 					append(tokens, Token{kind = .StringLit, lexeme = "", line = line^, col = col^})
 				}
-				append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^})
+				append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^, byte_offset = i^})
 				return
 			}
 		}
@@ -1219,9 +1219,9 @@ lex_interpolated_string :: proc(
 		if !is_raw_triple && ch == '"' {
 			flush_lit(&lit, &part_count, line^, col^, arena, tokens)
 			if part_count == 0 {
-				append(tokens, Token{kind = .StringLit, lexeme = "", line = line^, col = col^})
+				append(tokens, Token{kind = .StringLit, lexeme = "", line = line^, col = col^, byte_offset = i^})
 			}
-			append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^})
+			append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^, byte_offset = i^})
 			return
 		}
 		if !is_raw_triple && ch == '\\' {
@@ -1301,7 +1301,7 @@ lex_interpolated_string :: proc(
 	if part_count == 0 {
 		append(tokens, Token{kind = .StringLit, lexeme = "", line = line^, col = col^})
 	}
-	append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^})
+	append(tokens, Token{kind = .RParen, lexeme = ")", line = line^, col = col^, byte_offset = i^})
 }
 
 is_alpha :: proc(c: u8) -> bool {

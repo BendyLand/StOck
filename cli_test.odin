@@ -253,6 +253,10 @@ test_cli_error_diagnostics :: proc(t: ^testing.T) {
 		{[]string{"test", "-f"}, "Missing value after '--filter'"},
 		{[]string{"lsp", "--tcp"}, "Unknown 'stock lsp' option"},
 		{[]string{"help", "bogus"}, "Unknown help topic"},
+		{[]string{"--info"}, "Missing input"},
+		{[]string{"--info", "--emit", "a.st"}, "Cannot combine '--info' with '--emit'"},
+		{[]string{"run", "--info", "a.st"}, "Cannot use '--info' with 'stock run'"},
+		{[]string{"-L"}, "Missing value after '-L'"},
 	}
 
 	for tc in bad_cases {
@@ -260,5 +264,61 @@ test_cli_error_diagnostics :: proc(t: ^testing.T) {
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, !ok, "expected failure for args %v, got mode=%v", tc.args, cli.mode)
 		testing.expectf(t, strings.contains(err, tc.substr), "for args %v: expected error containing %q, got %q", tc.args, tc.substr, err)
+	}
+}
+
+@(test)
+test_cli_info_and_lib_flags :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// 1. `--info`, `-i`, and `stock info` in any position
+	{
+		cli, err, ok := parse_cli_args([]string{"--info", "mylib.star"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Info)
+		expect_slices_eq(t, cli.targets[:], []string{"mylib.star"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"mylib.star", "--info"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Info)
+		expect_slices_eq(t, cli.targets[:], []string{"mylib.star"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"info", "-d", "a.star", "b.star"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Info)
+		testing.expect_value(t, cli.disasm, true)
+		expect_slices_eq(t, cli.targets[:], []string{"a.star", "b.star"}, "targets")
+	}
+
+	// 2. `-L` and `--lib` across run, emit, and test modes
+	{
+		cli, err, ok := parse_cli_args([]string{"-L", "dist/libs", "--lib=vendor/extra.star", "app.st", "arg1"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Run)
+		expect_slices_eq(t, cli.lib_paths[:], []string{"dist/libs", "vendor/extra.star"}, "lib_paths")
+		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
+		expect_slices_eq(t, cli.prog_args[:], []string{"arg1"}, "prog_args")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"app.st", "--emit", "-Llibs", "-o", "app.star"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Emit)
+		expect_slices_eq(t, cli.lib_paths[:], []string{"libs"}, "lib_paths")
+		testing.expect_value(t, cli.out_path, "app.star")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"test", "-L", "libs", "suite_test.st"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Test)
+		expect_slices_eq(t, cli.test_opts.lib_paths, []string{"libs"}, "test_opts.lib_paths")
+		expect_slices_eq(t, cli.targets[:], []string{"suite_test.st"}, "targets")
 	}
 }

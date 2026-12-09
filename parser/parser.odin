@@ -64,6 +64,14 @@ parse_file :: proc(filepath: string, arena: mem.Allocator) -> ^ast.StProgram {
 	return parse_st_program(p)
 }
 
+// Lexes and parses an in-memory StOck source string (e.g. a `.star` interface stub).
+parse_source :: proc(src: string, filepath: string, arena: mem.Allocator) -> ^ast.StProgram {
+	toks := tok.lex(src, arena, filepath)
+	defer free(toks)
+	p := init_parser(toks, arena, filepath)
+	return parse_st_program(p)
+}
+
 // ============================================================================
 // Top-level StOck (.st) Parser
 // ============================================================================

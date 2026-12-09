@@ -13,6 +13,7 @@ STOCK_VERSION :: utils.STOCK_VERSION
 CliMode :: enum {
 	Run,
 	Emit,
+	Info,
 	Test,
 	Lsp,
 	InternalTest,
@@ -32,6 +33,7 @@ ParsedCli :: struct {
 	disasm:     bool,
 	out_path:   string,
 	targets:    [dynamic]string,
+	lib_paths:  [dynamic]string,
 	prog_args:  [dynamic]string,
 	// `stock test` options
 	test_opts:  testrunner.StockTestOptions,
@@ -41,6 +43,7 @@ ParsedCli :: struct {
 
 destroy_parsed_cli :: proc(cli: ^ParsedCli) {
 	delete(cli.targets)
+	delete(cli.lib_paths)
 	delete(cli.prog_args)
 }
 
@@ -54,6 +57,7 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "  -s, --star               Compile each suite to a .star archive before running")
 		fmt.fprintln(w, "  -q, --quiet              Suppress passing test output (report failures only)")
 		fmt.fprintln(w, "  -f, --filter <substr>    Only run tests matching <substr> (also --filter=<substr>)")
+		fmt.fprintln(w, "  -L, --lib <dir|file.star> Add precompiled .star library or search directory")
 		fmt.fprintln(w, "  -h, --help               Show this help message")
 	case .Lsp:
 		fmt.fprintln(w, "Usage: stock lsp [--stdio]")
@@ -63,14 +67,17 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "  -h, --help               Show this help message")
 	case .General:
 		fmt.fprintln(w, "Usage: stock [options] <filepath.st | filepath.star | pkg_dir> [args...]")
-		fmt.fprintln(w, "       stock run [--disasm] <filepath.st | filepath.star | pkg_dir> [--] [args...]")
-		fmt.fprintln(w, "       stock --emit [-o <out.star>] [--disasm] <filepath.st | pkg_dir>")
-		fmt.fprintln(w, "       stock test [--star] [--quiet] [--filter <substr>] [file_or_dir...]")
+		fmt.fprintln(w, "       stock run [--disasm] [-L <lib>] <filepath.st | filepath.star | pkg_dir> [--] [args...]")
+		fmt.fprintln(w, "       stock --emit [-o <out.star>] [-L <lib>] [--disasm] <filepath.st | pkg_dir>")
+		fmt.fprintln(w, "       stock --info <filepath.star | filepath.st | pkg_dir>")
+		fmt.fprintln(w, "       stock test [--star] [--quiet] [--filter <substr>] [-L <lib>] [file_or_dir...]")
 		fmt.fprintln(w, "       stock lsp [--stdio]")
 		fmt.fprintln(w, "")
 		fmt.fprintln(w, "Options (accepted before or after target file):")
 		fmt.fprintln(w, "      --emit               Compile .st source/package to a .star bytecode archive")
 		fmt.fprintln(w, "  -o, --output <out.star>  Output path for .star archive (implies --emit; also -o=<path>)")
+		fmt.fprintln(w, "  -i, --info               Inspect packages, classes, and symbols defined in a .star archive")
+		fmt.fprintln(w, "  -L, --lib <dir|file.star> Add precompiled .star library or search directory (repeatable)")
 		fmt.fprintln(w, "  -d, --disasm             Print constant pool and disassembled VM instructions")
 		fmt.fprintln(w, "  -h, --help               Show this help message")
 		fmt.fprintln(w, "  -V, --version            Show version information")
@@ -153,6 +160,13 @@ is_filter_flag :: proc(arg: string) -> bool {
 	return false
 }
 
+is_lib_flag :: proc(arg: string) -> bool {
+	if arg == "-L" || arg == "--lib" do return true
+	if strings.has_prefix(arg, "--lib=") do return true
+	if len(arg) > 2 && strings.has_prefix(arg, "-L") && arg[2] != '-' do return true
+	return false
+}
+
 // Parses `os.args[1:]` in a flexible, position-independent manner while preserving
 // program argument forwarding (`stock prog.st [prog_args...]`) and `--` passthrough.
 parse_cli_args :: proc(
@@ -161,6 +175,7 @@ parse_cli_args :: proc(
 	err_alloc: mem.Allocator = context.temp_allocator,
 ) -> (cli: ParsedCli, err_msg: string, ok: bool) {
 	cli.targets = make([dynamic]string, 0, len(raw_args), alloc)
+	cli.lib_paths = make([dynamic]string, 0, 4, alloc)
 	cli.prog_args = make([dynamic]string, 0, len(raw_args), alloc)
 
 	if len(raw_args) == 0 {
@@ -173,6 +188,7 @@ parse_cli_args :: proc(
 	detected_subcmd := ""
 	subcmd_index := -1
 	saw_emit := false
+	saw_info := false
 	saw_internal_test := false
 	saw_positional_before_subcmd := false
 
@@ -187,9 +203,22 @@ parse_cli_args :: proc(
 			p1 += 1
 			continue
 		}
+		if a == "--info" || a == "-i" {
+			saw_info = true
+			p1 += 1
+			continue
+		}
 		if a == "--emit" || is_output_flag(a) {
 			saw_emit = true
 			if a == "-o" || a == "--output" {
+				p1 += 2
+				continue
+			}
+			p1 += 1
+			continue
+		}
+		if is_lib_flag(a) {
+			if a == "-L" || a == "--lib" {
 				p1 += 2
 				continue
 			}
@@ -205,15 +234,16 @@ parse_cli_args :: proc(
 			continue
 		}
 		if len(a) > 1 && a[0] == '-' {
-			// Combined short flags (`-do out.star`, `-do=out.star`, `-qf pat`, `-qf=pat`)
+			// Combined short flags (`-do out.star`, `-do=out.star`, `-qf pat`, `-qf=pat`, `-id`)
 			if a[1] != '-' && len(a) > 2 {
 				skip_next := false
 				for ci in 1 ..< len(a) {
 					ch := a[ci]
-					if ch == 'q' || ch == 's' || ch == 'd' || ch == 'h' || ch == 'V' {
+					if ch == 'q' || ch == 's' || ch == 'd' || ch == 'h' || ch == 'V' || ch == 'i' {
+						if ch == 'i' do saw_info = true
 						continue
 					}
-					if ch == 'o' || ch == 'f' {
+					if ch == 'o' || ch == 'f' || ch == 'L' {
 						if ch == 'o' do saw_emit = true
 						if ci == len(a) - 1 do skip_next = true
 						break
@@ -230,7 +260,7 @@ parse_cli_args :: proc(
 		}
 		if !saw_positional_before_subcmd && detected_subcmd == "" {
 			switch a {
-			case "test", "lsp", "run", "help", "version":
+			case "test", "lsp", "run", "info", "help", "version":
 				detected_subcmd = a
 				subcmd_index = p1
 				p1 += 1
@@ -241,7 +271,7 @@ parse_cli_args :: proc(
 		p1 += 1
 	}
 
-	if saw_internal_test && detected_subcmd == "" && !saw_emit {
+	if saw_internal_test && detected_subcmd == "" && !saw_emit && !saw_info {
 		for a, idx in raw_args {
 			if a == "--test" do continue
 			if a == "-h" || a == "--help" {
@@ -280,7 +310,7 @@ parse_cli_args :: proc(
 				cli.help_topic = .Test
 			case "lsp":
 				cli.help_topic = .Lsp
-			case "run":
+			case "run", "info":
 				cli.help_topic = .General
 			case:
 				return cli, fmt.aprintf("Unknown help topic '%s'", a, allocator = err_alloc), false
@@ -343,6 +373,10 @@ parse_cli_args :: proc(
 				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-f", "--filter", "--filter", err_alloc)
 				if !vok do return cli, emsg, false
 				cli.test_opts.filter = val
+			} else if is_lib_flag(a) {
+				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-L", "--lib", "-L", err_alloc)
+				if !vok do return cli, emsg, false
+				append(&cli.lib_paths, val)
 			} else if len(a) > 2 && a[0] == '-' && a[1] != '-' {
 				// Bundled short flags (`-sq`, `-qs`, `-qf pattern`)
 				for ci in 1 ..< len(a) {
@@ -360,10 +394,15 @@ parse_cli_args :: proc(
 						if !vok do return cli, emsg, false
 						cli.test_opts.filter = val
 						break
+					case 'L':
+						val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-L", "library path", err_alloc)
+						if !vok do return cli, emsg, false
+						append(&cli.lib_paths, val)
+						break
 					case:
 						return cli, fmt.aprintf("Unknown short option '-%c' in '%s' for 'stock test'", a[ci], a, allocator = err_alloc), false
 					}
-					if a[ci] == 'f' do break
+					if a[ci] == 'f' || a[ci] == 'L' do break
 				}
 			} else if len(a) > 1 && a[0] == '-' {
 				return cli, fmt.aprintf("Unknown option '%s' for 'stock test'", a, allocator = err_alloc), false
@@ -373,6 +412,83 @@ parse_cli_args :: proc(
 			i += 1
 		}
 		cli.test_opts.targets = cli.targets[:]
+		cli.test_opts.lib_paths = cli.lib_paths[:]
+		return cli, "", true
+	}
+
+	// ------------------------------------------------------------------------
+	// Info mode (`--info` / `-i` or `stock info ...`, unless explicit `run`)
+	// ------------------------------------------------------------------------
+	if (saw_info || detected_subcmd == "info") && detected_subcmd != "run" {
+		if saw_emit {
+			return cli, "Cannot combine '--info' with '--emit' or '-o'", false
+		}
+		cli.mode = .Info
+		after_dd := false
+		i := 0
+		for i < len(raw_args) {
+			if i == subcmd_index {
+				i += 1
+				continue
+			}
+			a := raw_args[i]
+			if !after_dd && a == "--" {
+				after_dd = true
+				i += 1
+				continue
+			}
+			if after_dd {
+				append(&cli.targets, a)
+				i += 1
+				continue
+			}
+			if a == "--info" || a == "-i" {
+				// already in Info mode
+			} else if a == "--disasm" || a == "-d" {
+				cli.disasm = true
+			} else if a == "-h" || a == "--help" {
+				cli.mode = .Help
+				return cli, "", true
+			} else if a == "-V" || a == "--version" {
+				cli.mode = .Version
+				return cli, "", true
+			} else if is_lib_flag(a) {
+				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-L", "--lib", "-L", err_alloc)
+				if !vok do return cli, emsg, false
+				append(&cli.lib_paths, val)
+			} else if len(a) > 2 && a[0] == '-' && a[1] != '-' {
+				for ci in 1 ..< len(a) {
+					switch a[ci] {
+					case 'i':
+						// already in Info mode
+					case 'd':
+						cli.disasm = true
+					case 'h':
+						cli.mode = .Help
+						return cli, "", true
+					case 'V':
+						cli.mode = .Version
+						return cli, "", true
+					case 'L':
+						val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-L", "library path", err_alloc)
+						if !vok do return cli, emsg, false
+						append(&cli.lib_paths, val)
+					case:
+						return cli, fmt.aprintf("Unknown short option '-%c' in '%s'", a[ci], a, allocator = err_alloc), false
+					}
+					if a[ci] == 'L' do break
+				}
+			} else if len(a) > 1 && a[0] == '-' {
+				return cli, fmt.aprintf("Unknown option '%s'", a, allocator = err_alloc), false
+			} else {
+				append(&cli.targets, a)
+			}
+			i += 1
+		}
+
+		if len(cli.targets) == 0 {
+			return cli, "Missing input .star / .st file or package directory for '--info'", false
+		}
 		return cli, "", true
 	}
 
@@ -409,6 +525,10 @@ parse_cli_args :: proc(
 				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-o", "--output", "-o", err_alloc)
 				if !vok do return cli, emsg, false
 				cli.out_path = val
+			} else if is_lib_flag(a) {
+				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-L", "--lib", "-L", err_alloc)
+				if !vok do return cli, emsg, false
+				append(&cli.lib_paths, val)
 			} else if len(a) > 2 && a[0] == '-' && a[1] != '-' {
 				for ci in 1 ..< len(a) {
 					switch a[ci] {
@@ -424,10 +544,14 @@ parse_cli_args :: proc(
 						val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-o", "output path", err_alloc)
 						if !vok do return cli, emsg, false
 						cli.out_path = val
+					case 'L':
+						val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-L", "library path", err_alloc)
+						if !vok do return cli, emsg, false
+						append(&cli.lib_paths, val)
 					case:
 						return cli, fmt.aprintf("Unknown short option '-%c' in '%s'", a[ci], a, allocator = err_alloc), false
 					}
-					if a[ci] == 'o' do break
+					if a[ci] == 'o' || a[ci] == 'L' do break
 				}
 			} else if len(a) > 1 && a[0] == '-' {
 				return cli, fmt.aprintf("Unknown option '%s'", a, allocator = err_alloc), false
@@ -485,6 +609,12 @@ parse_cli_args :: proc(
 				return cli, "", true
 			} else if a == "--emit" || is_output_flag(a) {
 				return cli, "Cannot use '--emit' or '-o' with 'stock run' (use 'stock --emit ...')", false
+			} else if a == "--info" || a == "-i" {
+				return cli, "Cannot use '--info' with 'stock run' (use 'stock --info ...')", false
+			} else if is_lib_flag(a) {
+				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-L", "--lib", "-L", err_alloc)
+				if !vok do return cli, emsg, false
+				append(&cli.lib_paths, val)
 			} else if len(a) > 2 && a[0] == '-' && a[1] != '-' && !os.exists(a) {
 				for ci in 1 ..< len(a) {
 					switch a[ci] {
@@ -498,9 +628,16 @@ parse_cli_args :: proc(
 						return cli, "", true
 					case 'o':
 						return cli, "Cannot use '--emit' or '-o' with 'stock run' (use 'stock --emit ...')", false
+					case 'i':
+						return cli, "Cannot use '--info' with 'stock run' (use 'stock --info ...')", false
+					case 'L':
+						val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-L", "library path", err_alloc)
+						if !vok do return cli, emsg, false
+						append(&cli.lib_paths, val)
 					case:
 						return cli, fmt.aprintf("Unknown short option '-%c' in '%s'", a[ci], a, allocator = err_alloc), false
 					}
+					if a[ci] == 'L' do break
 				}
 			} else if len(a) > 1 && a[0] == '-' && !os.exists(a) {
 				return cli, fmt.aprintf("Unknown option '%s'", a, allocator = err_alloc), false
