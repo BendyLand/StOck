@@ -828,7 +828,7 @@ handle_fs_module_invoke :: proc(
 			}
 			push(vm, alloc_ok_variant(vm, make_list_from_slice(vm, split_text_lines(string(raw), allocator))))
 			return false
-		case "open":
+		case "open", "openRead":
 			f, err := os.open(path, {.Read})
 			if err != nil {
 				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, err, path, allocator)))

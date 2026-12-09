@@ -21,6 +21,8 @@ has_external_mutation :: proc(expr: ^ast.StExpr, local_bound: map[string]bool, a
 	#partial switch e in expr^ {
 	case ast.StUnary:
 		return has_external_mutation(e.Operand, local_bound, arena)
+	case ast.StTry:
+		return has_external_mutation(e.Operand, local_bound, arena)
 	case ast.StBinary:
 		return has_external_mutation(e.Left, local_bound, arena) || has_external_mutation(e.Right, local_bound, arena)
 	case ast.StRange:
@@ -132,6 +134,8 @@ uses_mutable_pkg_var :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) 
 	#partial switch e in expr^ {
 	case ast.StUnary:
 		return uses_mutable_pkg_var(c, fs, e.Operand)
+	case ast.StTry:
+		return uses_mutable_pkg_var(c, fs, e.Operand)
 	case ast.StBinary:
 		return uses_mutable_pkg_var(c, fs, e.Left) || uses_mutable_pkg_var(c, fs, e.Right)
 	case ast.StRange:
@@ -212,7 +216,67 @@ uses_mutable_pkg_var :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) 
 	return false
 }
 
+has_nonlocal_exit :: proc(expr: ^ast.StExpr, in_loop: bool = false) -> bool {
+	if expr == nil do return false
+	#partial switch e in expr^ {
+	case ast.StTry, ast.StReturn:
+		return true
+	case ast.StBreak, ast.StContinue:
+		return !in_loop
+	case ast.StUnary:
+		return has_nonlocal_exit(e.Operand, in_loop)
+	case ast.StBinary:
+		return has_nonlocal_exit(e.Left, in_loop) || has_nonlocal_exit(e.Right, in_loop)
+	case ast.StRange:
+		return has_nonlocal_exit(e.Start, in_loop) || has_nonlocal_exit(e.End, in_loop) || has_nonlocal_exit(e.Step, in_loop)
+	case ast.StTupleExpr:
+		for el in e.Elems {
+			if has_nonlocal_exit(el, in_loop) do return true
+		}
+	case ast.StAssign:
+		return has_nonlocal_exit(e.Target, in_loop) || has_nonlocal_exit(e.Value, in_loop)
+	case ast.StMember:
+		return has_nonlocal_exit(e.Object, in_loop)
+	case ast.StCall:
+		if has_nonlocal_exit(e.Callee, in_loop) do return true
+		for arg in e.Args {
+			if has_nonlocal_exit(arg, in_loop) do return true
+		}
+	case ast.StNewArray:
+		return has_nonlocal_exit(e.Size, in_loop)
+	case ast.StIf:
+		return has_nonlocal_exit(e.Cond, in_loop) || has_nonlocal_exit(e.ThenBranch, in_loop) || has_nonlocal_exit(e.ElseBranch, in_loop)
+	case ast.StWhile:
+		return has_nonlocal_exit(e.Cond, in_loop) || has_nonlocal_exit(e.Body, true)
+	case ast.StFor:
+		for cl in e.Clauses {
+			if has_nonlocal_exit(cl.Expr, true) do return true
+		}
+		return has_nonlocal_exit(e.Body, true)
+	case ast.StMatch:
+		if has_nonlocal_exit(e.Scrutinee, in_loop) do return true
+		for mc in e.Cases {
+			if has_nonlocal_exit(mc.Guard, in_loop) || has_nonlocal_exit(mc.Body, in_loop) do return true
+		}
+	case ast.StBlock:
+		for st in e.Stmts {
+			#partial switch s in st {
+			case ast.StValVarStmt:
+				if has_nonlocal_exit(s.Init, in_loop) do return true
+			case ast.StExprStmt:
+				if has_nonlocal_exit(s.Expr, in_loop) do return true
+			case ast.StDeferStmt:
+				if has_nonlocal_exit(s.Body, in_loop) do return true
+			}
+		}
+	}
+	return false
+}
+
 check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) -> (map[string]int, string, bool) {
+	if has_nonlocal_exit(expr) {
+		return nil, "performs early return from enclosing function", false
+	}
 	mentions := make(map[string]bool, allocator = c.arena)
 	empty_bound := make(map[string]bool, allocator = c.arena)
 	collect_free_mentions(expr, empty_bound, &mentions, c.arena)
@@ -238,6 +302,7 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		   name == "Ok" || name == "Err" || name == "Result" || name == "IoError" || name == "NetError" ||
 		   name == "Bytes" || name == "Map" || name == "MutableMap" || name == "Set" || name == "MutableSet" ||
 		   name == "ArrayBuffer" || name == "Deque" || name == "PriorityQueue" || name == "StringBuilder" ||
+		   name == "Iterator" || name == "View" || name == "Ordering" ||
 		   name == "Regex" || name == "Path" || name == "DateTime" || name == "Time" || name == "Sys" || name == "SeekFrom" {
 			continue
 		}
@@ -346,6 +411,13 @@ try_eval_comptime_expr :: proc(
 	temp_fs := make_func_scope(c.arena, parent_fs.pkg_id, parent_fs.filepath, parent_fs.file_imports, "", "", "", false)
 	for k, cidx in captured_consts {
 		bind_comptime_local(&temp_fs, k, cidx)
+		if lb, has_lb := lookup_local(parent_fs, k); has_lb {
+			if lb.static_type != nil do temp_fs.comptime_local_types[k] = lb.static_type
+			if lb.type_qkey != "" do temp_fs.comptime_local_qkeys[k] = lb.type_qkey
+		} else {
+			if ct, has_ct := parent_fs.comptime_local_types[k]; has_ct && ct != nil do temp_fs.comptime_local_types[k] = ct
+			if cq, has_cq := parent_fs.comptime_local_qkeys[k]; has_cq && cq != "" do temp_fs.comptime_local_qkeys[k] = cq
+		}
 	}
 	scan_captured_vars_in_expr(expr, &temp_fs.captured_vars, c.arena)
 

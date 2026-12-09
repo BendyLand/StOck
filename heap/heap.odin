@@ -204,6 +204,58 @@ Cell :: struct {
 	value: types.Data,
 }
 
+IteratorKind :: enum u8 {
+	Empty,
+	SeqIndex,
+	MapEntries,
+	SetElems,
+	OptionVal,
+	StringChars,
+	StringLines,
+	Range,
+	From,
+	Iterate,
+	Continually,
+	Unfold,
+	FromNext,
+	FileLines,
+	WalkDir,
+	CustomStruct,
+	Map,
+	Filter,
+	FlatMap,
+	Take,
+	Drop,
+	TakeWhile,
+	DropWhile,
+	Zip,
+	ZipWithIndex,
+	Concat,
+	TapEach,
+	Distinct,
+}
+
+Iterator :: struct {
+	kind:          IteratorKind,
+	has_peek:      bool,
+	done:          bool,
+	started:       bool,
+	inclusive:     bool,
+	auto_close:    bool,
+	aux_bool:      bool,
+	idx:           i64,
+	cur:           i64,
+	limit:         i64,
+	step:          i64,
+	src:           types.Data,
+	aux:           types.Data,
+	fn:            types.Data,
+	acc:           types.Data,
+	peek_val:      types.Data,
+	dir_queue:     [dynamic]string,
+	pending_paths: [dynamic]string,
+}
+
 Object :: union {
 	^Array,
 	^Map,
@@ -221,6 +273,7 @@ Object :: union {
 	^Regex,
 	^FileHandle,
 	^ChildProcess,
+	^Iterator,
 }
 
 Heap :: struct {

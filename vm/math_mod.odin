@@ -432,6 +432,13 @@ handle_math_invoke_method :: proc(
 		case "pow":
 			push(vm, types.data(math.pow_f64(to_math_f64(a), to_math_f64(b)), nil))
 			return false
+		case "powOp":
+			if a.kind == i64 && b.kind == i64 && b.value.(i64) >= 0 {
+				push(vm, types.data(math_pow_int(a.value.(i64), b.value.(i64), vm, allocator), nil))
+			} else {
+				push(vm, types.data(math.pow_f64(to_math_f64(a), to_math_f64(b)), nil))
+			}
+			return false
 		case "powInt":
 			push(vm, types.data(math_pow_int(utils.to_int(a.value), utils.to_int(b.value), vm, allocator), nil))
 			return false

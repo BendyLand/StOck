@@ -367,11 +367,13 @@ emit_for_clauses :: proc(
 			emit_pattern_match(c, fs, cl.Pattern^, val_slot, current_continue_lbl, false)
 		} else {
 			boxed := fs.captured_vars[cl.VarName]
+			vt := infer_concrete_expr_type(c, fs, cl.Expr, false)
+			vq := infer_static_type_qkey(c, fs, vt, cl.Expr)
 			emit_st_expr(c, fs, cl.Expr)
 			if boxed {
 				st_emit(c, .MakeCell, nil)
 			}
-			slot := bind_local(fs, cl.VarName, false, boxed)
+			slot := bind_local(fs, cl.VarName, false, boxed, vq, vt)
 			st_emit(c, .StoreLocal, types.data(i64(slot), nil))
 		}
 		emit_for_clauses(c, fs, clauses, clause_idx + 1, is_yield, yield_slot, body, current_continue_lbl, outer_break_lbl)
@@ -386,7 +388,7 @@ emit_for_clauses :: proc(
 				end_slot := alloc_slot(fs)
 				step_slot := alloc_slot(fs)
 				boxed := fs.captured_vars[cl.VarName]
-				var_slot := bind_local(fs, cl.VarName, false, boxed)
+				var_slot := bind_local(fs, cl.VarName, false, boxed, "", make_named_type("Int", nil, c.arena))
 
 				emit_st_expr(c, fs, rng.Start)
 				st_emit(c, .StoreLocal, types.data(i64(cur_slot), nil))
@@ -456,7 +458,55 @@ emit_for_clauses :: proc(
 			}
 		}
 
-		// General sequence generator (`List`, `Array`, `String`) with optional pattern filter-destructuring
+		// Pull-iterator generator when source is `Iterator`, `Set`, `Map`, `Deque`, `Option`, or a user `Iterable`
+		coll_t := infer_concrete_expr_type(c, fs, cl.Expr, false)
+		elem_t := infer_for_clause_elem_type(c, fs, coll_t)
+		elem_q := infer_static_type_qkey(c, fs, elem_t, nil)
+		if should_use_iterator_for_generator(c, fs, coll_t, cl.Expr) {
+			push_block_scope(fs, c.arena)
+			iter_slot := alloc_slot(fs)
+			elem_slot := alloc_slot(fs)
+
+			emit_st_expr(c, fs, cl.Expr)
+			st_emit(c, .InvokeMethod, types.data("iterator:0", c.arena))
+			st_emit(c, .StoreLocal, types.data(i64(iter_slot), nil))
+
+			start_lbl := st_new_label(c)
+			end_lbl := st_new_label(c)
+			target_break := outer_break_lbl if outer_break_lbl != "" else end_lbl
+
+			st_emit_label(c, start_lbl)
+			st_emit(c, .LoadLocal, types.data(i64(iter_slot), nil))
+			st_emit(c, .InvokeMethod, types.data("hasNext:0", c.arena))
+			st_emit_jump(c, .JumpIfNot, end_lbl)
+
+			st_emit(c, .LoadLocal, types.data(i64(iter_slot), nil))
+			st_emit(c, .InvokeMethod, types.data("next:0", c.arena))
+			st_emit(c, .StoreLocal, types.data(i64(elem_slot), nil))
+
+			push_block_scope(fs, c.arena)
+			if cl.Pattern != nil {
+				emit_pattern_match(c, fs, cl.Pattern^, elem_slot, start_lbl, false)
+			} else {
+				boxed := fs.captured_vars[cl.VarName]
+				var_slot := bind_local(fs, cl.VarName, false, boxed, elem_q, elem_t)
+				st_emit(c, .LoadLocal, types.data(i64(elem_slot), nil))
+				if boxed {
+					st_emit(c, .MakeCell, nil)
+				}
+				st_emit(c, .StoreLocal, types.data(i64(var_slot), nil))
+			}
+
+			emit_for_clauses(c, fs, clauses, clause_idx + 1, is_yield, yield_slot, body, start_lbl, target_break)
+			pop_block_scope(fs)
+
+			st_emit_jump(c, .Jump, start_lbl)
+			st_emit_label(c, end_lbl)
+			pop_block_scope(fs)
+			return
+		}
+
+		// Indexed sequence generator (`List`, `Array`, `String`, `ArrayBuffer`, `Bytes`) with runtime iterator fallback when untyped
 		push_block_scope(fs, c.arena)
 		coll_slot := alloc_slot(fs)
 		len_slot := alloc_slot(fs)
@@ -465,6 +515,96 @@ emit_for_clauses :: proc(
 
 		emit_st_expr(c, fs, cl.Expr)
 		st_emit(c, .StoreLocal, types.data(i64(coll_slot), nil))
+
+		if coll_t == nil {
+			// Untyped expression: if it is NOT a `List`, `Array`, or `String` at runtime, pull via `.iterator:0`!
+			use_idx_lbl := st_new_label(c)
+			it_start_lbl := st_new_label(c)
+			all_end_lbl := st_new_label(c)
+			target_break_dyn := outer_break_lbl if outer_break_lbl != "" else all_end_lbl
+
+			st_emit(c, .LoadLocal, types.data(i64(coll_slot), nil))
+			st_emit(c, .IsType, types.data("List", c.arena))
+			st_emit_jump(c, .JumpIf, use_idx_lbl)
+			st_emit(c, .LoadLocal, types.data(i64(coll_slot), nil))
+			st_emit(c, .IsType, types.data("Array", c.arena))
+			st_emit_jump(c, .JumpIf, use_idx_lbl)
+			st_emit(c, .LoadLocal, types.data(i64(coll_slot), nil))
+			st_emit(c, .IsType, types.data("String", c.arena))
+			st_emit_jump(c, .JumpIf, use_idx_lbl)
+
+			// Iterator path
+			st_emit(c, .LoadLocal, types.data(i64(coll_slot), nil))
+			st_emit(c, .InvokeMethod, types.data("iterator:0", c.arena))
+			st_emit(c, .StoreLocal, types.data(i64(coll_slot), nil))
+			st_emit_label(c, it_start_lbl)
+			st_emit(c, .LoadLocal, types.data(i64(coll_slot), nil))
+			st_emit(c, .InvokeMethod, types.data("hasNext:0", c.arena))
+			st_emit_jump(c, .JumpIfNot, all_end_lbl)
+			st_emit(c, .LoadLocal, types.data(i64(coll_slot), nil))
+			st_emit(c, .InvokeMethod, types.data("next:0", c.arena))
+			st_emit(c, .StoreLocal, types.data(i64(elem_slot), nil))
+
+			push_block_scope(fs, c.arena)
+			if cl.Pattern != nil {
+				emit_pattern_match(c, fs, cl.Pattern^, elem_slot, it_start_lbl, false)
+			} else {
+				boxed := fs.captured_vars[cl.VarName]
+				var_slot := bind_local(fs, cl.VarName, false, boxed)
+				st_emit(c, .LoadLocal, types.data(i64(elem_slot), nil))
+				if boxed do st_emit(c, .MakeCell, nil)
+				st_emit(c, .StoreLocal, types.data(i64(var_slot), nil))
+			}
+			emit_for_clauses(c, fs, clauses, clause_idx + 1, is_yield, yield_slot, body, it_start_lbl, target_break_dyn)
+			pop_block_scope(fs)
+			st_emit_jump(c, .Jump, it_start_lbl)
+
+			// Fast indexed path (`List`, `Array`, `String`)
+			st_emit_label(c, use_idx_lbl)
+			st_emit(c, .LoadLocal, types.data(i64(coll_slot), nil))
+			st_emit(c, .Len, nil)
+			st_emit(c, .StoreLocal, types.data(i64(len_slot), nil))
+			st_emit(c, .Push, types.data(i64(0), nil))
+			st_emit(c, .StoreLocal, types.data(i64(idx_slot), nil))
+
+			idx_start_lbl := st_new_label(c)
+			idx_step_lbl := st_new_label(c)
+			st_emit_label(c, idx_start_lbl)
+			st_emit(c, .LoadLocal, types.data(i64(idx_slot), nil))
+			st_emit(c, .LoadLocal, types.data(i64(len_slot), nil))
+			st_emit(c, .Lt, nil)
+			st_emit_jump(c, .JumpIfNot, all_end_lbl)
+
+			st_emit(c, .LoadLocal, types.data(i64(coll_slot), nil))
+			st_emit(c, .LoadLocal, types.data(i64(idx_slot), nil))
+			st_emit(c, .GetIndex, nil)
+			st_emit(c, .StoreLocal, types.data(i64(elem_slot), nil))
+
+			push_block_scope(fs, c.arena)
+			if cl.Pattern != nil {
+				emit_pattern_match(c, fs, cl.Pattern^, elem_slot, idx_step_lbl, false)
+			} else {
+				boxed := fs.captured_vars[cl.VarName]
+				var_slot := bind_local(fs, cl.VarName, false, boxed)
+				st_emit(c, .LoadLocal, types.data(i64(elem_slot), nil))
+				if boxed do st_emit(c, .MakeCell, nil)
+				st_emit(c, .StoreLocal, types.data(i64(var_slot), nil))
+			}
+			emit_for_clauses(c, fs, clauses, clause_idx + 1, is_yield, yield_slot, body, idx_step_lbl, target_break_dyn)
+			pop_block_scope(fs)
+
+			st_emit_label(c, idx_step_lbl)
+			st_emit(c, .LoadLocal, types.data(i64(idx_slot), nil))
+			st_emit(c, .Push, types.data(i64(1), nil))
+			st_emit(c, .Add, nil)
+			st_emit(c, .StoreLocal, types.data(i64(idx_slot), nil))
+			st_emit_jump(c, .Jump, idx_start_lbl)
+
+			st_emit_label(c, all_end_lbl)
+			pop_block_scope(fs)
+			return
+		}
+
 		st_emit(c, .LoadLocal, types.data(i64(coll_slot), nil))
 		st_emit(c, .Len, nil)
 		st_emit(c, .StoreLocal, types.data(i64(len_slot), nil))
@@ -492,7 +632,7 @@ emit_for_clauses :: proc(
 			emit_pattern_match(c, fs, cl.Pattern^, elem_slot, step_lbl, false)
 		} else {
 			boxed := fs.captured_vars[cl.VarName]
-			var_slot := bind_local(fs, cl.VarName, false, boxed)
+			var_slot := bind_local(fs, cl.VarName, false, boxed, elem_q, elem_t)
 			st_emit(c, .LoadLocal, types.data(i64(elem_slot), nil))
 			if boxed {
 				st_emit(c, .MakeCell, nil)
@@ -585,6 +725,73 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 			st_emit_label(c, end_lbl)
 			return
 		}
+		// 1. User-defined member operator method on static receiver (`class Vec2 { def +(other: Vec2) }`)
+		if e.Op != "==" && e.Op != "!=" {
+			qleft := infer_static_type_qkey(c, fs, nil, e.Left)
+			if qleft == "" {
+				qleft = infer_static_type_qkey(c, fs, infer_concrete_expr_type(c, fs, e.Left, false), e.Left)
+			}
+			if qleft != "" {
+				if md, msite, ok_m := find_method_on_qtype(c, qleft, e.Op); ok_m && len(md.Params) == 1 {
+					check_member_visibility(c, fs, qleft, e.Op)
+					own_cls := qleft if (qleft in c.classes || qleft in c.traits) else ""
+					own_obj := qleft if (qleft in c.objects) else ""
+					own_en := qleft if (qleft in c.enum_decls) else ""
+					op_call := ast.StCall{Args = []^ast.StExpr{e.Right}}
+					emit_st_expr(c, fs, e.Left)
+					emit_resolved_args(c, fs, op_call, md.Params, msite, e.Op, own_cls, own_obj, own_en)
+					spec := fmt.aprintf("%s:1", e.Op, allocator = c.arena)
+					st_emit(c, .InvokeMethod, types.data(spec, c.arena))
+					return
+				}
+			}
+			// 2. Extension operator method (`extension (a: Vec) def +(b: Vec)`)
+			if ext, ok_ext := find_extension_for_expr(c, fs, e.Left, e.Op); ok_ext && len(ext.method.Params) == 1 {
+				// Do not override built-in primitive arithmetic unless receiver matches extension concretely
+				is_builtin_arith := e.Op == "+" || e.Op == "-" || e.Op == "*" || e.Op == "/" || e.Op == "%"
+				if !is_builtin_arith || (ext.recv_head != "*" && ext.recv_head != "Int" && ext.recv_head != "Double" && ext.recv_head != "String") {
+					emit_extension_call(c, fs, ext, e.Left, []^ast.StExpr{e.Right}, nil, nil)
+					return
+				}
+			}
+		}
+		if e.Op == "->" {
+			emit_st_expr(c, fs, e.Left)
+			emit_st_expr(c, fs, e.Right)
+			st_emit(c, .Push, types.data(i64(2), nil))
+			st_emit(c, .MakeVariant, types.data("$Tuple", c.arena))
+			return
+		}
+		if e.Op == "|>" {
+			if rid, is_rid := e.Right^.(ast.StIdent); is_rid && !is_shadowed(c, fs, rid.Name) {
+				if _, _, is_tf := resolve_pkg_func(c, fs, rid.Name); is_tf {
+					pcall := ast.StCall{Callee = e.Right, Args = []^ast.StExpr{e.Left}}
+					emit_call(c, fs, pcall)
+					return
+				}
+			}
+			pipe_slot := alloc_slot(fs)
+			emit_st_expr(c, fs, e.Left)
+			st_emit(c, .StoreLocal, types.data(i64(pipe_slot), nil))
+			emit_st_expr(c, fs, e.Right)
+			st_emit(c, .LoadLocal, types.data(i64(pipe_slot), nil))
+			st_emit(c, .CallValue, types.data(i64(1), nil))
+			return
+		}
+		if e.Op == "++" {
+			emit_st_expr(c, fs, e.Left)
+			emit_st_expr(c, fs, e.Right)
+			st_emit(c, .InvokeMethod, types.data("concat:1", c.arena))
+			return
+		}
+		if e.Op == "**" {
+			st_emit(c, .Push, types.data(i64(0), nil))
+			st_emit(c, .MakeVariant, types.data("Math#Module", c.arena))
+			emit_st_expr(c, fs, e.Left)
+			emit_st_expr(c, fs, e.Right)
+			st_emit(c, .InvokeMethod, types.data("powOp:2", c.arena))
+			return
+		}
 		emit_st_expr(c, fs, e.Left)
 		emit_st_expr(c, fs, e.Right)
 		switch e.Op {
@@ -606,6 +813,9 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		case ">":   st_emit(c, .Gt, nil)
 		case ">=":  st_emit(c, .Ge, nil)
 		case "::":  st_emit(c, .ListCons, nil)
+		case "~>", "<->":
+			spec := fmt.aprintf("%s:1", e.Op, allocator = c.arena)
+			st_emit(c, .InvokeMethod, types.data(spec, c.arena))
 		case:
 			compile_error(fs.filepath, "Unsupported binary operator: %s", e.Op)
 		}
@@ -661,6 +871,9 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		st_emit_label(c, end_lbl)
 		st_emit(c, .Push, types.data(nil, nil))
 	case ast.StFor:
+		if try_emit_monadic_for(c, fs, e, false) {
+			return
+		}
 		for_break_lbl := st_new_label(c)
 		yield_slot := -1
 		if e.IsYield {
@@ -677,6 +890,49 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		} else {
 			st_emit(c, .Push, types.data(nil, nil))
 		}
+	case ast.StTry:
+		_ = infer_concrete_expr_type(c, fs, expr, true)
+		if !fs.in_callable {
+			compile_error(fs.filepath, "Compile error: '?' operator can only be used inside a function, method, or lambda")
+			emit_st_expr(c, fs, e.Operand)
+			return
+		}
+		try_slot := alloc_slot(fs)
+		emit_st_expr(c, fs, e.Operand)
+		st_emit(c, .StoreLocal, types.data(i64(try_slot), nil))
+
+		unwrap_lbl := st_new_label(c)
+		early_lbl := st_new_label(c)
+
+		st_emit(c, .LoadLocal, types.data(i64(try_slot), nil))
+		st_emit(c, .MatchTag, types.data("Result#Ok", c.arena))
+		st_emit_jump(c, .JumpIf, unwrap_lbl)
+
+		st_emit(c, .LoadLocal, types.data(i64(try_slot), nil))
+		st_emit(c, .MatchTag, types.data("Option#Some", c.arena))
+		st_emit_jump(c, .JumpIf, unwrap_lbl)
+
+		st_emit(c, .LoadLocal, types.data(i64(try_slot), nil))
+		st_emit(c, .MatchTag, types.data("Result#Err", c.arena))
+		st_emit_jump(c, .JumpIf, early_lbl)
+
+		st_emit(c, .LoadLocal, types.data(i64(try_slot), nil))
+		st_emit(c, .MatchTag, types.data("Option#None", c.arena))
+		st_emit_jump(c, .JumpIf, early_lbl)
+
+		st_emit(c, .Push, types.data(false, nil))
+		st_emit(c, .Assert, types.data("TypeError: '?' operator expected Result or Option value", c.arena))
+
+		st_emit_label(c, early_lbl)
+		if has_active_defers(fs, 0) {
+			emit_unwind_defers(c, fs, 0)
+		}
+		st_emit(c, .LoadLocal, types.data(i64(try_slot), nil))
+		st_emit(c, .Return, nil)
+
+		st_emit_label(c, unwrap_lbl)
+		st_emit(c, .LoadLocal, types.data(i64(try_slot), nil))
+		st_emit(c, .GetVariantField, types.data(i64(0), nil))
 	case ast.StMatch:
 		emit_match(c, fs, e)
 	case ast.StLambda:
@@ -791,6 +1047,9 @@ emit_st_void_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		return
 	case ast.StFor:
 		if !e.IsYield {
+			if try_emit_monadic_for(c, fs, e, true) {
+				return
+			}
 			for_break_lbl := st_new_label(c)
 			emit_for_clauses(c, fs, e.Clauses, 0, false, -1, e.Body, "", for_break_lbl)
 			st_emit_label(c, for_break_lbl)
@@ -1133,6 +1392,28 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 	if rec_qtype != "" {
 		check_member_visibility(c, fs, rec_qtype, m.Member)
 	}
+	// Check parenless extension property (`extension (n: Int) def doubled: Int = n * 2`)
+	if !is_stdlib_handle_expr(c, fs, m.Object) {
+		has_own_member := false
+		if rec_qtype != "" {
+			if _, ok_s := lookup_static_struct_field_slot(c, rec_qtype, m.Member); ok_s {
+				has_own_member = true
+			} else if _, _, ok_m := find_method_on_qtype(c, rec_qtype, m.Member); ok_m {
+				has_own_member = true
+			} else if cls, is_cls := c.classes[rec_qtype]; is_cls {
+				for p in cls.Params do if p.Name == m.Member do has_own_member = true
+				for f in cls.Fields do if f.Name == m.Member do has_own_member = true
+			} else if obj, is_obj := c.objects[rec_qtype]; is_obj {
+				for f in obj.Fields do if f.Name == m.Member do has_own_member = true
+			}
+		}
+		if !has_own_member {
+			if ext, ok_ext := find_extension_for_expr(c, fs, m.Object, m.Member); ok_ext && !ext.method.HasParens && len(ext.method.Params) == 0 {
+				emit_extension_call(c, fs, ext, m.Object, nil, nil, nil)
+				return
+			}
+		}
+	}
 	emit_st_expr(c, fs, m.Object)
 	is_self_ctor := fs.in_ctor && rec_qtype == fs.enclosing_class
 	if is_self_ctor {
@@ -1387,8 +1668,8 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		if btag, is_bh := resolve_stdlib_module_handle(fs, name); is_bh &&
 		   (btag == "Bytes#Module" || btag == "Map#Module" || btag == "MutableMap#Module" ||
 		    btag == "Set#Module" || btag == "MutableSet#Module" || btag == "ArrayBuffer#Module" ||
-		    btag == "Deque#Module" || btag == "PriorityQueue#Module" || btag == "StringBuilder#Module" ||
-		    btag == "Regex#Module" || btag == "DateTime#Module") {
+		    btag == "Deque#Module" || btag == "PriorityQueue#Module" || btag == "Iterator#Module" ||
+		    btag == "StringBuilder#Module" || btag == "Regex#Module" || btag == "DateTime#Module") {
 			st_emit(c, .Push, types.data(i64(0), nil))
 			st_emit(c, .MakeVariant, types.data(btag, c.arena))
 			for arg in call.Args {
@@ -1468,7 +1749,7 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 			for arg in call.Args {
 				emit_st_expr(c, fs, arg)
 			}
-			spec := fmt.aprintf("readLine:%d", len(call.Args), allocator = c.arena)
+			spec := fmt.aprintf("readLineOpt:%d", len(call.Args), allocator = c.arena)
 			st_emit(c, .InvokeMethod, types.data(spec, c.arena))
 			return
 		}
@@ -1656,6 +1937,9 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 
 		// 2e. Receiver method call with static type resolution for default/named arguments
 		rec_qtype := infer_static_type_qkey(c, fs, nil, mem_callee.Object)
+		if rec_qtype == "" {
+			rec_qtype = infer_static_type_qkey(c, fs, infer_concrete_expr_type(c, fs, mem_callee.Object, false), mem_callee.Object)
+		}
 		if rec_qtype != "" {
 			check_member_visibility(c, fs, rec_qtype, mem_callee.Member)
 			if md, site, ok_m := find_method_on_qtype(c, rec_qtype, mem_callee.Member); ok_m {
@@ -1677,6 +1961,14 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 				}
 				spec := fmt.aprintf("%s:%d", mem_callee.Member, len(md.Params), allocator = c.arena)
 				st_emit(c, .InvokeMethod, types.data(spec, c.arena))
+				return
+			}
+		}
+
+		// 2e.5. Extension method call (`recv.extMethod(args...)` or infix `a dot b`)
+		if !is_stdlib_handle_expr(c, fs, mem_callee.Object) {
+			if ext, ok_ext := find_extension_for_expr(c, fs, mem_callee.Object, mem_callee.Member); ok_ext {
+				emit_extension_call(c, fs, ext, mem_callee.Object, call.Args, call.ArgNames, call.TypeArgs)
 				return
 			}
 		}
@@ -2145,7 +2437,7 @@ flatten_curried_fold_call :: proc(c: ^StCompiler, fs: ^FuncScope, outer: ast.StC
 		return {}, false
 	}
 	mem, is_mem := inner.Callee^.(ast.StMember)
-	if !is_mem || (mem.Member != "foldLeft" && mem.Member != "foldRight" && mem.Member != "fold") {
+	if !is_mem || (mem.Member != "foldLeft" && mem.Member != "foldRight" && mem.Member != "fold" && mem.Member != "fill" && mem.Member != "unfold") {
 		return {}, false
 	}
 	if user_declares_method_named(c, mem.Member) {
@@ -2385,6 +2677,57 @@ emit_pattern_match :: proc(
 
 	case ast.StVariantPattern:
 		validate_variant_pattern(c, fs, p)
+		if u_qobj, _, is_un := resolve_unapply_extractor(c, fs, p); is_un {
+			u_slot := alloc_slot(fs)
+			obj_key := fmt.aprintf("object$%s", u_qobj, allocator = c.arena)
+			st_emit(c, .Load, types.data(obj_key, c.arena))
+			st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
+			st_emit(c, .InvokeMethod, types.data("unapply:1", c.arena))
+			st_emit(c, .StoreLocal, types.data(i64(u_slot), nil))
+
+			if len(p.SubPatterns) == 0 {
+				ok_un_lbl := st_new_label(c)
+				st_emit(c, .LoadLocal, types.data(i64(u_slot), nil))
+				st_emit(c, .Push, types.data(true, nil))
+				st_emit(c, .Eq, nil)
+				st_emit_jump(c, .JumpIf, ok_un_lbl)
+
+				st_emit(c, .LoadLocal, types.data(i64(u_slot), nil))
+				st_emit(c, .MatchTag, types.data("Option#Some", c.arena))
+				st_emit_jump(c, .JumpIfNot, fail_lbl)
+				st_emit_label(c, ok_un_lbl)
+				return
+			}
+
+			st_emit(c, .LoadLocal, types.data(i64(u_slot), nil))
+			st_emit(c, .MatchTag, types.data("Option#Some", c.arena))
+			st_emit_jump(c, .JumpIfNot, fail_lbl)
+
+			inner_slot := alloc_slot(fs)
+			st_emit(c, .LoadLocal, types.data(i64(u_slot), nil))
+			st_emit(c, .GetVariantField, types.data(i64(0), nil))
+			st_emit(c, .StoreLocal, types.data(i64(inner_slot), nil))
+
+			if len(p.SubPatterns) == 1 {
+				if !is_trivial_wildcard_pat(p.SubPatterns[0]) {
+					emit_pattern_match(c, fs, p.SubPatterns[0], inner_slot, fail_lbl, bind_as_var)
+				}
+				return
+			}
+
+			st_emit(c, .LoadLocal, types.data(i64(inner_slot), nil))
+			st_emit(c, .MatchTuple, types.data(i64(len(p.SubPatterns)), nil))
+			st_emit_jump(c, .JumpIfNot, fail_lbl)
+			for sub, bidx in p.SubPatterns {
+				if is_trivial_wildcard_pat(sub) do continue
+				f_slot := alloc_slot(fs)
+				st_emit(c, .LoadLocal, types.data(i64(inner_slot), nil))
+				st_emit(c, .GetVariantField, types.data(i64(bidx), nil))
+				st_emit(c, .StoreLocal, types.data(i64(f_slot), nil))
+				emit_pattern_match(c, fs, sub, f_slot, fail_lbl, bind_as_var)
+			}
+			return
+		}
 		mtag, case_cls, is_case_cls, is_const_val := resolve_variant_pattern_target(c, fs, p)
 		if is_const_val {
 			st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
@@ -2463,3 +2806,551 @@ emit_match :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatch, discard_resul
 }
 
 // Phase 0 runs only package-level fields that object initializers depend on; phase 1 runs the rest.
+
+// ============================================================================
+// Extension Calls & Generalized Monadic `for` Comprehensions
+// ============================================================================
+
+is_stdlib_handle_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) -> bool {
+	if expr == nil do return false
+	if id, is_id := expr^.(ast.StIdent); is_id && !is_shadowed(c, fs, id.Name) {
+		if _, is_bh := resolve_stdlib_module_handle(fs, id.Name); is_bh {
+			return true
+		}
+		if _, is_p := resolve_import_alias(c, fs, id.Name); is_p {
+			return true
+		}
+	}
+	return false
+}
+
+emit_extension_call :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	ext: RegisteredExtensionMethod,
+	recv_expr: ^ast.StExpr,
+	args: []^ast.StExpr,
+	arg_names: []string,
+	type_args: []^ast.StType,
+) {
+	if ext.is_private && ext.site.pkg_id != fs.pkg_id {
+		compile_error(fs.filepath, "Compile error: extension method '%s' is private to package '%s'", ext.method.Name, c.pkg_display[ext.site.pkg_id])
+	}
+	synth_md := c.top_funcs[ext.func_qkey]
+	all_args := make([]^ast.StExpr, 1 + len(args), c.arena)
+	all_args[0] = recv_expr
+	for a, i in args {
+		all_args[1 + i] = a
+	}
+	var_names: []string = nil
+	if arg_names != nil {
+		var_names = make([]string, 1 + len(arg_names), c.arena)
+		for an, i in arg_names {
+			var_names[1 + i] = an
+		}
+	}
+	full_call := ast.StCall {
+		Callee   = ast.box_st_expr(ast.StIdent{Name = synth_md.Name}, c.arena),
+		TypeArgs = type_args,
+		Args     = all_args,
+		ArgNames = var_names,
+	}
+	emit_resolved_args(c, fs, full_call, synth_md.Params, ext.site, synth_md.Name)
+	st_emit_jump(c, .Call, ext.func_label)
+}
+
+infer_for_clause_elem_type :: proc(c: ^StCompiler, fs: ^FuncScope, src_t: ^ast.StType) -> ^ast.StType {
+	if src_t == nil do return nil
+	src_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, src_t)
+	if src_r == nil do return nil
+	if nt, is_nt := src_r^.(ast.StNamedType); is_nt {
+		head := canonicalize_type_head(c, fs, nt.Name)
+		switch head {
+		case "Option", "List", "Seq", "Array", "ArrayBuffer", "Deque", "Set", "MutableSet", "Iterator":
+			if len(nt.TypeArgs) >= 1 do return nt.TypeArgs[0]
+		case "Result":
+			if len(nt.TypeArgs) >= 1 do return nt.TypeArgs[0]
+		case "Map", "MutableMap":
+			if len(nt.TypeArgs) == 2 {
+				tup := new(ast.StType, c.arena)
+				tup^ = ast.StTupleType{ElemTypes = nt.TypeArgs}
+				return tup
+			}
+		case "Range", "Bytes":
+			return make_named_type("Int", nil, c.arena)
+		case "String":
+			return make_named_type("Char", nil, c.arena)
+		}
+	}
+	return nil
+}
+
+should_use_iterator_for_generator :: proc(c: ^StCompiler, fs: ^FuncScope, coll_t: ^ast.StType, expr: ^ast.StExpr) -> bool {
+	if coll_t != nil {
+		r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, coll_t)
+		if r != nil {
+			if nt, is_nt := r^.(ast.StNamedType); is_nt {
+				head := canonicalize_type_head(c, fs, nt.Name)
+				switch head {
+				case "Iterator", "Set", "MutableSet", "Map", "MutableMap", "Deque", "Option":
+					return true
+				case "List", "Seq", "Array", "String", "ArrayBuffer", "Bytes", "Range":
+					return false
+				case:
+					if _, _, has_it := find_method_on_qtype(c, head, "iterator"); has_it {
+						return true
+					}
+					_, _, has_hn := find_method_on_qtype(c, head, "hasNext")
+					_, _, has_nx := find_method_on_qtype(c, head, "next")
+					if has_hn && has_nx {
+						return true
+					}
+				}
+			}
+		}
+	}
+	qkey := infer_static_type_qkey(c, fs, coll_t, expr)
+	if qkey != "" {
+		if _, _, has_it := find_method_on_qtype(c, qkey, "iterator"); has_it {
+			return true
+		}
+		_, _, has_hn := find_method_on_qtype(c, qkey, "hasNext")
+		_, _, has_nx := find_method_on_qtype(c, qkey, "next")
+		if has_hn && has_nx {
+			return true
+		}
+	}
+	return false
+}
+
+try_emit_monadic_for :: proc(c: ^StCompiler, fs: ^FuncScope, f: ast.StFor, discard_result: bool) -> bool {
+	if len(f.Clauses) == 0 || f.Clauses[0].Kind != .Generator {
+		return false
+	}
+	c0_t := infer_concrete_expr_type(c, fs, f.Clauses[0].Expr, false)
+	chead := ""
+	if c0_t != nil {
+		c0_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, c0_t)
+		if c0_r != nil {
+			if cnt, is_cnt := c0_r^.(ast.StNamedType); is_cnt {
+				chead = canonicalize_type_head(c, fs, cnt.Name)
+			}
+		}
+	} else {
+		chead = infer_static_type_qkey(c, fs, nil, f.Clauses[0].Expr)
+	}
+	if chead == "" do return false
+
+	switch chead {
+	case "Option":
+		none_lbl := st_new_label(c)
+		done_lbl := st_new_label(c)
+		emit_monadic_option_clauses(c, fs, f.Clauses, 0, f.IsYield, discard_result, f.Body, none_lbl, done_lbl)
+		st_emit_label(c, none_lbl)
+		if f.IsYield && !discard_result {
+			st_emit(c, .Push, types.data(i64(0), nil))
+			st_emit(c, .MakeVariant, types.data("Option#None", c.arena))
+		} else if !discard_result {
+			st_emit(c, .Push, types.data(nil, nil))
+		}
+		st_emit_label(c, done_lbl)
+		return true
+
+	case "Result":
+		err_slot := alloc_slot(fs)
+		err_lbl := st_new_label(c)
+		done_lbl := st_new_label(c)
+		emit_monadic_result_clauses(c, fs, f.Clauses, 0, f.IsYield, discard_result, f.Body, err_slot, err_lbl, done_lbl)
+		st_emit_label(c, err_lbl)
+		if f.IsYield && !discard_result {
+			st_emit(c, .LoadLocal, types.data(i64(err_slot), nil))
+		} else if !discard_result {
+			st_emit(c, .Push, types.data(nil, nil))
+		}
+		st_emit_label(c, done_lbl)
+		return true
+
+	case "Iterator":
+		// Lazy `for ... yield` on `Iterator[T]` desugars to `.filter` / `.map` / `.flatMap`!
+		// Non-yield `for x <- iter do ...` uses the in-place pull loop so `break`/`continue`/`?`/`return` work.
+		if f.IsYield {
+			desugared := desugar_monadic_for_expr(c, f.Clauses, 0, f.Body, true)
+			scan_captured_vars_in_expr(desugared, &fs.captured_vars, c.arena)
+			if discard_result {
+				emit_st_void_expr(c, fs, desugared)
+			} else {
+				emit_st_expr(c, fs, desugared)
+			}
+			return true
+		}
+		return false
+
+	case "List", "Seq", "Array", "Range", "ArrayBuffer", "Deque", "Set", "MutableSet", "Map", "MutableMap", "String", "Bytes":
+		return false
+
+	case:
+		// User-defined monadic class / trait / enum (`map` + `flatMap` / `foreach`)
+		if f.IsYield {
+			_, _, has_map := find_method_on_qtype(c, chead, "map")
+			if has_map {
+				desugared := desugar_monadic_for_expr(c, f.Clauses, 0, f.Body, true)
+				scan_captured_vars_in_expr(desugared, &fs.captured_vars, c.arena)
+				if discard_result {
+					emit_st_void_expr(c, fs, desugared)
+				} else {
+					emit_st_expr(c, fs, desugared)
+				}
+				return true
+			}
+		} else {
+			_, _, has_it := find_method_on_qtype(c, chead, "iterator")
+			_, _, has_fe := find_method_on_qtype(c, chead, "foreach")
+			if !has_it && has_fe {
+				desugared := desugar_monadic_for_expr(c, f.Clauses, 0, f.Body, false)
+				scan_captured_vars_in_expr(desugared, &fs.captured_vars, c.arena)
+				if discard_result {
+					emit_st_void_expr(c, fs, desugared)
+				} else {
+					emit_st_expr(c, fs, desugared)
+				}
+				return true
+			}
+		}
+	}
+	return false
+}
+
+emit_monadic_option_clauses :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	clauses: []ast.StForClause,
+	idx: int,
+	is_yield: bool,
+	discard_result: bool,
+	body: ^ast.StExpr,
+	none_lbl: string,
+	done_lbl: string,
+) {
+	if idx >= len(clauses) {
+		if is_yield && !discard_result {
+			emit_st_expr(c, fs, body)
+			st_emit(c, .Push, types.data(i64(1), nil))
+			st_emit(c, .MakeVariant, types.data("Option#Some", c.arena))
+		} else {
+			emit_st_void_expr(c, fs, body)
+			if !discard_result {
+				st_emit(c, .Push, types.data(nil, nil))
+			}
+		}
+		st_emit_jump(c, .Jump, done_lbl)
+		return
+	}
+
+	cl := clauses[idx]
+	switch cl.Kind {
+	case .Guard:
+		emit_st_expr(c, fs, cl.Expr)
+		st_emit_jump(c, .JumpIfNot, none_lbl)
+		emit_monadic_option_clauses(c, fs, clauses, idx + 1, is_yield, discard_result, body, none_lbl, done_lbl)
+
+	case .ValBind:
+		push_block_scope(fs, c.arena)
+		if cl.Pattern != nil {
+			vslot := alloc_slot(fs)
+			emit_st_expr(c, fs, cl.Expr)
+			st_emit(c, .StoreLocal, types.data(i64(vslot), nil))
+			emit_pattern_match(c, fs, cl.Pattern^, vslot, none_lbl, false)
+		} else {
+			boxed := fs.captured_vars[cl.VarName]
+			vt := infer_concrete_expr_type(c, fs, cl.Expr, false)
+			vq := infer_static_type_qkey(c, fs, vt, cl.Expr)
+			emit_st_expr(c, fs, cl.Expr)
+			if boxed do st_emit(c, .MakeCell, nil)
+			slot := bind_local(fs, cl.VarName, false, boxed, vq, vt)
+			st_emit(c, .StoreLocal, types.data(i64(slot), nil))
+		}
+		emit_monadic_option_clauses(c, fs, clauses, idx + 1, is_yield, discard_result, body, none_lbl, done_lbl)
+		pop_block_scope(fs)
+
+	case .Generator:
+		push_block_scope(fs, c.arena)
+		opt_t := infer_concrete_expr_type(c, fs, cl.Expr, false)
+		elem_t := infer_for_clause_elem_type(c, fs, opt_t)
+		elem_q := infer_static_type_qkey(c, fs, elem_t, nil)
+
+		opt_slot := alloc_slot(fs)
+		elem_slot := alloc_slot(fs)
+		emit_st_expr(c, fs, cl.Expr)
+		st_emit(c, .StoreLocal, types.data(i64(opt_slot), nil))
+
+		st_emit(c, .LoadLocal, types.data(i64(opt_slot), nil))
+		st_emit(c, .MatchTag, types.data("Option#Some", c.arena))
+		st_emit_jump(c, .JumpIfNot, none_lbl)
+
+		st_emit(c, .LoadLocal, types.data(i64(opt_slot), nil))
+		st_emit(c, .GetVariantField, types.data(i64(0), nil))
+		st_emit(c, .StoreLocal, types.data(i64(elem_slot), nil))
+
+		if cl.Pattern != nil {
+			emit_pattern_match(c, fs, cl.Pattern^, elem_slot, none_lbl, false)
+		} else {
+			boxed := fs.captured_vars[cl.VarName]
+			var_slot := bind_local(fs, cl.VarName, false, boxed, elem_q, elem_t)
+			st_emit(c, .LoadLocal, types.data(i64(elem_slot), nil))
+			if boxed do st_emit(c, .MakeCell, nil)
+			st_emit(c, .StoreLocal, types.data(i64(var_slot), nil))
+		}
+		emit_monadic_option_clauses(c, fs, clauses, idx + 1, is_yield, discard_result, body, none_lbl, done_lbl)
+		pop_block_scope(fs)
+	}
+}
+
+emit_monadic_result_clauses :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	clauses: []ast.StForClause,
+	idx: int,
+	is_yield: bool,
+	discard_result: bool,
+	body: ^ast.StExpr,
+	err_slot: int,
+	err_lbl: string,
+	done_lbl: string,
+) {
+	if idx >= len(clauses) {
+		if is_yield && !discard_result {
+			emit_st_expr(c, fs, body)
+			st_emit(c, .Push, types.data(i64(1), nil))
+			st_emit(c, .MakeVariant, types.data("Result#Ok", c.arena))
+		} else {
+			emit_st_void_expr(c, fs, body)
+			if !discard_result {
+				st_emit(c, .Push, types.data(nil, nil))
+			}
+		}
+		st_emit_jump(c, .Jump, done_lbl)
+		return
+	}
+
+	cl := clauses[idx]
+	switch cl.Kind {
+	case .Guard:
+		guard_ok_lbl := st_new_label(c)
+		emit_st_expr(c, fs, cl.Expr)
+		st_emit_jump(c, .JumpIf, guard_ok_lbl)
+		st_emit(c, .Push, types.data("Predicate does not hold in Result for-comprehension", c.arena))
+		st_emit(c, .Push, types.data(i64(1), nil))
+		st_emit(c, .MakeVariant, types.data("Result#Err", c.arena))
+		st_emit(c, .StoreLocal, types.data(i64(err_slot), nil))
+		st_emit_jump(c, .Jump, err_lbl)
+		st_emit_label(c, guard_ok_lbl)
+		emit_monadic_result_clauses(c, fs, clauses, idx + 1, is_yield, discard_result, body, err_slot, err_lbl, done_lbl)
+
+	case .ValBind:
+		push_block_scope(fs, c.arena)
+		if cl.Pattern != nil {
+			vslot := alloc_slot(fs)
+			pat_fail_lbl := st_new_label(c)
+			pat_ok_lbl := st_new_label(c)
+			emit_st_expr(c, fs, cl.Expr)
+			st_emit(c, .StoreLocal, types.data(i64(vslot), nil))
+			emit_pattern_match(c, fs, cl.Pattern^, vslot, pat_fail_lbl, false)
+			st_emit_jump(c, .Jump, pat_ok_lbl)
+			st_emit_label(c, pat_fail_lbl)
+			st_emit(c, .Push, types.data("Pattern match failed in Result for-comprehension", c.arena))
+			st_emit(c, .Push, types.data(i64(1), nil))
+			st_emit(c, .MakeVariant, types.data("Result#Err", c.arena))
+			st_emit(c, .StoreLocal, types.data(i64(err_slot), nil))
+			st_emit_jump(c, .Jump, err_lbl)
+			st_emit_label(c, pat_ok_lbl)
+		} else {
+			boxed := fs.captured_vars[cl.VarName]
+			vt := infer_concrete_expr_type(c, fs, cl.Expr, false)
+			vq := infer_static_type_qkey(c, fs, vt, cl.Expr)
+			emit_st_expr(c, fs, cl.Expr)
+			if boxed do st_emit(c, .MakeCell, nil)
+			slot := bind_local(fs, cl.VarName, false, boxed, vq, vt)
+			st_emit(c, .StoreLocal, types.data(i64(slot), nil))
+		}
+		emit_monadic_result_clauses(c, fs, clauses, idx + 1, is_yield, discard_result, body, err_slot, err_lbl, done_lbl)
+		pop_block_scope(fs)
+
+	case .Generator:
+		push_block_scope(fs, c.arena)
+		res_t := infer_concrete_expr_type(c, fs, cl.Expr, false)
+		elem_t := infer_for_clause_elem_type(c, fs, res_t)
+		elem_q := infer_static_type_qkey(c, fs, elem_t, nil)
+
+		res_slot := alloc_slot(fs)
+		elem_slot := alloc_slot(fs)
+		ok_lbl := st_new_label(c)
+
+		emit_st_expr(c, fs, cl.Expr)
+		st_emit(c, .StoreLocal, types.data(i64(res_slot), nil))
+
+		st_emit(c, .LoadLocal, types.data(i64(res_slot), nil))
+		st_emit(c, .MatchTag, types.data("Result#Ok", c.arena))
+		st_emit_jump(c, .JumpIf, ok_lbl)
+
+		st_emit(c, .LoadLocal, types.data(i64(res_slot), nil))
+		st_emit(c, .StoreLocal, types.data(i64(err_slot), nil))
+		st_emit_jump(c, .Jump, err_lbl)
+
+		st_emit_label(c, ok_lbl)
+		st_emit(c, .LoadLocal, types.data(i64(res_slot), nil))
+		st_emit(c, .GetVariantField, types.data(i64(0), nil))
+		st_emit(c, .StoreLocal, types.data(i64(elem_slot), nil))
+
+		if cl.Pattern != nil {
+			pat_fail_lbl := st_new_label(c)
+			pat_ok_lbl := st_new_label(c)
+			emit_pattern_match(c, fs, cl.Pattern^, elem_slot, pat_fail_lbl, false)
+			st_emit_jump(c, .Jump, pat_ok_lbl)
+			st_emit_label(c, pat_fail_lbl)
+			st_emit(c, .Push, types.data("Pattern match failed in Result for-comprehension", c.arena))
+			st_emit(c, .Push, types.data(i64(1), nil))
+			st_emit(c, .MakeVariant, types.data("Result#Err", c.arena))
+			st_emit(c, .StoreLocal, types.data(i64(err_slot), nil))
+			st_emit_jump(c, .Jump, err_lbl)
+			st_emit_label(c, pat_ok_lbl)
+		} else {
+			boxed := fs.captured_vars[cl.VarName]
+			var_slot := bind_local(fs, cl.VarName, false, boxed, elem_q, elem_t)
+			st_emit(c, .LoadLocal, types.data(i64(elem_slot), nil))
+			if boxed do st_emit(c, .MakeCell, nil)
+			st_emit(c, .StoreLocal, types.data(i64(var_slot), nil))
+		}
+		emit_monadic_result_clauses(c, fs, clauses, idx + 1, is_yield, discard_result, body, err_slot, err_lbl, done_lbl)
+		pop_block_scope(fs)
+	}
+}
+
+wrap_for_lambda_body :: proc(
+	arena: mem.Allocator,
+	pat: ^ast.StPattern,
+	param_name: string,
+	val_binds: []ast.StForClause,
+	inner_expr: ^ast.StExpr,
+) -> ^ast.StExpr {
+	core_expr := inner_expr
+	if len(val_binds) > 0 {
+		stmts := make([dynamic]ast.StStmt, 0, len(val_binds) + 1, arena)
+		for vb in val_binds {
+			append(&stmts, ast.StValVarStmt{
+				Name    = vb.VarName,
+				Pattern = vb.Pattern,
+				IsVar   = false,
+				Init    = vb.Expr,
+			})
+		}
+		append(&stmts, ast.StExprStmt{Expr = inner_expr})
+		core_expr = ast.box_st_expr(ast.StBlock{Stmts = stmts[:]}, arena)
+	}
+	if pat == nil {
+		return core_expr
+	}
+	cases := make([]ast.StMatchCase, 1, arena)
+	cases[0] = ast.StMatchCase{Pattern = pat^, Body = core_expr}
+	return ast.box_st_expr(ast.StMatch{
+		Scrutinee = ast.box_st_expr(ast.StIdent{Name = param_name}, arena),
+		Cases     = cases,
+	}, arena)
+}
+
+desugar_monadic_for_expr :: proc(
+	c: ^StCompiler,
+	clauses: []ast.StForClause,
+	idx: int,
+	body: ^ast.StExpr,
+	is_yield: bool,
+) -> ^ast.StExpr {
+	arena := c.arena
+	make_param_slice :: proc(name: string, a: mem.Allocator) -> []string {
+		s := make([]string, 1, a)
+		s[0] = name
+		return s
+	}
+	make_arg_slice :: proc(arg: ^ast.StExpr, a: mem.Allocator) -> []^ast.StExpr {
+		s := make([]^ast.StExpr, 1, a)
+		s[0] = arg
+		return s
+	}
+
+	cl := clauses[idx]
+	param_name := cl.VarName
+	if cl.Pattern != nil || param_name == "" || param_name == "_" {
+		param_name = fmt.aprintf("__for_p_%d", idx, allocator = arena)
+	}
+
+	cur_src := cl.Expr
+	// 1. If generator uses a refutable pattern (`case (a, b) <- iter` / `Some(x) <- iter`), filter non-matching items first
+	if cl.Pattern != nil && !is_trivial_wildcard_pat(cl.Pattern^) {
+		cases := make([]ast.StMatchCase, 2, arena)
+		cases[0] = ast.StMatchCase{
+			Pattern = cl.Pattern^,
+			Body    = ast.box_st_expr(ast.StBoolLit{Value = true}, arena),
+		}
+		cases[1] = ast.StMatchCase{
+			Pattern = ast.StWildcardPattern{Name = "_"},
+			Body    = ast.box_st_expr(ast.StBoolLit{Value = false}, arena),
+		}
+		pat_pred := ast.box_st_expr(ast.StLambda{
+			Params = make_param_slice(param_name, arena),
+			Body   = ast.box_st_expr(ast.StMatch{
+				Scrutinee = ast.box_st_expr(ast.StIdent{Name = param_name}, arena),
+				Cases     = cases,
+			}, arena),
+		}, arena)
+		cur_src = ast.box_st_expr(ast.StCall{
+			Callee = ast.box_st_expr(ast.StMember{Object = cur_src, Member = "filter"}, arena),
+			Args   = make_arg_slice(pat_pred, arena),
+		}, arena)
+	}
+
+	// 2. Collect contiguous `.ValBind` and `.Guard` clauses following this generator
+	val_binds := make([dynamic]ast.StForClause, 0, arena)
+	k := idx + 1
+	for k < len(clauses) && clauses[k].Kind != .Generator {
+		if clauses[k].Kind == .ValBind {
+			append(&val_binds, clauses[k])
+		} else if clauses[k].Kind == .Guard {
+			vb_snap := make([]ast.StForClause, len(val_binds), arena)
+			copy(vb_snap, val_binds[:])
+			guard_body := wrap_for_lambda_body(arena, cl.Pattern, param_name, vb_snap, clauses[k].Expr)
+			guard_lam := ast.box_st_expr(ast.StLambda{
+				Params = make_param_slice(param_name, arena),
+				Body   = guard_body,
+			}, arena)
+			cur_src = ast.box_st_expr(ast.StCall{
+				Callee = ast.box_st_expr(ast.StMember{Object = cur_src, Member = "filter"}, arena),
+				Args   = make_arg_slice(guard_lam, arena),
+			}, arena)
+		}
+		k += 1
+	}
+
+	// 3. Final `.map` / `.foreach` if no further generators remain, otherwise `.flatMap`
+	if k >= len(clauses) {
+		end_body := wrap_for_lambda_body(arena, cl.Pattern, param_name, val_binds[:], body)
+		end_lam := ast.box_st_expr(ast.StLambda{
+			Params = make_param_slice(param_name, arena),
+			Body   = end_body,
+		}, arena)
+		mname := "map" if is_yield else "foreach"
+		return ast.box_st_expr(ast.StCall{
+			Callee = ast.box_st_expr(ast.StMember{Object = cur_src, Member = mname}, arena),
+			Args   = make_arg_slice(end_lam, arena),
+		}, arena)
+	}
+
+	next_expr := desugar_monadic_for_expr(c, clauses, k, body, is_yield)
+	fm_body := wrap_for_lambda_body(arena, cl.Pattern, param_name, val_binds[:], next_expr)
+	fm_lam := ast.box_st_expr(ast.StLambda{
+		Params = make_param_slice(param_name, arena),
+		Body   = fm_body,
+	}, arena)
+	return ast.box_st_expr(ast.StCall{
+		Callee = ast.box_st_expr(ast.StMember{Object = cur_src, Member = "flatMap"}, arena),
+		Args   = make_arg_slice(fm_lam, arena),
+	}, arena)
+}

@@ -106,12 +106,25 @@ format_info_type :: proc(t: ^ast.StType, alias_to_pkg: map[string]string, arena:
 }
 
 @(private = "file")
-write_info_tparams :: proc(b: ^strings.Builder, tparams: []string) {
+write_info_tparams :: proc(
+	b: ^strings.Builder,
+	tparams: []string,
+	tbounds: []ast.StTypeBound = nil,
+	alias_to_pkg: map[string]string = nil,
+	arena: mem.Allocator = context.allocator,
+) {
 	if len(tparams) == 0 do return
 	strings.write_byte(b, '[')
 	for tp, idx in tparams {
 		if idx > 0 do strings.write_string(b, ", ")
 		strings.write_string(b, tp)
+		for tb in tbounds {
+			if tb.Param == tp && tb.Bound != nil {
+				strings.write_string(b, " <: ")
+				strings.write_string(b, format_info_type(tb.Bound, alias_to_pkg, arena))
+				break
+			}
+		}
 	}
 	strings.write_byte(b, ']')
 }
@@ -177,7 +190,7 @@ write_info_method_sig :: proc(b: ^strings.Builder, indent: string, m: ast.StMeth
 	if m.IsOverride do strings.write_string(b, "override ")
 	strings.write_string(b, "def ")
 	strings.write_string(b, m.Name)
-	write_info_tparams(b, m.TypeParams)
+	write_info_tparams(b, m.TypeParams, m.TypeBounds, alias_to_pkg, arena)
 	if m.HasParens {
 		strings.write_byte(b, '(')
 		write_info_params(b, m.Params, alias_to_pkg, arena)
@@ -208,6 +221,7 @@ write_package_meta_info :: proc(
 	aliases := make([dynamic]ast.StTypeAliasDecl, 0, arena)
 	funcs := make([dynamic]ast.StMethodDecl, 0, arena)
 	fields := make([dynamic]ast.StFieldDecl, 0, arena)
+	extensions := make([dynamic]ast.StExtensionDecl, 0, arena)
 
 	alias_to_pkg := make(map[string]string, allocator = arena)
 
@@ -230,6 +244,7 @@ write_package_meta_info :: proc(
 			case ast.StTypeAliasDecl: append(&aliases, d)
 			case ast.StMethodDecl:    append(&funcs, d)
 			case ast.StFieldDecl:     append(&fields, d)
+			case ast.StExtensionDecl: append(&extensions, d)
 			}
 		}
 	}
@@ -241,7 +256,7 @@ write_package_meta_info :: proc(
 		strings.write_string(b, fmt.aprintf("Package: %s\n", pkg_disp, allocator = arena))
 	}
 
-	total_decls := len(classes) + len(traits) + len(objects) + len(enums) + len(aliases) + len(funcs) + len(fields)
+	total_decls := len(classes) + len(traits) + len(objects) + len(enums) + len(aliases) + len(funcs) + len(fields) + len(extensions)
 	if total_decls == 0 {
 		strings.write_string(b, "  (no declarations)\n")
 		return
@@ -254,7 +269,7 @@ write_package_meta_info :: proc(
 			if a.IsPrivate do strings.write_string(b, "private ")
 			strings.write_string(b, "type ")
 			strings.write_string(b, a.Name)
-			write_info_tparams(b, a.TypeParams)
+			write_info_tparams(b, a.TypeParams, a.TypeBounds, alias_to_pkg, arena)
 			strings.write_string(b, " = ")
 			strings.write_string(b, format_info_type(a.Target, alias_to_pkg, arena))
 			strings.write_byte(b, '\n')
@@ -268,7 +283,7 @@ write_package_meta_info :: proc(
 			if tr.IsPrivate do strings.write_string(b, "private ")
 			strings.write_string(b, "trait ")
 			strings.write_string(b, tr.Name)
-			write_info_tparams(b, tr.TypeParams)
+			write_info_tparams(b, tr.TypeParams, tr.TypeBounds, alias_to_pkg, arena)
 			write_info_extends(b, tr.Extends, alias_to_pkg, arena)
 			strings.write_byte(b, '\n')
 			for f in tr.Fields {
@@ -288,7 +303,7 @@ write_package_meta_info :: proc(
 			if cls.IsCase do strings.write_string(b, "case ")
 			strings.write_string(b, "class ")
 			strings.write_string(b, cls.Name)
-			write_info_tparams(b, cls.TypeParams)
+			write_info_tparams(b, cls.TypeParams, cls.TypeBounds, alias_to_pkg, arena)
 			if cls.HasPrimaryCtor {
 				strings.write_byte(b, '(')
 				write_info_params(b, cls.Params, alias_to_pkg, arena)
@@ -337,7 +352,7 @@ write_package_meta_info :: proc(
 			if en.IsPrivate do strings.write_string(b, "private ")
 			strings.write_string(b, "enum ")
 			strings.write_string(b, en.Name)
-			write_info_tparams(b, en.TypeParams)
+			write_info_tparams(b, en.TypeParams, en.TypeBounds, alias_to_pkg, arena)
 			write_info_extends(b, en.Extends, alias_to_pkg, arena)
 			strings.write_byte(b, '\n')
 			for ec in en.Cases {
@@ -370,6 +385,22 @@ write_package_meta_info :: proc(
 		strings.write_string(b, "  Values / Variables:\n")
 		for f in fields {
 			write_info_field_sig(b, "    ", f, alias_to_pkg, arena)
+		}
+	}
+
+	if len(extensions) > 0 {
+		strings.write_string(b, "  Extensions:\n")
+		for ext in extensions {
+			strings.write_string(b, "    ")
+			if ext.IsPrivate do strings.write_string(b, "private ")
+			strings.write_string(b, "extension")
+			write_info_tparams(b, ext.TypeParams, ext.TypeBounds, alias_to_pkg, arena)
+			strings.write_string(b, " (")
+			write_info_params(b, []ast.StParam{ext.SelfParam}, alias_to_pkg, arena)
+			strings.write_string(b, ")\n")
+			for m in ext.Methods {
+				write_info_method_sig(b, "      ", m, alias_to_pkg, arena)
+			}
 		}
 	}
 }

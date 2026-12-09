@@ -304,10 +304,7 @@ alloc_priority_queue_obj :: proc(
 
 pq_compare :: proc(vm: ^VM, pq: ^heap.PriorityQueue, a, b: types.Data, allocator: mem.Allocator) -> (int, bool) {
 	if pq.has_comparator {
-		call_args := [2]types.Data{a, b}
-		res, ok_c := eval_callable_sync(vm, pq.comparator, call_args[:], allocator)
-		if !ok_c do return 0, false
-		return int(utils.to_int(res.value)), true
+		return eval_ordering_compare(vm, pq.comparator, a, b, allocator)
 	}
 	c := compare_data_natural(vm, a, b, allocator)
 	if pq.reverse_ord {

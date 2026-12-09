@@ -27,6 +27,8 @@ dispatch_builtin_module_call_value :: proc(
 		return handle_collection_module_invoke(vm, tag, "apply", arity, allocator), true
 	case "Deque#Module", "PriorityQueue#Module":
 		return handle_queues_module_invoke(vm, tag, "apply", arity, allocator), true
+	case "Iterator#Module":
+		return handle_iterator_module_invoke(vm, "apply", arity, allocator), true
 	case "StringBuilder#Module":
 		return handle_string_builder_module_invoke(vm, "apply", arity, allocator), true
 	case "Regex#Module":
@@ -52,6 +54,10 @@ dispatch_builtin_module_get_member :: proc(
 		return handle_collection_module_get_member(vm, tag, member), true
 	case "Deque#Module", "PriorityQueue#Module":
 		return handle_queues_module_get_member(vm, tag, member), true
+	case "Iterator#Module":
+		return handle_iterator_module_get_member(vm, member), true
+	case "Ordering#Module":
+		return handle_ordering_module_get_member(vm, member), true
 	case "StringBuilder#Module":
 		return handle_string_builder_module_get_member(vm, member), true
 	case "Regex#Module":
@@ -105,6 +111,10 @@ dispatch_builtin_module_invoke :: proc(
 		return handle_collection_module_invoke(vm, tag, method_name, arity, allocator), true
 	case "Deque#Module", "PriorityQueue#Module":
 		return handle_queues_module_invoke(vm, tag, method_name, arity, allocator), true
+	case "Iterator#Module":
+		return handle_iterator_module_invoke(vm, method_name, arity, allocator), true
+	case "Ordering#Module":
+		return handle_ordering_module_invoke(vm, method_name, arity, allocator), true
 	case "StringBuilder#Module":
 		return handle_string_builder_module_invoke(vm, method_name, arity, allocator), true
 	case "Regex#Module":
@@ -112,6 +122,16 @@ dispatch_builtin_module_invoke :: proc(
 	case "Path#Module":
 		return handle_path_module_invoke(vm, method_name, arity, allocator), true
 	case "Fs#Module":
+		if arity == 1 && (method_name == "lines" || method_name == "walkDirIter") {
+			path_arg := pop(vm, allocator)
+			_ = pop(vm, allocator)
+			pstr := utils.to_string(path_arg.value)
+			res := open_fs_lines_iterator(vm, pstr, allocator) if method_name == "lines" else open_fs_walk_dir_iterator(vm, pstr, allocator)
+			if !vm.comptime_aborted {
+				push(vm, res)
+			}
+			return false, true
+		}
 		return handle_fs_module_invoke(vm, method_name, arity, allocator), true
 	case "Sys#Module":
 		return handle_sys_module_invoke(vm, method_name, arity, allocator), true
@@ -226,6 +246,9 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		push(vm, deque_get(x, idx))
 		return false
 	case ^heap.Variant:
+		if is_ordering_instance_tag(x.tag) {
+			return handle_ordering_instance_invoke(vm, callee, "apply", arity, allocator)
+		}
 		if jumped, handled := dispatch_builtin_module_call_value(vm, x.tag, arity, allocator); handled {
 			return jumped
 		}
@@ -288,6 +311,8 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 			return expected == "File" || expected == "FileHandle"
 		case ^heap.ChildProcess:
 			return expected == "ChildProcess"
+		case ^heap.Iterator:
+			return expected == "Iterator" || expected == "View"
 		case ^heap.Map:
 			if expected == "MutableMap" do return x.is_mutable
 			return expected == "Map"
@@ -306,6 +331,9 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 			_, ok_s := vm.methods[impl_short]
 			return ok_s
 		case ^heap.Variant:
+			if is_ordering_instance_tag(x.tag) {
+				return expected == "Ordering"
+			}
 			if x.tag == "$Tuple" {
 				return expected == "Tuple"
 			}
@@ -396,12 +424,35 @@ convert_primitive_member :: proc(vm: ^VM, receiver: types.Data, member: string, 
 		case nil, f64, bool, string, types.ref:
 			return types.Data{}, false
 		}
+	case "abs":
+		switch v in receiver.value {
+		case i64:  return types.data(-v if v < 0 else v, nil), true
+		case f64:  return types.data(-v if v < 0.0 else v, nil), true
+		case nil, rune, bool, string, types.ref:
+			return types.Data{}, false
+		}
+	case "sign", "signum":
+		switch v in receiver.value {
+		case i64:
+			s: i64 = -1 if v < 0 else (1 if v > 0 else 0)
+			return types.data(s, nil), true
+		case f64:
+			s: f64 = -1.0 if v < 0.0 else (1.0 if v > 0.0 else 0.0)
+			return types.data(s, nil), true
+		case nil, rune, bool, string, types.ref:
+			return types.Data{}, false
+		}
 	}
 	return types.Data{}, false
 }
 
 handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocator: mem.Allocator) -> bool {
 	if types.is_unboxed_option(receiver.kind) {
+		if member == "iterator" || member == "view" {
+			it_r, _ := to_iterator_data(vm, receiver, allocator)
+			push(vm, it_r)
+			return false
+		}
 		_, is_some, payload := inspect_option_data(vm, receiver)
 		if oval, ok_o := eval_option_property(vm, is_some, payload, member, allocator); ok_o {
 			push(vm, oval)
@@ -415,6 +466,11 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 		vm_fatal_exit(vm)
 	}
 	if types.is_unboxed_result(receiver.kind) {
+		if member == "iterator" || member == "view" {
+			it_r, _ := to_iterator_data(vm, receiver, allocator)
+			push(vm, it_r)
+			return false
+		}
 		_, is_ok, payload := inspect_result_data(vm, receiver)
 		if rval, ok_r := eval_result_property(vm, receiver, is_ok, payload, member, allocator); ok_r {
 			push(vm, rval)
@@ -457,6 +513,12 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 		case "toString":
 			push(vm, receiver)
 			return false
+		case "iterator", "view", "charsIter":
+			push(vm, make_string_chars_iterator(vm, receiver))
+			return false
+		case "linesIter":
+			push(vm, make_string_lines_iterator(vm, receiver))
+			return false
 		}
 		if sprop, ok_sp := eval_string_extra_property(vm, s, member, allocator); ok_sp {
 			push(vm, sprop)
@@ -469,7 +531,24 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 		ref := i64(receiver.value.(types.ref))
 		obj, exists := heap_lookup(vm, ref)
 		assert_msg(exists, "GetMember invalid heap reference", vm, allocator)
+		if (member == "iterator" || member == "view") {
+			if _, is_st := obj.(^heap.Struct); !is_st {
+				if it_r, ok_it := to_iterator_data(vm, receiver, allocator); ok_it {
+					push(vm, it_r)
+					return false
+				}
+			}
+		}
 		#partial switch x in obj {
+		case ^heap.Iterator:
+			if val_it, ok_it := eval_iterator_property(vm, receiver, member, allocator); ok_it {
+				if !vm.comptime_aborted && !vm.test_failed {
+					push(vm, val_it)
+				}
+				return false
+			}
+			fmt.eprintfln("Unknown Iterator member: %s", member)
+			vm_fatal_exit(vm)
 		case ^heap.List:
 			if member == "toString" {
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
@@ -561,6 +640,10 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			fmt.eprintfln("Unknown Regex member: %s", member)
 			vm_fatal_exit(vm)
 		case ^heap.FileHandle:
+			if member == "lines" || member == "linesIterator" {
+				push(vm, make_file_lines_iterator(vm, receiver, false))
+				return false
+			}
 			if val_fh, ok_fh := eval_file_property(vm, receiver, x, member, allocator); ok_fh {
 				push(vm, val_fh)
 				return false
@@ -598,6 +681,9 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			fmt.eprintfln("Unknown member '%s' on %s", member, x.type_name)
 			vm_fatal_exit(vm)
 		case ^heap.Variant:
+			if is_ordering_instance_tag(x.tag) {
+				return handle_ordering_instance_get_member(vm, receiver, member)
+			}
 			if len(x.tag) > 7 && x.tag[len(x.tag) - 1] == 'e' && strings.has_suffix(x.tag, "#Module") {
 				if jumped, handled := dispatch_builtin_module_get_member(vm, x.tag, member, allocator); handled {
 					return jumped
@@ -693,10 +779,22 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 	receiver := vm.stack[rec_idx]
 
 	if types.is_unboxed_option(receiver.kind) {
+		if arity == 0 && (method_name == "iterator" || method_name == "view") {
+			_ = pop(vm, allocator)
+			it_r, _ := to_iterator_data(vm, receiver, allocator)
+			push(vm, it_r)
+			return false
+		}
 		_, is_some, payload := inspect_option_data(vm, receiver)
 		return handle_option_invoke_method(vm, receiver, is_some, payload, method_name, arity, allocator)
 	}
 	if types.is_unboxed_result(receiver.kind) {
+		if arity == 0 && (method_name == "iterator" || method_name == "view") {
+			_ = pop(vm, allocator)
+			it_r, _ := to_iterator_data(vm, receiver, allocator)
+			push(vm, it_r)
+			return false
+		}
 		_, is_ok, payload := inspect_result_data(vm, receiver)
 		return handle_result_invoke_method(vm, receiver, is_ok, payload, method_name, arity, allocator)
 	}
@@ -719,6 +817,13 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 					vm.pc = pc_addr
 					return true
 				}
+				if method_name == "iterator" || method_name == "view" {
+					if it_r, ok_it := to_iterator_data(vm, receiver, allocator); ok_it {
+						_ = pop(vm, allocator)
+						push(vm, it_r)
+						return false
+					}
+				}
 				if method_name == "toString" {
 					_ = pop(vm, allocator)
 					push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
@@ -740,6 +845,9 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			vm_fatal_exit(vm)
 
 		case ^heap.Variant:
+			if is_ordering_instance_tag(x.tag) {
+				return handle_ordering_instance_invoke(vm, receiver, method_name, arity, allocator)
+			}
 			// Fast-path `#Module` / `IO#` singletons with a 1-byte suffix/prefix check
 			if len(x.tag) > 7 && x.tag[len(x.tag) - 1] == 'e' && strings.has_suffix(x.tag, "#Module") {
 				if jumped, handled := dispatch_builtin_module_invoke(vm, x.tag, method_name, arity, allocator); handled {
@@ -750,10 +858,22 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				return handle_io_invoke_method(vm, x, method_name, arity, allocator)
 			}
 			if is_res, is_ok := is_result_variant(x.tag); is_res {
+				if arity == 0 && (method_name == "iterator" || method_name == "view") {
+					_ = pop(vm, allocator)
+					it_r, _ := to_iterator_data(vm, receiver, allocator)
+					push(vm, it_r)
+					return false
+				}
 				payload := x.fields[0] if len(x.fields) == 1 else types.Data{}
 				return handle_result_invoke_method(vm, receiver, is_ok, payload, method_name, arity, allocator)
 			}
 			if is_opt, is_some := is_option_variant(x.tag); is_opt {
+				if arity == 0 && (method_name == "iterator" || method_name == "view") {
+					_ = pop(vm, allocator)
+					it_r, _ := to_iterator_data(vm, receiver, allocator)
+					push(vm, it_r)
+					return false
+				}
 				payload := x.fields[0] if is_some && len(x.fields) == 1 else types.Data{}
 				return handle_option_invoke_method(vm, receiver, is_some, payload, method_name, arity, allocator)
 			}
@@ -786,6 +906,29 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			fmt.eprintfln("Unknown Variant method '%s' on %s", method_name, x.tag)
 			vm_fatal_exit(vm)
 
+		case ^heap.Iterator:
+			return handle_iterator_invoke_method(vm, receiver, method_name, arity, allocator)
+
+		case ^heap.List, ^heap.Array, ^heap.Bytes, ^heap.ArrayBuffer, ^heap.Map, ^heap.Set, ^heap.Deque:
+			if arity == 0 && (method_name == "iterator" || method_name == "view") {
+				_ = pop(vm, allocator)
+				it_r, _ := to_iterator_data(vm, receiver, allocator)
+				push(vm, it_r)
+				return false
+			}
+			if arity == 1 && method_name == "concat" {
+				rhs_arg := pop(vm, allocator)
+				_ = pop(vm, allocator)
+				if cres, ok_c := try_eval_universal_concat(vm, receiver, rhs_arg, allocator); ok_c {
+					if !vm.comptime_aborted && !vm.test_failed {
+						push(vm, cres)
+					}
+					return false
+				}
+			}
+		}
+
+		#partial switch x in obj {
 		case ^heap.List:
 			args_buf: [8]types.Data
 			_, args := pop_call_args(vm, arity, &args_buf, allocator)
@@ -847,6 +990,11 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			return handle_regex_invoke_method(vm, receiver, x, method_name, arity, allocator)
 
 		case ^heap.FileHandle:
+			if arity == 0 && (method_name == "lines" || method_name == "linesIterator") {
+				_ = pop(vm, allocator)
+				push(vm, make_file_lines_iterator(vm, receiver, false))
+				return false
+			}
 			return handle_file_invoke_method(vm, receiver, x, method_name, arity, allocator)
 
 		case ^heap.ChildProcess:
@@ -880,6 +1028,19 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 	}
 
 	if rec.kind == string {
+		if arity == 0 && (method_name == "iterator" || method_name == "view" || method_name == "charsIter") {
+			push(vm, make_string_chars_iterator(vm, rec))
+			return false
+		}
+		if arity == 0 && method_name == "linesIter" {
+			push(vm, make_string_lines_iterator(vm, rec))
+			return false
+		}
+		if arity == 1 && method_name == "concat" {
+			cres, _ := try_eval_universal_concat(vm, rec, args[0], allocator)
+			push(vm, cres)
+			return false
+		}
 		s := utils.to_string(rec.value)
 		if method_name == "charAt" && arity == 1 {
 			idx := int(utils.to_int(args[0].value))

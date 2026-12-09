@@ -543,6 +543,11 @@ invoke_extra_seq_method :: proc(
 			perm := stable_sort_indices(&ctx)
 			if ctx.failed do return types.Data{}, false
 			return wrap_seq_slice(vm, permute_elems(elems, perm, allocator), kind), true
+		case "sorted":
+			ctx := SortCtx{vm = vm, allocator = allocator, elems = elems, less_fn = args[0], use_ord = true}
+			perm := stable_sort_indices(&ctx)
+			if ctx.failed do return types.Data{}, false
+			return wrap_seq_slice(vm, permute_elems(elems, perm, allocator), kind), true
 		case "takeRight":
 			n := clamp(int(utils.to_int(args[0].value)), 0, len(elems))
 			return wrap_seq_slice(vm, elems[len(elems) - n:], kind), true
@@ -669,14 +674,23 @@ SortCtx :: struct {
 	allocator: mem.Allocator,
 	elems:     []types.Data,
 	keys:      []types.Data, // `sortBy` keys (natural order); nil otherwise
-	less_fn:   types.Data,   // `sortWith` comparator `(a, b) => a < b`
+	less_fn:   types.Data,   // `sortWith` comparator `(a, b) => a < b` or `Ordering`
 	use_fn:    bool,
+	use_ord:   bool,
 	failed:    bool,
 }
 
 // True when element `a` must be ordered strictly before element `b`.
 sort_ctx_less :: proc(ctx: ^SortCtx, a, b: int) -> bool {
 	if ctx.failed do return false
+	if ctx.use_ord {
+		cmp, ok := eval_ordering_compare(ctx.vm, ctx.less_fn, ctx.elems[a], ctx.elems[b], ctx.allocator)
+		if !ok {
+			ctx.failed = true
+			return false
+		}
+		return cmp < 0
+	}
 	if ctx.use_fn {
 		call_args := [2]types.Data{ctx.elems[a], ctx.elems[b]}
 		res, ok := eval_callable_sync(ctx.vm, ctx.less_fn, call_args[:], ctx.allocator)

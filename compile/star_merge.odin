@@ -233,6 +233,11 @@ collect_stub_decl_names :: proc(stubs: []string, arena: mem.Allocator) -> (names
 				add_sym(&names, &seen, d.Name)
 			case ast.StFieldDecl:
 				add_sym(&names, &seen, d.Name)
+			case ast.StExtensionDecl:
+				recv_str := format_st_type(d.SelfParam.Type, arena, "*", false)
+				for m in d.Methods {
+					add_sym(&names, &seen, fmt.aprintf("ext#%s#%s", recv_str, m.Name, allocator = arena))
+				}
 			}
 		}
 	}

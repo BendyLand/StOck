@@ -158,6 +158,7 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 		type_alias_decls    = make(map[string]ast.StTypeAliasDecl, allocator = arena),
 		top_funcs           = make(map[string]ast.StMethodDecl, allocator = arena),
 		top_vars            = make(map[string]ast.StFieldDecl, allocator = arena),
+		ext_methods         = make(map[string][dynamic]RegisteredExtensionMethod, allocator = arena),
 		decl_sites          = make(map[string]DeclSiteInfo, allocator = arena),
 		comptime_vars       = make(map[string]int, allocator = arena),
 		comptime_obj_fields = make(map[string]int, allocator = arena),
@@ -172,6 +173,8 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 	object_order := make([dynamic]ObjectInitItem, 0, arena)
 	emitted_top_funcs := make(map[string]bool, allocator = arena)
 	relocated_star_libs := make(map[string]RelocatedStarState, allocator = arena)
+	pkg_ext_counters := make(map[string]int, allocator = arena)
+	unit_ext_qkeys := make(map[string][dynamic]string, allocator = arena)
 	has_root_top_expr := false
 
 	// Pass 1: Register declarations across all packages in topological order
@@ -272,11 +275,86 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 						c.decl_sites[q] = site
 						if d.IsPrivate do c.private_syms[q] = true
 					}
+				case ast.StExtensionDecl:
+					for m in d.Methods {
+						ext_idx := pkg_ext_counters[unit.id]
+						pkg_ext_counters[unit.id] = ext_idx + 1
+						raw_fn := fmt.aprintf("__ext$%d$%s", ext_idx, m.Name, allocator = arena)
+						q := pkg_qual(unit.id, raw_fn, arena)
+
+						comb_tp := make([dynamic]string, 0, len(d.TypeParams) + len(m.TypeParams), arena)
+						for tp in d.TypeParams do append(&comb_tp, tp)
+						for tp in m.TypeParams {
+							already := false
+							for ex_tp in comb_tp {
+								if ex_tp == tp {
+									already = true
+									break
+								}
+							}
+							if !already do append(&comb_tp, tp)
+						}
+
+						comb_tb := make([dynamic]ast.StTypeBound, 0, len(d.TypeBounds) + len(m.TypeBounds), arena)
+						for tb in d.TypeBounds do append(&comb_tb, tb)
+						for tb in m.TypeBounds do append(&comb_tb, tb)
+
+						comb_params := make([]ast.StParam, 1 + len(m.Params), arena)
+						comb_params[0] = d.SelfParam
+						for mp, pi in m.Params {
+							comb_params[1 + pi] = mp
+						}
+
+						is_priv := d.IsPrivate || m.IsPrivate
+						synth_md := m
+						synth_md.Name = raw_fn
+						synth_md.IsPrivate = is_priv
+						synth_md.TypeParams = comb_tp[:]
+						synth_md.TypeBounds = comb_tb[:]
+						synth_md.Params = comb_params
+
+						c.top_funcs[q] = synth_md
+						c.decl_sites[q] = site
+						if is_priv do c.private_syms[q] = true
+
+						u_list := unit_ext_qkeys[unit.id]
+						if u_list == nil {
+							u_list = make([dynamic]string, 0, arena)
+						}
+						append(&u_list, q)
+						unit_ext_qkeys[unit.id] = u_list
+
+						m_list := c.ext_methods[m.Name]
+						if m_list == nil {
+							m_list = make([dynamic]RegisteredExtensionMethod, 0, arena)
+						}
+						append(&m_list, RegisteredExtensionMethod{
+							func_qkey   = q,
+							func_label  = fmt.aprintf("top$%s", q, allocator = arena),
+							ext_tparams = d.TypeParams,
+							ext_tbounds = d.TypeBounds,
+							self_param  = d.SelfParam,
+							recv_head   = "*",
+							method      = m,
+							is_private  = is_priv,
+							site        = site,
+						})
+						c.ext_methods[m.Name] = m_list
+						c.ext_counter += 1
+					}
 				case ast.StTopExpr:
 					if unit.is_root do has_root_top_expr = true
 				}
 			}
 		}
+	}
+
+	// Resolve canonical receiver heads for all registered extension methods now that all types/aliases are registered
+	for mname, &mlist in c.ext_methods {
+		for &ext in mlist {
+			ext.recv_head = canonical_extension_head(&c, ext.site.pkg_id, ext.site.file_imports, ext.self_param.Type, ext.ext_tparams)
+		}
+		_ = mname
 	}
 
 	// Stage 1: Link precompiled `.star` libraries and emit all classes, objects, enum methods, trait defaults, and pure helper `def`s
@@ -309,6 +387,16 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 						emit_top_method(&c, q, d, unit.id, fp, &lf.imports)
 						emitted_top_funcs[q] = true
 					}
+				}
+			}
+		}
+		if ext_qs, has_exts := unit_ext_qkeys[unit.id]; has_exts {
+			for eq in ext_qs {
+				smd := c.top_funcs[eq]
+				es := c.decl_sites[eq]
+				if !method_uses_pkg_vars(&c, unit.id, smd) {
+					emit_top_method(&c, eq, smd, es.pkg_id, es.filepath, es.file_imports)
+					emitted_top_funcs[eq] = true
 				}
 			}
 		}
@@ -399,6 +487,21 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 						emitted_top_funcs[q] = true
 						drain_pending_lambdas_to_defs(&c)
 					}
+				}
+			}
+		}
+		if ext_qs, has_exts := unit_ext_qkeys[unit.id]; has_exts {
+			for eq in ext_qs {
+				if !emitted_top_funcs[eq] {
+					smd := c.top_funcs[eq]
+					es := c.decl_sites[eq]
+					fn_em := make_sub_emitter(&c)
+					c.emitter = fn_em
+					emit_top_method(&c, eq, smd, es.pkg_id, es.filepath, es.file_imports)
+					c.emitter = b
+					append_emitter_to_code_defs(&c, fn_em)
+					emitted_top_funcs[eq] = true
+					drain_pending_lambdas_to_defs(&c)
 				}
 			}
 		}

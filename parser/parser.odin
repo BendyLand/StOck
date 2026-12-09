@@ -308,29 +308,40 @@ parse_import_decls :: proc(p: ^Parser, imports: ^[dynamic]ast.StImportDecl) {
 }
 
 parse_type_params :: proc(p: ^Parser) -> []string {
+	tparams, _ := parse_type_params_with_bounds(p)
+	return tparams
+}
+
+parse_type_params_with_bounds :: proc(p: ^Parser) -> ([]string, []ast.StTypeBound) {
 	if !match(p, .LBracket) {
-		return nil
+		return nil, nil
 	}
 	tparams := make([dynamic]string, 0, p.arena)
+	tbounds := make([dynamic]ast.StTypeBound, 0, p.arena)
 	if !check(p, .RBracket) {
 		for {
 			// Optional variance `+T` / `-T`
 			_ = match(p, .Plus, .Minus)
 			tp := consume(p, .Ident, "Expected type parameter name").lexeme
-			// Optional upper/context bound `: Bound` or `<: Bound`
-			if check(p, .Lt) && peek_offset(p, 1).kind == .Colon {
+			// Optional upper/context bound `<: Bound` or `: ContextBound`
+			if match(p, .Subtype) {
+				bt := parse_type(p)
+				append(&tbounds, ast.StTypeBound{Param = tp, Bound = bt})
+			} else if check(p, .Lt) && peek_offset(p, 1).kind == .Colon {
 				advance(p)
 				advance(p)
-				_ = parse_type(p)
+				bt := parse_type(p)
+				append(&tbounds, ast.StTypeBound{Param = tp, Bound = bt})
 			} else if match(p, .Colon) {
-				_ = parse_type(p)
+				bt := parse_type(p)
+				append(&tbounds, ast.StTypeBound{Param = tp, Bound = bt})
 			}
 			append(&tparams, tp)
 			if !match(p, .Comma) do break
 		}
 	}
 	consume(p, .RBracket, "Expected ']' after type parameters")
-	return tparams[:]
+	return tparams[:], tbounds[:]
 }
 
 parse_extends_parent_name :: proc(p: ^Parser) -> string {
@@ -436,6 +447,10 @@ parse_top_decl :: proc(p: ^Parser) -> ast.StTopDecl {
 		ta := parse_type_alias_decl(p, is_private)
 		ta.Span.start = min(ta.Span.start, decl_start)
 		return ta
+	case .KwExtension:
+		ext := parse_extension_decl(p, is_private)
+		ext.Span.start = min(ext.Span.start, decl_start)
+		return ext
 	case .KwDef:
 		md := parse_method_decl(p, is_private, is_override, is_main, false, is_test, test_label)
 		md.Span.start = min(md.Span.start, decl_start)
@@ -454,16 +469,50 @@ parse_type_alias_decl :: proc(p: ^Parser, is_private: bool) -> ast.StTypeAliasDe
 	consume(p, .KwType, "Expected 'type'")
 	name_tok := consume(p, .Ident, "Expected type alias name")
 	ns := tok_span(name_tok)
-	tparams := parse_type_params(p)
+	tparams, tbounds := parse_type_params_with_bounds(p)
 	consume(p, .Eq, "Expected '=' in type alias declaration")
 	target := parse_type(p)
 	return ast.StTypeAliasDecl {
 		Name       = name_tok.lexeme,
 		IsPrivate  = is_private,
 		TypeParams = tparams,
+		TypeBounds = tbounds,
 		Target     = target,
 		NameSpan   = ns,
 		Span       = decl_full_span(p, start_byte, ns),
+	}
+}
+
+parse_extension_decl :: proc(p: ^Parser, is_private: bool) -> ast.StExtensionDecl {
+	start_byte := peek(p).byte_offset
+	consume(p, .KwExtension, "Expected 'extension'")
+	tparams, tbounds := parse_type_params_with_bounds(p)
+	consume(p, .LParen, "Expected '(' for extension receiver parameter")
+	self_param := parse_param(p, false)
+	consume(p, .RParen, "Expected ')' after extension receiver parameter")
+
+	fields := make([dynamic]ast.StFieldDecl, 0, p.arena)
+	aux_ctors := make([dynamic]ast.StMethodDecl, 0, p.arena)
+	methods := make([dynamic]ast.StMethodDecl, 0, p.arena)
+
+	if match(p, .Colon) {
+		parse_member_suite(p, &fields, &aux_ctors, &methods, false, false)
+	} else if match(p, .LBrace) {
+		parse_member_brace_suite(p, &fields, &aux_ctors, &methods, false, false)
+	} else {
+		skip_newlines(p)
+		m_priv := match(p, .KwPrivate)
+		m_over := match(p, .KwOverride)
+		append(&methods, parse_method_decl(p, m_priv, m_over, false, false))
+	}
+
+	return ast.StExtensionDecl {
+		IsPrivate  = is_private,
+		TypeParams = tparams,
+		TypeBounds = tbounds,
+		SelfParam  = self_param,
+		Methods    = methods[:],
+		Span       = decl_full_span(p, start_byte, self_param.NameSpan),
 	}
 }
 
@@ -472,7 +521,7 @@ parse_class_decl :: proc(p: ^Parser, is_case: bool) -> ast.StClassDecl {
 	consume(p, .KwClass, "Expected 'class'")
 	name_tok := consume(p, .Ident, "Expected class name")
 	ns := tok_span(name_tok)
-	tparams := parse_type_params(p)
+	tparams, tbounds := parse_type_params_with_bounds(p)
 
 	had_parens := false
 	params := make([dynamic]ast.StParam, 0, p.arena)
@@ -508,6 +557,7 @@ parse_class_decl :: proc(p: ^Parser, is_case: bool) -> ast.StClassDecl {
 		IsCase         = is_case,
 		HasPrimaryCtor = had_parens || len(aux_ctors) == 0,
 		TypeParams     = tparams,
+		TypeBounds     = tbounds,
 		Extends        = extends_list,
 		Params         = params[:],
 		Fields         = fields[:],
@@ -523,7 +573,7 @@ parse_trait_decl :: proc(p: ^Parser) -> ast.StTraitDecl {
 	consume(p, .KwTrait, "Expected 'trait'")
 	name_tok := consume(p, .Ident, "Expected trait name")
 	ns := tok_span(name_tok)
-	tparams := parse_type_params(p)
+	tparams, tbounds := parse_type_params_with_bounds(p)
 	extends_list := parse_extends_clause(p)
 
 	fields := make([dynamic]ast.StFieldDecl, 0, p.arena)
@@ -539,6 +589,7 @@ parse_trait_decl :: proc(p: ^Parser) -> ast.StTraitDecl {
 	return ast.StTraitDecl {
 		Name       = name_tok.lexeme,
 		TypeParams = tparams,
+		TypeBounds = tbounds,
 		Extends    = extends_list,
 		Fields     = fields[:],
 		Methods    = methods[:],
@@ -665,7 +716,7 @@ parse_enum_decl :: proc(p: ^Parser) -> ast.StEnumDecl {
 	consume(p, .KwEnum, "Expected 'enum'")
 	name_tok := consume(p, .Ident, "Expected enum name")
 	ns := tok_span(name_tok)
-	tparams := parse_type_params(p)
+	tparams, tbounds := parse_type_params_with_bounds(p)
 	extends_list := parse_extends_clause(p)
 	consume(p, .Colon, "Expected ':' after enum header")
 
@@ -679,6 +730,7 @@ parse_enum_decl :: proc(p: ^Parser) -> ast.StEnumDecl {
 		return ast.StEnumDecl{
 			Name       = name_tok.lexeme,
 			TypeParams = tparams,
+			TypeBounds = tbounds,
 			Extends    = extends_list,
 			NameSpan   = ns,
 			Span       = decl_full_span(p, start_byte, ns),
@@ -738,6 +790,7 @@ parse_enum_decl :: proc(p: ^Parser) -> ast.StEnumDecl {
 	return ast.StEnumDecl {
 		Name       = name_tok.lexeme,
 		TypeParams = tparams,
+		TypeBounds = tbounds,
 		Extends    = extends_list,
 		Cases      = cases[:],
 		Fields     = fields[:],
@@ -853,6 +906,14 @@ parse_field_decl :: proc(p: ^Parser, is_private: bool, allow_uninitialized: bool
 	}
 }
 
+is_operator_method_token :: proc(kind: tok.TokenKind) -> bool {
+	#partial switch kind {
+	case .RightArrow, .CustomOp, .Plus, .Minus, .Star, .Slash, .Percent:
+		return true
+	}
+	return false
+}
+
 parse_method_decl :: proc(
 	p: ^Parser,
 	is_private: bool,
@@ -864,9 +925,14 @@ parse_method_decl :: proc(
 ) -> ast.StMethodDecl {
 	start_byte := peek(p).byte_offset
 	consume(p, .KwDef, "Expected 'def'")
-	name_tok := consume(p, .Ident, "Expected method/function name")
+	name_tok: tok.Token
+	if is_operator_method_token(peek(p).kind) {
+		name_tok = advance(p)
+	} else {
+		name_tok = consume(p, .Ident, "Expected method/function name")
+	}
 	ns := tok_span(name_tok)
-	tparams := parse_type_params(p)
+	tparams, tbounds := parse_type_params_with_bounds(p)
 	has_parens := false
 	params := make([dynamic]ast.StParam, 0, p.arena)
 	if match(p, .LParen) {
@@ -905,6 +971,7 @@ parse_method_decl :: proc(
 		TestLabel  = test_label,
 		HasParens  = has_parens,
 		TypeParams = tparams,
+		TypeBounds = tbounds,
 		Params     = params[:],
 		ReturnType = ret_type,
 		Body       = body,
@@ -995,6 +1062,9 @@ rewrite_placeholders_in_expr :: proc(p: ^Parser, expr: ^ast.StExpr, params: ^[dy
 	case ast.StUnary:
 		opnd := rewrite_placeholders_in_expr(p, e.Operand, params)
 		return ast.box_st_expr(ast.StUnary{Op = e.Op, Operand = opnd}, p.arena)
+	case ast.StTry:
+		opnd := rewrite_placeholders_in_expr(p, e.Operand, params)
+		return ast.box_st_expr(ast.StTry{Operand = opnd}, p.arena)
 	case ast.StBinary:
 		l := rewrite_placeholders_in_expr(p, e.Left, params)
 		r := rewrite_placeholders_in_expr(p, e.Right, params)
@@ -1602,11 +1672,66 @@ parse_st_equality :: proc(p: ^Parser) -> ^ast.StExpr {
 }
 
 parse_st_comparison :: proc(p: ^Parser) -> ^ast.StExpr {
-	expr := parse_st_range(p)
+	expr := parse_st_infix(p)
 	for match(p, .Lt, .Le, .Gt, .Ge) {
 		op := previous(p).lexeme
-		right := parse_st_range(p)
+		right := parse_st_infix(p)
 		expr = ast.box_st_expr(ast.StBinary{Op = op, Left = expr, Right = right}, p.arena)
+	}
+	return expr
+}
+
+can_start_same_line_infix_rhs :: proc(t: tok.Token, op_line: int) -> bool {
+	if t.line != op_line do return false
+	#partial switch t.kind {
+	case .Ident, .IntLit, .FloatLit, .StringLit, .CharLit,
+	     .KwTrue, .KwFalse, .KwNull, .KwNil, .KwNew,
+	     .LParen, .Minus, .Bang, .Tilde:
+		return true
+	}
+	return false
+}
+
+// Pair builder `->`, custom symbolic operators (`++`, `**`, `|>`, `~>`, `<->`),
+// and same-line Scala-style alphanumeric infix method calls (`a dot b` -> `a.dot(b)`).
+parse_st_infix :: proc(p: ^Parser) -> ^ast.StExpr {
+	expr := parse_st_range(p)
+	for {
+		if match(p, .RightArrow) {
+			op := previous(p).lexeme
+			right := parse_st_range(p)
+			expr = ast.box_st_expr(ast.StBinary{Op = op, Left = expr, Right = right}, p.arena)
+		} else if check(p, .CustomOp) && peek(p).lexeme != "**" {
+			op := advance(p).lexeme
+			right := parse_st_range(p)
+			expr = ast.box_st_expr(ast.StBinary{Op = op, Left = expr, Right = right}, p.arena)
+		} else if check(p, .Ident) &&
+		          previous(p).kind != .Dedent &&
+		          previous(p).kind != .Newline &&
+		          previous(p).kind != .Indent &&
+		          previous(p).kind != .Semicolon &&
+		          peek(p).line == previous(p).line &&
+		          peek(p).lexeme != "to" &&
+		          peek(p).lexeme != "until" &&
+		          peek(p).lexeme != "by" &&
+		          peek(p).lexeme != "as" &&
+		          can_start_same_line_infix_rhs(peek_offset(p, 1), peek(p).line) {
+			op_tok := advance(p)
+			rhs := parse_st_range(p)
+			mem_expr := ast.box_st_expr(ast.StMember{
+				Object     = expr,
+				Member     = op_tok.lexeme,
+				MemberSpan = tok_span(op_tok),
+			}, p.arena)
+			args := make([]^ast.StExpr, 1, p.arena)
+			args[0] = rhs
+			expr = ast.box_st_expr(ast.StCall{
+				Callee = mem_expr,
+				Args   = args,
+			}, p.arena)
+		} else {
+			break
+		}
 	}
 	return expr
 }
@@ -1678,7 +1803,19 @@ parse_st_unary :: proc(p: ^Parser) -> ^ast.StExpr {
 		operand := parse_st_unary(p)
 		return ast.box_st_expr(ast.StUnary{Op = op, Operand = operand}, p.arena)
 	}
-	return parse_st_postfix(p)
+	return parse_st_pow(p)
+}
+
+// Right-associative power operator `**` (binds tighter than `*`/`+` and looser than postfix;
+// right-hand side allows unary minus so `2.0 ** -3.0` works without parens).
+parse_st_pow :: proc(p: ^Parser) -> ^ast.StExpr {
+	expr := parse_st_postfix(p)
+	if check(p, .CustomOp) && peek(p).lexeme == "**" {
+		advance(p)
+		rhs := parse_st_unary(p)
+		return ast.box_st_expr(ast.StBinary{Op = "**", Left = expr, Right = rhs}, p.arena)
+	}
+	return expr
 }
 
 parse_call_arguments :: proc(p: ^Parser, callee: ^ast.StExpr, targs: []^ast.StType) -> ^ast.StExpr {
@@ -1745,6 +1882,9 @@ parse_st_postfix :: proc(p: ^Parser) -> ^ast.StExpr {
 			if match(p, .KwMatch) {
 				mt := previous(p)
 				expr = ast.box_st_expr(ast.StMember{Object = expr, Member = "match", MemberSpan = tok_span(mt)}, p.arena)
+			} else if is_operator_method_token(peek(p).kind) && (!tok.is_diagnostic_capture_mode() || same_or_indented_member) {
+				mt := advance(p)
+				expr = ast.box_st_expr(ast.StMember{Object = expr, Member = mt.lexeme, MemberSpan = tok_span(mt)}, p.arena)
 			} else if check(p, .Ident) && (!tok.is_diagnostic_capture_mode() || same_or_indented_member) {
 				mt := advance(p)
 				expr = ast.box_st_expr(ast.StMember{Object = expr, Member = mt.lexeme, MemberSpan = tok_span(mt)}, p.arena)
@@ -1784,6 +1924,8 @@ parse_st_postfix :: proc(p: ^Parser) -> ^ast.StExpr {
 			args := make([]^ast.StExpr, 1, p.arena)
 			args[0] = arg
 			expr = ast.box_st_expr(ast.StCall{Callee = expr, Args = args}, p.arena)
+		} else if match(p, .Question) {
+			expr = ast.box_st_expr(ast.StTry{Operand = expr}, p.arena)
 		} else {
 			break
 		}

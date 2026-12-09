@@ -309,6 +309,21 @@ handle_document_symbol :: proc(s: ^LspServer, id: RpcId, params: json.Object, al
 		case ast.StFieldDecl:
 			if fn, ok_f := build_field_doc_symbol(d, true, alloc); ok_f do append(&nodes, fn)
 
+		case ast.StExtensionDecl:
+			kids := make([dynamic]DocSymbolNode, 0, len(d.Methods), alloc)
+			for m in d.Methods {
+				if mn, ok_m := build_method_doc_symbol(m, false, false, alloc); ok_m do append(&kids, mn)
+			}
+			recv_t := compile.format_clean_type(d.SelfParam.Type, alloc) if d.SelfParam.Type != nil else "Any"
+			append(&nodes, DocSymbolNode{
+				name      = fmt.aprintf("extension (%s: %s)", d.SelfParam.Name, recv_t, allocator = alloc),
+				detail    = "extension",
+				kind      = LSP_SYM_MODULE,
+				full_span = d.Span,
+				sel_span  = d.SelfParam.NameSpan if d.SelfParam.NameSpan.end > d.SelfParam.NameSpan.start else d.Span,
+				children  = kids[:],
+			})
+
 		case ast.StTopExpr:
 		}
 	}

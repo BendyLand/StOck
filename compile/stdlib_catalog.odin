@@ -51,8 +51,9 @@ PRELUDE_FUNCTIONS := [?]StdMemberInfo{
 	{"Err", true, "(error: E)", "Result[T, E]", "case Err[T, E](error: E): Result[T, E]", "Constructs a failed Result[T, E] wrapping error."},
 	{"List", true, "(elems: T...)", "List[T]", "def List[T](elems: T...): List[T]", "Constructs an immutable linked List[T] from elements."},
 	{"Array", true, "(elems: T...)", "Array[T]", "def Array[T](elems: T...): Array[T]", "Constructs a contiguous mutable Array[T] from elements."},
-	{"Map", true, "(entries: (K, V)...)", "Map[K, V]", "def Map[K, V](entries: (K, V)...): Map[K, V]", "Constructs an immutable structural hash Map[K, V] from key-value pairs."},
+	{"Map", true, "(entries: (K, V)...)", "Map[K, V]", "def Map[K, V](entries: (K, V)...): Map[K, V]", "Constructs an immutable structural hash Map[K, V] from key-value pairs (e.g. Map(\"a\" -> 1))."},
 	{"Set", true, "(elems: T...)", "Set[T]", "def Set[T](elems: T...): Set[T]", "Constructs an immutable structural hash Set[T] from elements."},
+	{"Iterator", true, "(elems: T...)", "Iterator[T]", "def Iterator[T](elems: T...): Iterator[T]", "Constructs a lazy streaming Iterator[T] over elements."},
 }
 
 STDLIB_MODULE_DOCS := [?]StdModuleDoc{
@@ -69,6 +70,9 @@ STDLIB_MODULE_DOCS := [?]StdModuleDoc{
 	{"ArrayBuffer", "std.collections", "object ArrayBuffer", "Growable mutable sequence backed by a contiguous array."},
 	{"Deque", "std.collections", "object Deque", "Double-ended ring-buffer queue supporting O(1) front/back push and pop."},
 	{"PriorityQueue", "std.collections", "object PriorityQueue", "Binary heap priority queue (min-heap, max-heap, or custom comparator)."},
+	{"Iterator", "std.collections", "object Iterator", "Lazy, O(1)-memory streaming iterator sources, combinators, and terminal consumers."},
+	{"View", "std.collections", "object View", "Alias for Iterator — lazy streaming collection view."},
+	{"Ordering", "std.collections", "object Ordering", "Composable comparators (Ordering.by, Ordering.reverse, Ordering.natural) for sorted and PriorityQueue."},
 	{"Map", "std.collections", "object Map", "Immutable structural hash map companion object."},
 	{"MutableMap", "std.collections", "object MutableMap", "Mutable structural hash map companion object."},
 	{"Set", "std.collections", "object Set", "Immutable structural hash set companion object."},
@@ -90,6 +94,7 @@ FS_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"readText", true, "(path: String)", "Result[String, IoError]", "def readText(path: String): Result[String, IoError]", "Reads an entire UTF-8 text file into a String."},
 	{"readBytes", true, "(path: String)", "Result[Bytes, IoError]", "def readBytes(path: String): Result[Bytes, IoError]", "Reads an entire file into a dense Bytes buffer."},
 	{"readLines", true, "(path: String)", "Result[List[String], IoError]", "def readLines(path: String): Result[List[String], IoError]", "Reads all lines of a UTF-8 file into a List[String]."},
+	{"lines", true, "(path: String)", "Result[Iterator[String], IoError]", "def lines(path: String): Result[Iterator[String], IoError]", "Opens a lazy streaming Iterator[String] of lines that auto-closes at EOF."},
 	{"writeString", true, "(path: String, content: String)", "Result[Unit, IoError]", "def writeString(path: String, content: String): Result[Unit, IoError]", "Writes UTF-8 text to path, creating or truncating the file."},
 	{"writeText", true, "(path: String, content: String)", "Result[Unit, IoError]", "def writeText(path: String, content: String): Result[Unit, IoError]", "Writes UTF-8 text to path, creating or truncating the file."},
 	{"writeBytes", true, "(path: String, data: Bytes)", "Result[Unit, IoError]", "def writeBytes(path: String, data: Bytes): Result[Unit, IoError]", "Writes raw Bytes to path, creating or truncating the file."},
@@ -104,6 +109,7 @@ FS_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"stat", true, "(path: String)", "Result[FileStat, IoError]", "def stat(path: String): Result[FileStat, IoError]", "Queries metadata (size, timestamps, file type) for path."},
 	{"listDir", true, "(path: String)", "Result[List[DirEntry], IoError]", "def listDir(path: String): Result[List[DirEntry], IoError]", "Lists entries directly inside directory path."},
 	{"walkDir", true, "(path: String)", "Result[List[String], IoError]", "def walkDir(path: String): Result[List[String], IoError]", "Recursively walks directory path and returns discovered paths."},
+	{"walkDirIter", true, "(path: String)", "Result[Iterator[String], IoError]", "def walkDirIter(path: String): Result[Iterator[String], IoError]", "Lazily streams directory paths depth-first without materializing the full tree."},
 	{"glob", true, "(pattern: String)", "Result[List[String], IoError]", "def glob(pattern: String): Result[List[String], IoError]", "Finds filesystem paths matching a glob pattern."},
 	{"mkdir", true, "(path: String)", "Result[Unit, IoError]", "def mkdir(path: String): Result[Unit, IoError]", "Creates a single directory at path."},
 	{"mkdirAll", true, "(path: String)", "Result[Unit, IoError]", "def mkdirAll(path: String): Result[Unit, IoError]", "Creates path and all missing parent directories."},
@@ -269,6 +275,9 @@ STRING_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"lastIndexOf", true, "(needle: String)", "Int", "def lastIndexOf(needle: String): Int", "Returns last index of needle, or -1 if absent."},
 	{"split", true, "(sep: String)", "List[String]", "def split(sep: String): List[String]", "Splits the string around occurrences of sep."},
 	{"lines", true, "()", "List[String]", "def lines(): List[String]", "Splits the string into lines (handling \\n and \\r\\n)."},
+	{"linesIter", false, "", "Iterator[String]", "def linesIter: Iterator[String]", "Lazily streams lines from this string in O(1) memory."},
+	{"charsIter", false, "", "Iterator[Char]", "def charsIter: Iterator[Char]", "Lazily streams UTF-8 Unicode characters from this string."},
+	{"iterator", false, "", "Iterator[Char]", "def iterator: Iterator[Char]", "Returns a lazy character Iterator[Char] over this string."},
 	{"replace", true, "(old: String, newStr: String)", "String", "def replace(old: String, newStr: String): String", "Replaces all occurrences of old with newStr."},
 	{"slice", true, "(start: Int, endExclusive: Int)", "String", "def slice(start: Int, endExclusive: Int): String", "Extracts substring [start, endExclusive)."},
 	{"substring", true, "(start: Int, endExclusive: Int)", "String", "def substring(start: Int, endExclusive: Int): String", "Extracts substring [start, endExclusive)."},
@@ -326,6 +335,9 @@ SEQ_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"sum", false, "", "T", "def sum: T", "Sums numeric elements in the sequence."},
 	{"toList", false, "", "List[T]", "def toList: List[T]", "Converts sequence into an immutable List[T]."},
 	{"toArray", false, "", "Array[T]", "def toArray: Array[T]", "Copies sequence into a contiguous Array[T]."},
+	{"iterator", false, "", "Iterator[T]", "def iterator: Iterator[T]", "Returns a lazy O(1)-memory Iterator[T] over this sequence."},
+	{"view", false, "", "Iterator[T]", "def view: Iterator[T]", "Returns a lazy streaming view (Iterator[T]) over this sequence."},
+	{"concat", true, "(other: Seq[T])", "List[T]", "def concat(other: Iterable[T]): Seq[T]", "Concatenates this sequence with other (also available as ++)."},
 }
 
 ARRAY_BUFFER_EXTRA_MEMBERS := [?]StdMemberInfo{
@@ -352,6 +364,7 @@ OPTION_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"forall", true, "(pred: T => Boolean)", "Boolean", "def forall(pred: T => Boolean): Boolean", "Returns true on None or if pred(v) holds."},
 	{"foreach", true, "(fn: T => Unit)", "Unit", "def foreach(fn: T => Unit): Unit", "Invokes fn(v) if Some(v)."},
 	{"toList", false, "", "List[T]", "def toList: List[T]", "Returns List(v) if Some(v), or Nil if None."},
+	{"iterator", false, "", "Iterator[T]", "def iterator: Iterator[T]", "Returns a 0- or 1-element lazy Iterator[T]."},
 }
 
 RESULT_INSTANCE_MEMBERS := [?]StdMemberInfo{
@@ -382,6 +395,7 @@ MAP_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"updated", true, "(key: K, value: V)", "Map[K, V]", "def updated(key: K, value: V): Map[K, V]", "Returns a new Map with key bound to value."},
 	{"removed", true, "(key: K)", "Map[K, V]", "def removed(key: K): Map[K, V]", "Returns a new Map without key."},
 	{"foreach", true, "(fn: ((K, V)) => Unit)", "Unit", "def foreach(fn: ((K, V)) => Unit): Unit", "Iterates over all (key, value) entries."},
+	{"iterator", false, "", "Iterator[(K, V)]", "def iterator: Iterator[(K, V)]", "Returns a lazy Iterator[(K, V)] over map entries."},
 }
 
 MUTABLE_MAP_EXTRA_MEMBERS := [?]StdMemberInfo{
@@ -405,6 +419,7 @@ SET_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"subsetOf", true, "(other: Set[T])", "Boolean", "def subsetOf(other: Set[T]): Boolean", "Returns true if every element of this set belongs to other."},
 	{"toList", false, "", "List[T]", "def toList: List[T]", "Returns the set's elements as a List[T]."},
 	{"foreach", true, "(fn: T => Unit)", "Unit", "def foreach(fn: T => Unit): Unit", "Applies fn to each element in the set."},
+	{"iterator", false, "", "Iterator[T]", "def iterator: Iterator[T]", "Returns a lazy Iterator[T] over set elements."},
 }
 
 BYTES_INSTANCE_MEMBERS := [?]StdMemberInfo{
@@ -418,6 +433,7 @@ BYTES_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"toUtf8", true, "()", "Result[String, String]", "def toUtf8(): Result[String, String]", "Validates and decodes UTF-8 bytes into a String."},
 	{"toHex", true, "()", "String", "def toHex(): String", "Encodes bytes as a lowercase hexadecimal String."},
 	{"toList", false, "", "List[Int]", "def toList: List[Int]", "Converts bytes into a List[Int] of 0..255 values."},
+	{"iterator", false, "", "Iterator[Int]", "def iterator: Iterator[Int]", "Returns a lazy Iterator[Int] over byte values."},
 }
 
 STRING_BUILDER_INSTANCE_MEMBERS := [?]StdMemberInfo{
@@ -434,6 +450,7 @@ FILE_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"readText", true, "()", "Result[String, IoError]", "def readText(): Result[String, IoError]", "Reads remaining bytes from current offset as UTF-8 text."},
 	{"readBytes", true, "(maxBytes: Int)", "Result[Bytes, IoError]", "def readBytes(maxBytes: Int): Result[Bytes, IoError]", "Reads up to maxBytes into a Bytes buffer."},
 	{"readLine", true, "()", "Result[Option[String], IoError]", "def readLine(): Result[Option[String], IoError]", "Reads the next line, or Ok(None) at EOF."},
+	{"lines", false, "", "Iterator[String]", "def lines: Iterator[String]", "Returns a lazy line-by-line Iterator[String] over this open File."},
 	{"writeText", true, "(text: String)", "Result[Int, IoError]", "def writeText(text: String): Result[Int, IoError]", "Writes UTF-8 text and returns bytes written."},
 	{"writeLine", true, "(line: String)", "Result[Int, IoError]", "def writeLine(line: String): Result[Int, IoError]", "Writes line followed by '\\n'."},
 	{"writeBytes", true, "(data: Bytes)", "Result[Int, IoError]", "def writeBytes(data: Bytes): Result[Int, IoError]", "Writes raw Bytes and returns bytes written."},
@@ -518,6 +535,73 @@ CHAR_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"toInt", false, "", "Int", "def toInt: Int", "Unicode code point value as Int."},
 }
 
+ITERATOR_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"empty", true, "()", "Iterator[T]", "def empty[T](): Iterator[T]", "Returns an empty Iterator[T]."},
+	{"of", true, "(elems: T...)", "Iterator[T]", "def of[T](elems: T...): Iterator[T]", "Creates a lazy Iterator[T] over the given elements."},
+	{"range", true, "(start: Int, endExclusive: Int, step: Int = 1)", "Iterator[Int]", "def range(start: Int, endExclusive: Int, step: Int = 1): Iterator[Int]", "Lazily yields integers from start until endExclusive."},
+	{"rangeInclusive", true, "(start: Int, endInclusive: Int, step: Int = 1)", "Iterator[Int]", "def rangeInclusive(start: Int, endInclusive: Int, step: Int = 1): Iterator[Int]", "Lazily yields integers from start through endInclusive."},
+	{"from", true, "(start: Int, step: Int = 1)", "Iterator[Int]", "def from(start: Int, step: Int = 1): Iterator[Int]", "Creates an infinite arithmetic Iterator[Int] starting at start."},
+	{"iterate", true, "(seed: T, next: T => T)", "Iterator[T]", "def iterate[T](seed: T, next: T => T): Iterator[T]", "Creates an infinite Iterator yielding seed, next(seed), next(next(seed)), ..."},
+	{"continually", true, "(elemFn: () => T)", "Iterator[T]", "def continually[T](elemFn: () => T): Iterator[T]", "Creates an infinite Iterator repeatedly evaluating elemFn()."},
+	{"fill", true, "(n: Int, elemFn: () => T)", "Iterator[T]", "def fill[T](n: Int, elemFn: () => T): Iterator[T]", "Lazily evaluates elemFn() n times."},
+	{"unfold", true, "(init: S, step: S => Option[(T, S)])", "Iterator[T]", "def unfold[S, T](init: S, step: S => Option[(T, S)]): Iterator[T]", "Builds a lazy Iterator from state init until step returns None."},
+	{"fromNext", true, "(pull: () => Option[T])", "Iterator[T]", "def fromNext[T](pull: () => Option[T]): Iterator[T]", "Wraps a stateful () => Option[T] producer as a lazy Iterator[T]."},
+}
+
+ITERATOR_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"hasNext", false, "", "Boolean", "def hasNext: Boolean", "Returns true if at least one more element is available."},
+	{"next", true, "()", "T", "def next(): T", "Advances and returns the next element (panics if exhausted)."},
+	{"nextOpt", true, "()", "Option[T]", "def nextOpt(): Option[T]", "Advances and returns Some(elem), or None when exhausted."},
+	{"map", true, "(fn: T => U)", "Iterator[U]", "def map[U](fn: T => U): Iterator[U]", "Lazily transforms elements as they are pulled."},
+	{"filter", true, "(pred: T => Boolean)", "Iterator[T]", "def filter(pred: T => Boolean): Iterator[T]", "Lazily retains elements satisfying pred."},
+	{"filterNot", true, "(pred: T => Boolean)", "Iterator[T]", "def filterNot(pred: T => Boolean): Iterator[T]", "Lazily retains elements where pred returns false."},
+	{"flatMap", true, "(fn: T => Iterable[U])", "Iterator[U]", "def flatMap[U](fn: T => Iterable[U]): Iterator[U]", "Lazily expands each element into a sub-iterator."},
+	{"take", true, "(n: Int)", "Iterator[T]", "def take(n: Int): Iterator[T]", "Lazily yields at most the first n elements."},
+	{"drop", true, "(n: Int)", "Iterator[T]", "def drop(n: Int): Iterator[T]", "Lazily skips the first n elements."},
+	{"takeWhile", true, "(pred: T => Boolean)", "Iterator[T]", "def takeWhile(pred: T => Boolean): Iterator[T]", "Lazily yields elements until pred returns false."},
+	{"dropWhile", true, "(pred: T => Boolean)", "Iterator[T]", "def dropWhile(pred: T => Boolean): Iterator[T]", "Lazily skips leading elements satisfying pred."},
+	{"zip", true, "(other: Iterable[U])", "Iterator[(T, U)]", "def zip[U](other: Iterable[U]): Iterator[(T, U)]", "Lazily pairs elements with other until either ends."},
+	{"zipWithIndex", false, "", "Iterator[(T, Int)]", "def zipWithIndex: Iterator[(T, Int)]", "Lazily pairs each element with its 0-based index."},
+	{"concat", true, "(other: Iterable[T])", "Iterator[T]", "def concat(other: Iterable[T]): Iterator[T]", "Lazily chains other after this iterator (also ++)."},
+	{"distinct", false, "", "Iterator[T]", "def distinct: Iterator[T]", "Lazily yields only the first occurrence of each element."},
+	{"tapEach", true, "(fn: T => Unit)", "Iterator[T]", "def tapEach(fn: T => Unit): Iterator[T]", "Lazily runs side-effect fn on each yielded element."},
+	{"foreach", true, "(fn: T => Unit)", "Unit", "def foreach(fn: T => Unit): Unit", "Consumes the iterator, invoking fn on every element."},
+	{"foldLeft", true, "(init: U, op: (U, T) => U)", "U", "def foldLeft[U](init: U, op: (U, T) => U): U", "Consumes the iterator with a left fold in O(1) memory."},
+	{"reduce", true, "(op: (T, T) => T)", "T", "def reduce(op: (T, T) => T): T", "Consumes and reduces a non-empty iterator."},
+	{"reduceOpt", true, "(op: (T, T) => T)", "Option[T]", "def reduceOpt(op: (T, T) => T): Option[T]", "Consumes and reduces an iterator, returning None if empty."},
+	{"find", true, "(pred: T => Boolean)", "Option[T]", "def find(pred: T => Boolean): Option[T]", "Stops at and returns Some(first) matching pred, or None."},
+	{"exists", true, "(pred: T => Boolean)", "Boolean", "def exists(pred: T => Boolean): Boolean", "Short-circuits true as soon as an element satisfies pred."},
+	{"forall", true, "(pred: T => Boolean)", "Boolean", "def forall(pred: T => Boolean): Boolean", "Short-circuits false as soon as an element fails pred."},
+	{"count", false, "", "Int", "def count: Int", "Consumes the iterator and counts total elements."},
+	{"sum", false, "", "T", "def sum: T", "Consumes and sums numeric elements."},
+	{"minOpt", false, "", "Option[T]", "def minOpt: Option[T]", "Consumes and returns the smallest element, or None."},
+	{"maxOpt", false, "", "Option[T]", "def maxOpt: Option[T]", "Consumes and returns the largest element, or None."},
+	{"mkString", true, "(sep: String = \"\")", "String", "def mkString(sep: String = \"\"): String", "Consumes and joins formatted elements into a String."},
+	{"toList", false, "", "List[T]", "def toList: List[T]", "Materializes remaining elements into a List[T]."},
+	{"toArray", false, "", "Array[T]", "def toArray: Array[T]", "Materializes remaining elements into an Array[T]."},
+	{"toSet", false, "", "Set[T]", "def toSet: Set[T]", "Materializes remaining elements into a Set[T]."},
+	{"toMap", false, "", "Map[K, V]", "def toMap: Map[K, V]", "Materializes (key, value) pairs into a Map[K, V]."},
+}
+
+ORDERING_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"natural", false, "", "Ordering", "val natural: Ordering", "Natural ascending Ordering (uses built-in order or custom compareTo)."},
+	{"reverse", false, "", "Ordering", "def reverse: Ordering", "Descending Ordering (or reverses a given Ordering)."},
+	{"by", true, "(keyFn: T => K)", "Ordering", "def by[T, K](keyFn: T => K): Ordering", "Creates an Ordering comparing elements by keyFn(x)."},
+	{"fromLessThan", true, "(lt: (T, T) => Boolean)", "Ordering", "def fromLessThan[T](lt: (T, T) => Boolean): Ordering", "Creates an Ordering from a strict-less-than predicate."},
+	{"compare", true, "(a: T, b: T)", "Int", "def compare[T](a: T, b: T): Int", "Compares a and b using natural ordering (-1, 0, or 1)."},
+}
+
+ORDERING_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"compare", true, "(a: T, b: T)", "Int", "def compare(a: T, b: T): Int", "Returns negative if a < b, 0 if equal, positive if a > b."},
+	{"reverse", false, "", "Ordering", "def reverse: Ordering", "Returns the inverted Ordering."},
+	{"thenBy", true, "(keyFn: T => K)", "Ordering", "def thenBy[K](keyFn: T => K): Ordering", "Breaks ties using keyFn(x)."},
+	{"andThen", true, "(tieBreaker: Ordering)", "Ordering", "def andThen(tieBreaker: Ordering): Ordering", "Breaks ties using tieBreaker."},
+	{"lt", true, "(a: T, b: T)", "Boolean", "def lt(a: T, b: T): Boolean", "True if a < b under this Ordering."},
+	{"gt", true, "(a: T, b: T)", "Boolean", "def gt(a: T, b: T): Boolean", "True if a > b under this Ordering."},
+	{"min", true, "(a: T, b: T)", "T", "def min(a: T, b: T): T", "Returns the smaller of a and b under this Ordering."},
+	{"max", true, "(a: T, b: T)", "T", "def max(a: T, b: T): T", "Returns the larger of a and b under this Ordering."},
+}
+
 lookup_stdlib_module_doc :: proc(mod_name: string) -> (StdModuleDoc, bool) {
 	for m in STDLIB_MODULE_DOCS {
 		if m.name == mod_name {
@@ -542,6 +626,10 @@ get_stdlib_module_members :: proc(mod_name: string) -> []StdMemberInfo {
 	case "Assert":        return ASSERT_MODULE_MEMBERS[:]
 	case "StdIn", "StdOut", "StdErr", "Console":
 		return IO_STREAM_MEMBERS[:]
+	case "Iterator", "View":
+		return ITERATOR_MODULE_MEMBERS[:]
+	case "Ordering":
+		return ORDERING_MODULE_MEMBERS[:]
 	case "List", "Array", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet":
 		return COLLECTION_FACTORY_MEMBERS[:]
 	}
@@ -558,6 +646,10 @@ get_stdlib_instance_members :: proc(type_head: string) -> []StdMemberInfo {
 		return SEQ_INSTANCE_MEMBERS[:]
 	case "Option":
 		return OPTION_INSTANCE_MEMBERS[:]
+	case "Iterator", "View":
+		return ITERATOR_INSTANCE_MEMBERS[:]
+	case "Ordering":
+		return ORDERING_INSTANCE_MEMBERS[:]
 	case "Result":
 		return RESULT_INSTANCE_MEMBERS[:]
 	case "Map":

@@ -702,6 +702,29 @@ register_file_definitions :: proc(
 			}
 
 		case ast.StTopExpr:
+
+		case ast.StExtensionDecl:
+			recv_tstr := format_clean_type(d.SelfParam.Type, arena)
+			for m in d.Methods {
+				if m.Name == "" || m.Name == "$error" do continue
+				sig, rstr, psums := format_method_signature(m, arena)
+				doc := extract_leading_doc_comment(li, m.Span.start, arena)
+				ext_id := fmt.aprintf("ext:%s:%d:%s", fp, m.NameSpan.start, m.Name, allocator = arena)
+				register_sym_def(snap, ifile, SymDef{
+					id         = ext_id,
+					kind       = .Method,
+					name       = m.Name,
+					type_str   = rstr,
+					signature  = fmt.aprintf("(extension on %s) %s", recv_tstr, sig, allocator = arena),
+					doc        = doc,
+					filepath   = fp,
+					name_span  = m.NameSpan,
+					full_span  = m.Span,
+					pkg_id     = unit.id,
+					is_private = d.IsPrivate || m.IsPrivate,
+					params     = psums,
+				})
+			}
 		}
 	}
 }
@@ -1033,6 +1056,20 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 		if e.Op == "!" do return make_named_type("Boolean", nil, c.arena)
 		return infer_lsp_expr_type(c, fs, ctx, e.Operand)
 
+	case ast.StTry:
+		ot := infer_lsp_expr_type(c, fs, ctx, e.Operand)
+		if ot != nil {
+			ot_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, ot)
+			if ot_r != nil {
+				if nt, is_nt := ot_r^.(ast.StNamedType); is_nt && len(nt.TypeArgs) >= 1 {
+					head := clean_qkey_display(nt.Name)
+					if head == "Option" || head == "Result" {
+						return nt.TypeArgs[0]
+					}
+				}
+			}
+		}
+
 	case ast.StMember:
 		if e.Member == "" do return nil
 		if id, is_id := e.Object^.(ast.StIdent); is_id {
@@ -1090,18 +1127,19 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 	case ast.StCall:
 		if id, is_id := e.Callee^.(ast.StIdent); is_id {
 			switch id.Name {
-			case "List", "Array", "Set", "MutableSet", "ArrayBuffer", "Deque", "PriorityQueue":
+			case "List", "Array", "Set", "MutableSet", "ArrayBuffer", "Deque", "PriorityQueue", "Iterator", "View":
+				out_name := "Iterator" if id.Name == "View" else id.Name
 				if len(e.TypeArgs) == 1 {
-					return make_named_type(id.Name, e.TypeArgs, c.arena)
+					return make_named_type(out_name, e.TypeArgs, c.arena)
 				}
 				if len(e.Args) > 0 {
 					if elem_t := infer_lsp_expr_type(c, fs, ctx, e.Args[0]); elem_t != nil {
 						targs := make([]^ast.StType, 1, c.arena)
 						targs[0] = elem_t
-						return make_named_type(id.Name, targs, c.arena)
+						return make_named_type(out_name, targs, c.arena)
 					}
 				}
-				return make_named_type(id.Name, nil, c.arena)
+				return make_named_type(out_name, nil, c.arena)
 			case "Some":
 				if len(e.TypeArgs) == 1 {
 					return make_named_type("Option", e.TypeArgs, c.arena)
@@ -1355,6 +1393,21 @@ walk_file_semantics :: proc(
 
 		case ast.StTopExpr:
 			walk_expr(&ctx, d.Expr)
+
+		case ast.StExtensionDecl:
+			ext_fs := make_func_scope(arena, unit.id, ifile.filepath, &ifile.imports, "", "", "", false)
+			register_type_params_and_bounds(&ext_fs, d.TypeParams, d.TypeBounds)
+			saved_fs := ctx.fs
+			ctx.fs = &ext_fs
+			push_sem_scope(&ctx, d.Span.end)
+			walk_type_refs(&ctx, d.SelfParam.Type)
+			for tb in d.TypeBounds do walk_type_refs(&ctx, tb.Bound)
+			_ = bind_sem_local(&ctx, d.SelfParam.Name, d.SelfParam.NameSpan, d.SelfParam.Span, d.SelfParam.Type, false, true, d.SelfParam.Span.end)
+			for m in d.Methods {
+				walk_method_decl(&ctx, m)
+			}
+			pop_sem_scope(&ctx)
+			ctx.fs = saved_fs
 		}
 	}
 }
@@ -1498,8 +1551,10 @@ extract_sequence_elem_type :: proc(c: ^StCompiler, fs: ^FuncScope, coll_type: ^a
 	if nt, is_nt := rt^.(ast.StNamedType); is_nt {
 		head := clean_qkey_display(nt.Name)
 		switch head {
-		case "List", "Array", "ArrayBuffer", "Seq", "Deque", "PriorityQueue", "Set", "MutableSet", "Option":
-			if len(nt.TypeArgs) == 1 do return nt.TypeArgs[0]
+		case "List", "Array", "ArrayBuffer", "Seq", "Deque", "PriorityQueue", "Set", "MutableSet", "Option", "Iterator", "View":
+			if len(nt.TypeArgs) >= 1 do return nt.TypeArgs[0]
+		case "Result":
+			if len(nt.TypeArgs) >= 1 do return nt.TypeArgs[0]
 		case "Map", "MutableMap":
 			if len(nt.TypeArgs) == 2 {
 				tup := new(ast.StType, arena)
@@ -1634,6 +1689,9 @@ walk_expr :: proc(ctx: ^IndexWalkCtx, expr: ^ast.StExpr, lambda_param_hints: []^
 		record_ident_ref(ctx, e.Name, span)
 
 	case ast.StUnary:
+		walk_expr(ctx, e.Operand)
+
+	case ast.StTry:
 		walk_expr(ctx, e.Operand)
 
 	case ast.StBinary:
@@ -2517,7 +2575,7 @@ collect_package_completion_symbols :: proc(
 							}
 						}
 					}
-				case ast.StTopExpr:
+				case ast.StTopExpr, ast.StExtensionDecl:
 				}
 			}
 		}

@@ -19,7 +19,7 @@ import "../types"
 @(private = "file")
 is_stock_keyword_ident :: proc(name: string) -> bool {
 	switch name {
-	case "package", "import", "using", "class", "case", "trait", "object", "enum",
+	case "package", "import", "using", "class", "case", "trait", "object", "enum", "extension",
 	     "type", "def", "val", "var", "let", "private", "override", "extends",
 	     "if", "then", "else", "while", "do", "for", "yield", "match", "comptime",
 	     "defer", "return", "break", "continue", "new", "true", "false", "null", "nil":
@@ -160,12 +160,25 @@ is_stub_printable_type :: proc(
 }
 
 @(private = "file")
-write_stub_type_params :: proc(b: ^strings.Builder, tparams: []string) {
+write_stub_type_params :: proc(
+	b: ^strings.Builder,
+	tparams: []string,
+	tbounds: []ast.StTypeBound = nil,
+	cur_pkg_id: string = "",
+	pkg_to_alias: map[string]string = nil,
+) {
 	if len(tparams) == 0 do return
 	strings.write_byte(b, '[')
 	for tp, idx in tparams {
 		if idx > 0 do strings.write_string(b, ", ")
 		write_stub_ident(b, tp)
+		for tb in tbounds {
+			if tb.Param == tp && tb.Bound != nil {
+				strings.write_string(b, " <: ")
+				write_stub_type(b, tb.Bound, cur_pkg_id, pkg_to_alias)
+				break
+			}
+		}
 	}
 	strings.write_byte(b, ']')
 }
@@ -238,6 +251,7 @@ infer_method_return_type_for_stub :: proc(
 	has_this: bool,
 	owner_tparams: []string,
 	m: ast.StMethodDecl,
+	extra_self_param: ^ast.StParam = nil,
 ) -> ^ast.StType {
 	if m.ReturnType != nil {
 		return m.ReturnType
@@ -251,6 +265,9 @@ infer_method_return_type_for_stub :: proc(
 	for tp in m.TypeParams do fs.active_type_params[tp] = true
 	if has_this {
 		_ = bind_local(&fs, "this", false, false, enclosing_class)
+	}
+	if extra_self_param != nil {
+		_ = bind_local(&fs, extra_self_param.Name, false, false, "", extra_self_param.Type)
 	}
 	for p in m.Params {
 		_ = bind_local(&fs, p.Name, false, false, "", p.Type)
@@ -298,6 +315,7 @@ write_stub_method :: proc(
 	has_this: bool,
 	owner_tparams: []string,
 	m: ast.StMethodDecl,
+	extra_self_param: ^ast.StParam = nil,
 ) {
 	if m.IsMain {
 		strings.write_string(b, indent)
@@ -322,13 +340,13 @@ write_stub_method :: proc(
 	}
 	strings.write_string(b, "def ")
 	write_stub_ident(b, m.Name)
-	write_stub_type_params(b, m.TypeParams)
+	write_stub_type_params(b, m.TypeParams, m.TypeBounds, cur_pkg_id, pkg_to_alias)
 	if m.HasParens {
 		strings.write_byte(b, '(')
 		write_stub_params(b, m.Params, raw_src, cur_pkg_id, pkg_to_alias)
 		strings.write_byte(b, ')')
 	}
-	ret_t := infer_method_return_type_for_stub(c, unit, lf, enclosing_class, enclosing_object, enclosing_enum, has_this, owner_tparams, m)
+	ret_t := infer_method_return_type_for_stub(c, unit, lf, enclosing_class, enclosing_object, enclosing_enum, has_this, owner_tparams, m, extra_self_param)
 	if ret_t != nil && (m.ReturnType != nil || is_stub_printable_type(ret_t, cur_pkg_id, pkg_to_alias)) {
 		strings.write_string(b, ": ")
 		write_stub_type(b, ret_t, cur_pkg_id, pkg_to_alias)
@@ -569,7 +587,7 @@ generate_loaded_file_stub :: proc(
 			if d.IsPrivate do strings.write_string(&b, "private ")
 			strings.write_string(&b, "type ")
 			write_stub_ident(&b, d.Name)
-			write_stub_type_params(&b, d.TypeParams)
+			write_stub_type_params(&b, d.TypeParams, d.TypeBounds, unit.id, pkg_to_alias)
 			strings.write_string(&b, " = ")
 			write_stub_type(&b, d.Target, unit.id, pkg_to_alias)
 			strings.write_byte(&b, '\n')
@@ -585,7 +603,7 @@ generate_loaded_file_stub :: proc(
 				if d.IsPrivate do strings.write_string(&b, "private ")
 				strings.write_string(&b, "trait ")
 				write_stub_ident(&b, d.Name)
-				write_stub_type_params(&b, d.TypeParams)
+				write_stub_type_params(&b, d.TypeParams, d.TypeBounds, unit.id, pkg_to_alias)
 				write_stub_extends(&b, d.Extends)
 				if len(d.Fields) > 0 || len(d.Methods) > 0 {
 					strings.write_string(&b, ":\n")
@@ -596,7 +614,7 @@ generate_loaded_file_stub :: proc(
 						strings.write_string(&b, indent)
 						strings.write_string(&b, "def ")
 						write_stub_ident(&b, m.Name)
-						write_stub_type_params(&b, m.TypeParams)
+						write_stub_type_params(&b, m.TypeParams, m.TypeBounds, unit.id, pkg_to_alias)
 						if m.HasParens {
 							strings.write_byte(&b, '(')
 							write_stub_params(&b, m.Params, raw_src, unit.id, pkg_to_alias)
@@ -622,7 +640,7 @@ generate_loaded_file_stub :: proc(
 			if d.IsCase do strings.write_string(&b, "case ")
 			strings.write_string(&b, "class ")
 			write_stub_ident(&b, d.Name)
-			write_stub_type_params(&b, d.TypeParams)
+			write_stub_type_params(&b, d.TypeParams, d.TypeBounds, unit.id, pkg_to_alias)
 			if d.HasPrimaryCtor {
 				strings.write_byte(&b, '(')
 				write_stub_params(&b, d.Params, raw_src, unit.id, pkg_to_alias)
@@ -675,7 +693,7 @@ generate_loaded_file_stub :: proc(
 			if d.IsPrivate do strings.write_string(&b, "private ")
 			strings.write_string(&b, "enum ")
 			write_stub_ident(&b, d.Name)
-			write_stub_type_params(&b, d.TypeParams)
+			write_stub_type_params(&b, d.TypeParams, d.TypeBounds, unit.id, pkg_to_alias)
 			write_stub_extends(&b, d.Extends)
 			strings.write_string(&b, ":\n")
 			for ec in d.Cases {
@@ -701,6 +719,21 @@ generate_loaded_file_stub :: proc(
 
 		case ast.StFieldDecl:
 			write_stub_field(&b, c, unit, lf, "", unit.id, pkg_to_alias, "", "", false, d, arena)
+
+		case ast.StExtensionDecl:
+			if len(d.Methods) > 0 {
+				if d.IsPrivate do strings.write_string(&b, "private ")
+				strings.write_string(&b, "extension ")
+				write_stub_type_params(&b, d.TypeParams, d.TypeBounds, unit.id, pkg_to_alias)
+				strings.write_byte(&b, '(')
+				self_slice := []ast.StParam{d.SelfParam}
+				write_stub_params(&b, self_slice, raw_src, unit.id, pkg_to_alias)
+				strings.write_string(&b, "):\n")
+				self_copy := d.SelfParam
+				for m in d.Methods {
+					write_stub_method(&b, c, unit, lf, indent, raw_src, unit.id, pkg_to_alias, "", "", "", false, d.TypeParams, m, &self_copy)
+				}
+			}
 		}
 	}
 

@@ -97,6 +97,8 @@ collect_free_mentions :: proc(
 		}
 	case ast.StUnary:
 		collect_free_mentions(e.Operand, bound, out, arena)
+	case ast.StTry:
+		collect_free_mentions(e.Operand, bound, out, arena)
 	case ast.StBinary:
 		collect_free_mentions(e.Left, bound, out, arena)
 		collect_free_mentions(e.Right, bound, out, arena)
@@ -199,6 +201,8 @@ scan_captured_vars_in_expr :: proc(expr: ^ast.StExpr, captured: ^map[string]bool
 		scan_captured_vars_in_expr(e.End, captured, arena)
 		scan_captured_vars_in_expr(e.Step, captured, arena)
 	case ast.StUnary:
+		scan_captured_vars_in_expr(e.Operand, captured, arena)
+	case ast.StTry:
 		scan_captured_vars_in_expr(e.Operand, captured, arena)
 	case ast.StBinary:
 		scan_captured_vars_in_expr(e.Left, captured, arena)

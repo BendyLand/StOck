@@ -102,6 +102,7 @@ emit_trait_inheritance_for_owner :: proc(
 					rt.site.filepath,
 					rt.site.file_imports,
 					rt.decl.TypeParams,
+					rt.decl.TypeBounds,
 				)
 			}
 		}
@@ -217,6 +218,8 @@ emit_class :: proc(
 
 		ctor_fs := make_func_scope(c.arena, pkg_id, filepath, file_imports, qclass, "", "", true)
 		ctor_fs.in_ctor = true
+		ctor_fs.in_callable = true
+		register_type_params_and_bounds(&ctor_fs, cls.TypeParams, cls.TypeBounds)
 		this_slot := bind_local(&ctor_fs, "this", false, false, qclass)
 
 		param_slots := make([]int, arity, c.arena)
@@ -259,6 +262,8 @@ emit_class :: proc(
 
 		aux_fs := make_func_scope(c.arena, pkg_id, filepath, file_imports, qclass, "", "", true)
 		aux_fs.in_ctor = true
+		aux_fs.in_callable = true
+		register_type_params_and_bounds(&aux_fs, cls.TypeParams, cls.TypeBounds)
 		scan_captured_vars_in_expr(aux.Body, &aux_fs.captured_vars, c.arena)
 
 		this_slot := bind_local(&aux_fs, "this", false, false, qclass)
@@ -427,6 +432,7 @@ emit_member_method :: proc(
 	filepath: string,
 	file_imports: ^FileImports,
 	extra_type_params: []string = nil,
+	extra_type_bounds: []ast.StTypeBound = nil,
 ) {
 	lbl: string
 	if !m.HasParens && len(m.Params) == 0 {
@@ -437,18 +443,19 @@ emit_member_method :: proc(
 	st_emit_label(c, lbl)
 
 	fs := make_func_scope(c.arena, pkg_id, filepath, file_imports, enclosing_class, enclosing_object, enclosing_enum, true)
+	fs.in_callable = true
 	if enclosing_class != "" {
 		if cls, ok := c.classes[enclosing_class]; ok {
-			for tp in cls.TypeParams do fs.active_type_params[tp] = true
+			register_type_params_and_bounds(&fs, cls.TypeParams, cls.TypeBounds)
 		}
 	}
 	if enclosing_enum != "" {
 		if en, ok := c.enum_decls[enclosing_enum]; ok {
-			for tp in en.TypeParams do fs.active_type_params[tp] = true
+			register_type_params_and_bounds(&fs, en.TypeParams, en.TypeBounds)
 		}
 	}
-	for tp in extra_type_params do fs.active_type_params[tp] = true
-	for tp in m.TypeParams do fs.active_type_params[tp] = true
+	register_type_params_and_bounds(&fs, extra_type_params, extra_type_bounds)
+	register_type_params_and_bounds(&fs, m.TypeParams, m.TypeBounds)
 	fs.return_type = m.ReturnType
 	scan_captured_vars_in_expr(m.Body, &fs.captured_vars, c.arena)
 
@@ -492,7 +499,8 @@ emit_top_method :: proc(
 	}
 
 	fs := make_func_scope(c.arena, pkg_id, filepath, file_imports, "", "", "", false)
-	for tp in m.TypeParams do fs.active_type_params[tp] = true
+	fs.in_callable = true
+	register_type_params_and_bounds(&fs, m.TypeParams, m.TypeBounds)
 	fs.return_type = m.ReturnType
 	scan_captured_vars_in_expr(m.Body, &fs.captured_vars, c.arena)
 
@@ -530,6 +538,8 @@ emit_deferred_lambda :: proc(c: ^StCompiler, dl: DeferredLambda) {
 		dl.enclosing_enum,
 		dl.has_this,
 	)
+	fs.in_callable = true
+	fs.return_type = dl.return_type
 	for cap_name, idx in dl.captures {
 		fs.upvalues[cap_name] = idx
 		if dl.boxed_upvalues[cap_name] {

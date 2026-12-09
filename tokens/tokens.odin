@@ -119,6 +119,7 @@ TokenKind :: enum {
 	KwBreak,
 	KwContinue,
 	KwDefer,
+	KwExtension,
 
 	// Legacy keywords kept for compatibility if needed
 	KeywordLet,
@@ -138,8 +139,12 @@ TokenKind :: enum {
 	Dot,
 	Semicolon,
 	At,
-	FatArrow,  // =>
-	LeftArrow, // <-
+	Question,
+	FatArrow,   // =>
+	LeftArrow,  // <-
+	RightArrow, // ->
+	Subtype,    // <:
+	CustomOp,   // ++, **, |>, ~>, <->
 
 	// Operators
 	Plus,
@@ -223,7 +228,7 @@ is_indent_opener :: proc(kind: TokenKind) -> bool {
 
 is_line_continuation_end :: proc(kind: TokenKind) -> bool {
 	#partial switch kind {
-	case .ColonColon, .Plus, .Minus, .Star, .Slash, .Percent,
+	case .ColonColon, .RightArrow, .CustomOp, .Plus, .Minus, .Star, .Slash, .Percent,
 	     .Amp, .Pipe, .Caret, .Shl, .Shr, .UShr,
 	     .AndAnd, .OrOr, .EqEq, .NotEq, .Lt, .Le, .Gt, .Ge,
 	     .Comma, .Dot:
@@ -601,21 +606,29 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 			append(tokens, Token{kind = .Semicolon, lexeme = ";", line = line, col = start_col})
 		case '@':
 			append(tokens, Token{kind = .At, lexeme = "@", line = line, col = start_col})
+		case '?':
+			append(tokens, Token{kind = .Question, lexeme = "?", line = line, col = start_col})
 		case '+':
 			if match_char('=', source, &i, &col) {
 				append(tokens, Token{kind = .PlusEq, lexeme = "+=", line = line, col = start_col})
+			} else if match_char('+', source, &i, &col) {
+				append(tokens, Token{kind = .CustomOp, lexeme = "++", line = line, col = start_col})
 			} else {
 				append(tokens, Token{kind = .Plus, lexeme = "+", line = line, col = start_col})
 			}
 		case '-':
 			if match_char('=', source, &i, &col) {
 				append(tokens, Token{kind = .MinusEq, lexeme = "-=", line = line, col = start_col})
+			} else if match_char('>', source, &i, &col) {
+				append(tokens, Token{kind = .RightArrow, lexeme = "->", line = line, col = start_col})
 			} else {
 				append(tokens, Token{kind = .Minus, lexeme = "-", line = line, col = start_col})
 			}
 		case '*':
 			if match_char('=', source, &i, &col) {
 				append(tokens, Token{kind = .StarEq, lexeme = "*=", line = line, col = start_col})
+			} else if match_char('*', source, &i, &col) {
+				append(tokens, Token{kind = .CustomOp, lexeme = "**", line = line, col = start_col})
 			} else {
 				append(tokens, Token{kind = .Star, lexeme = "*", line = line, col = start_col})
 			}
@@ -638,7 +651,11 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				append(tokens, Token{kind = .Caret, lexeme = "^", line = line, col = start_col})
 			}
 		case '~':
-			append(tokens, Token{kind = .Tilde, lexeme = "~", line = line, col = start_col})
+			if match_char('>', source, &i, &col) {
+				append(tokens, Token{kind = .CustomOp, lexeme = "~>", line = line, col = start_col})
+			} else {
+				append(tokens, Token{kind = .Tilde, lexeme = "~", line = line, col = start_col})
+			}
 		case '=':
 			if match_char('=', source, &i, &col) {
 				append(tokens, Token{kind = .EqEq, lexeme = "==", line = line, col = start_col})
@@ -662,8 +679,22 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				}
 			} else if match_char('=', source, &i, &col) {
 				append(tokens, Token{kind = .Le, lexeme = "<=", line = line, col = start_col})
+			} else if match_char(':', source, &i, &col) {
+				append(tokens, Token{kind = .Subtype, lexeme = "<:", line = line, col = start_col})
 			} else if match_char('-', source, &i, &col) {
-				append(tokens, Token{kind = .LeftArrow, lexeme = "<-", line = line, col = start_col})
+				if match_char('>', source, &i, &col) {
+					append(tokens, Token{kind = .CustomOp, lexeme = "<->", line = line, col = start_col})
+				} else {
+					append(tokens, Token{kind = .LeftArrow, lexeme = "<-", line = line, col = start_col})
+				}
+			} else if peek(source, i) == '+' && peek(source, i + 1) == '>' {
+				i += 2
+				col += 2
+				append(tokens, Token{kind = .CustomOp, lexeme = "<+>", line = line, col = start_col})
+			} else if peek(source, i) == '|' && peek(source, i + 1) == '>' {
+				i += 2
+				col += 2
+				append(tokens, Token{kind = .CustomOp, lexeme = "<|>", line = line, col = start_col})
 			} else {
 				append(tokens, Token{kind = .Lt, lexeme = "<", line = line, col = start_col})
 			}
@@ -698,6 +729,8 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 				append(tokens, Token{kind = .OrOr, lexeme = "||", line = line, col = start_col})
 			} else if match_char('=', source, &i, &col) {
 				append(tokens, Token{kind = .PipeEq, lexeme = "|=", line = line, col = start_col})
+			} else if match_char('>', source, &i, &col) {
+				append(tokens, Token{kind = .CustomOp, lexeme = "|>", line = line, col = start_col})
 			} else {
 				append(tokens, Token{kind = .Pipe, lexeme = "|", line = line, col = start_col})
 			}
@@ -1350,8 +1383,9 @@ keyword_or_ident :: proc(s: string) -> TokenKind {
 	case "yield":    return .KwYield
 	case "return":   return .KwReturn
 	case "break":    return .KwBreak
-	case "continue": return .KwContinue
-	case "defer":    return .KwDefer
+	case "continue":  return .KwContinue
+	case "defer":     return .KwDefer
+	case "extension": return .KwExtension
 	case "true":     return .KwTrue
 	case "false":    return .KwFalse
 	case "Nil":      return .KwNil

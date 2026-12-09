@@ -82,6 +82,16 @@ free_heap_object :: proc(obj: heap.Object) {
 		free(x)
 	case ^heap.Cell:
 		free(x)
+	case ^heap.Iterator:
+		for s in x.dir_queue {
+			delete(s)
+		}
+		delete(x.dir_queue)
+		for s in x.pending_paths {
+			delete(s)
+		}
+		delete(x.pending_paths)
+		free(x)
 	}
 }
 
@@ -260,6 +270,14 @@ collect_garbage :: proc(vm: ^VM) {
 			mark_data(vm, x.stdin_ref, marked, &vm.gc_worklist)
 			mark_data(vm, x.stdout_ref, marked, &vm.gc_worklist)
 			mark_data(vm, x.stderr_ref, marked, &vm.gc_worklist)
+		case ^heap.Iterator:
+			mark_data(vm, x.src, marked, &vm.gc_worklist)
+			mark_data(vm, x.aux, marked, &vm.gc_worklist)
+			mark_data(vm, x.fn, marked, &vm.gc_worklist)
+			mark_data(vm, x.acc, marked, &vm.gc_worklist)
+			if x.has_peek {
+				mark_data(vm, x.peek_val, marked, &vm.gc_worklist)
+			}
 		case ^heap.Map:
 			if x.has_refs {
 				for entry in x.entries {

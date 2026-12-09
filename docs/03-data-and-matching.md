@@ -88,10 +88,30 @@ Useful pattern tricks:
 - **Guards (`if`):** `case User(name, _, pts) if pts >= 100 => s"VIP: $name"`
 - **Wildcard (`_`):** Matches anything you don't need to bind to a name
 - **Type checks (`: Type`):** `case n: Int => n + 1`
+- **Custom extractors (`unapply`):** Any `object` defining `def unapply(x: S): Option[T]` (or `Boolean`) can be used directly in `case Extractor(a, b) =>` and `val Extractor(a, b) = x`!
 
 ---
 
-## 5. Classes, Traits & Singleton Objects
+## 5. Extension Methods, Infix Operators & Type Bounds
+
+You can add methods and symbolic operators (`->`, `++`, `|>`, `~>`, `<->`, `+`, `-`, `*`, ...) to existing or built-in types using Scala 3 **`extension`** blocks, and constrain generic type parameters with **`[T <: Bound]`** or **`[T : Comparable]`**:
+
+```st
+extension (s: String):
+	def shout: String = s.toUpperCase() + "!"
+	def times(n: Int): String = s.repeat(n)
+
+def maxOf[T <: Comparable](a: T, b: T): T =
+	if Ordering.compare(a, b) >= 0 then a else b
+
+println("hello".shout)        // HELLO!
+println("ha" times 3)         // hahaha (same-line infix call)
+println(maxOf("pear", "fig")) // pear
+```
+
+---
+
+## 6. Classes, Traits & Singleton Objects
 
 When you need mutable internal fields, `private` encapsulation, shared interfaces, or module-like singletons:
 

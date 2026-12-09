@@ -1683,45 +1683,43 @@ println(formatBadge(<span class="st">"WARN"</span>, suffix = <span class="st">"!
     <span class="kw">case</span> Payment.Card(d) <span class="kw">if</span> cents &gt; <span class="nu">0</span> =&gt; <span class="st">s"Charged $cents¢ to card *$d"</span>
     <span class="kw">case</span> Payment.Card(_)            =&gt; <span class="st">"Zero-amount card check"</span></code></pre>
           <p>
-            You can also match lists with <code>Nil</code> and <code>head :: tail</code>, combine alternatives with <code>|</code> (<code>case "y" | "yes" =&gt; ...</code>), or test runtime types with <code>case s: String =&gt; ...</code>.
+            You can also match lists with <code>Nil</code> and <code>head :: tail</code>, combine alternatives with <code>|</code> (<code>case "y" | "yes" =&gt; ...</code>), test runtime types with <code>case s: String =&gt; ...</code>, or define custom extractors via <code>object Foo { def unapply(x: S): Option[T] }</code>.
           </p>
         </section>
 
         <!-- Chapter 7 -->
         <section class="doc-section guide-prose" id="guide-errors" data-skip-index="true"
-                 data-guide-title="7. Collections, Errors &amp; defer"
-                 data-guide-keywords="list map set arraybuffer option some none result ok err defer file fs"
-                 data-guide-desc="Work with List/Map/Set, handle missing or failing operations via Option &amp; Result, and close resources with defer.">
+                 data-guide-title="7. Collections, Iterators, Errors &amp; defer"
+                 data-guide-keywords="list map set iterator view ordering extension try question option some none result ok err defer file fs"
+                 data-guide-desc="Work with List/Map/Set and lazy Iterator streams, propagate Option &amp; Result errors with ? and for...yield, and close resources with defer.">
           <div class="module-header">
             <div class="module-title-block">
-              <h2>7. Collections, Errors &amp; <code>defer</code> <a class="anchor-link" href="#guide-errors">#</a></h2>
+              <h2>7. Collections, Iterators, Errors &amp; <code>defer</code> <a class="anchor-link" href="#guide-errors">#</a></h2>
             </div>
             <span class="badge badge-alias">Chapter 7</span>
           </div>
           <p>
-            <code>List</code>, <code>Map</code>, <code>Set</code>, <code>ArrayBuffer</code>, <code>Option</code>, and <code>Result</code> are ready to use in every file without ceremony:
+            <code>List</code>, <code>Map</code>, <code>Set</code>, <code>ArrayBuffer</code>, <code>Iterator</code>, <code>Ordering</code>, <code>Option</code>, and <code>Result</code> are ready to use in every file without ceremony:
           </p>
-          <pre><code><span class="cm">// Build Map entries from (key, value) tuple pairs:</span>
-<span class="kw">val</span> ports = Map((<span class="st">"http"</span>, <span class="nu">80</span>), (<span class="st">"https"</span>, <span class="nu">443</span>))
+          <pre><code><span class="cm">// Build Map entries with `key -&gt; value` pairs (or `(key, value)` tuples):</span>
+<span class="kw">val</span> ports = Map(<span class="st">"http"</span> -&gt; <span class="nu">80</span>, <span class="st">"https"</span> -&gt; <span class="nu">443</span>)
 println(ports.get(<span class="st">"https"</span>))            <span class="cm">// Some(443)</span>
 println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span>))    <span class="cm">// 22</span></code></pre>
 
           <div class="callout note">
-            <strong>Syntax note:</strong> Write <code>Map</code> entries as 2-element tuples <code>Map(("key", value))</code> rather than using <code>-&gt;</code>.
+            <strong>Ergonomic operators &amp; extensions:</strong> Use <code>a -&gt; b</code> for pairs, <code>xs ++ ys</code> to concatenate collections/iterators, <code>x |&gt; fn</code> to pipe values, and <code>extension [T &lt;: Bound](x: T): ...</code> to add methods or operators to any type.
           </div>
 
-          <h3>No Surprise Exceptions: <code>Result[T, E]</code> + <code>defer</code></h3>
+          <h3>No Surprise Exceptions: <code>Result[T, E]</code>, <code>?</code>, Monadic <code>for</code> &amp; <code>defer</code></h3>
           <p>
-            Functions that can fail return <code>Result[T, E]</code> (<code>Ok(value)</code> or <code>Err(error)</code>). Pair streaming resources like <code>Fs.open</code> with <code>defer</code> so cleanup runs automatically when the block exits—even on early <code>return</code>, <code>break</code>, or <code>continue</code>:
+            Functions that can fail return <code>Result[T, E]</code> (<code>Ok(value)</code> or <code>Err(error)</code>) or <code>Option[T]</code>. Postfix <code>expr?</code> unwraps <code>Ok</code>/<code>Some</code> or unwinds active <code>defer</code>s and returns <code>Err</code>/<code>None</code> early—and <code>for ... yield</code> works natively across <code>List</code>, <code>Iterator</code>, <code>Option</code>, and <code>Result</code>:
           </p>
           <pre><code><span class="kw">def</span> writeReport(path: <span class="ty">String</span>, lines: <span class="ty">List</span>[<span class="ty">String</span>]): <span class="ty">Result</span>[<span class="ty">Unit</span>, <span class="ty">IoError</span>] =
-  Fs.open(path, <span class="st">"w"</span>) <span class="kw">match</span>
-    <span class="kw">case</span> Err(e) =&gt; Err(e)
-    <span class="kw">case</span> Ok(f) =&gt;
-      <span class="kw">defer</span> { <span class="kw">val</span> _ = f.close() }
-      <span class="kw">for</span> line &lt;- lines <span class="kw">do</span>
-        <span class="kw">val</span> _ = f.writeLine(line)
-      Ok(())</code></pre>
+  <span class="kw">val</span> f = Fs.open(path, <span class="st">"w"</span>)?
+  <span class="kw">defer</span> { <span class="kw">val</span> _ = f.close() }
+  <span class="kw">for</span> line &lt;- lines <span class="kw">do</span>
+    <span class="kw">val</span> _ = f.writeLine(line)?
+  Ok(())</code></pre>
         </section>
 
         <!-- Chapter 8 -->
@@ -2009,10 +2007,10 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
 
           <article class="api-card" id="predef-readLine" data-name="readLine" data-module="Prelude" data-aliases="readLine prompt">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-name">readLine</span>([prompt: Any]): <span class="fn-ret">String | Null</span></div>
+              <div class="api-sig"><span class="fn-name">readLine</span>([prompt: Any]): <span class="fn-ret">Option[String]</span></div>
               <div class="badges"><span class="badge badge-runtime">Runtime I/O</span></div>
             </div>
-            <p class="api-desc">Optionally prints and flushes <code>prompt</code>, then reads one line from <code>StdIn</code> (returns <code>null</code> on EOF; see <a href="#stdin-readLine"><code>StdIn.readLineOpt</code></a> for <code>Option[String]</code>).</p>
+            <p class="api-desc">Optionally prints and flushes <code>prompt</code>, then reads one line from <code>StdIn</code> (returns <code>Some(line)</code> or <code>None</code> on EOF).</p>
           </article>
 
           <article class="api-card" id="predef-assert" data-name="assert" data-module="Prelude" data-aliases="assert check">
@@ -2935,11 +2933,11 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
 
         <h3 class="subsection-title" id="fs-module-methods">Module <code>Fs</code> — Files, Directories &amp; Metadata <a class="anchor-link" href="#fs-module-methods">#</a></h3>
         <div class="api-grid">
-          <article class="api-card" id="fs-read" data-name="Fs.readString / readBytes / readLines" data-module="Fs" data-aliases="readString readBytes readLines">
+          <article class="api-card" id="fs-read" data-name="Fs.readString / readBytes / readLines / lines" data-module="Fs" data-aliases="readString readBytes readLines lines">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">Fs.</span><span class="fn-name">readString</span>(path): <span class="fn-ret">Result[String, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readBytes</span>(path): <span class="fn-ret">Result[Bytes, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readLines</span>(path): <span class="fn-ret">Result[List[String], IoError]</span></div>
+              <div class="api-sig"><span class="fn-owner">Fs.</span><span class="fn-name">readString</span>(path): <span class="fn-ret">Result[String, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readBytes</span>(path): <span class="fn-ret">Result[Bytes, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readLines</span>(path): <span class="fn-ret">Result[List[String], IoError]</span> &nbsp;|&nbsp; <span class="fn-name">lines</span>(path): <span class="fn-ret">Result[Iterator[String], IoError]</span></div>
             </div>
-            <p class="api-desc">Reads an entire file into a UTF-8 <code>String</code>, raw <code>Bytes</code> buffer, or line-split <code>List[String]</code>.</p>
+            <p class="api-desc">Reads an entire file into a UTF-8 <code>String</code>, raw <code>Bytes</code> buffer, materialized <code>List[String]</code>, or lazy auto-closing <code>Iterator[String]</code>.</p>
           </article>
 
           <article class="api-card" id="fs-write" data-name="Fs.writeString / writeBytes / appendString / appendBytes" data-module="Fs" data-aliases="writeString writeBytes appendString appendBytes">
@@ -2963,11 +2961,11 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
             <p class="api-desc">Path existence/type predicates and metadata lookup (<code>lstat</code> does not follow symlinks).</p>
           </article>
 
-          <article class="api-card" id="fs-dir-walk" data-name="Fs.listDir / walkDir / glob" data-module="Fs" data-aliases="readDir DirEntry">
+          <article class="api-card" id="fs-dir-walk" data-name="Fs.listDir / walkDir / walkDirIter / glob" data-module="Fs" data-aliases="readDir DirEntry walkDirIter">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">Fs.</span><span class="fn-name">listDir</span>(p): <span class="fn-ret">Result[List[DirEntry], IoError]</span> &nbsp;|&nbsp; <span class="fn-name">walkDir</span>(p): <span class="fn-ret">Result[List[String], IoError]</span> &nbsp;|&nbsp; <span class="fn-name">glob</span>(pattern): <span class="fn-ret">Result[List[String], IoError]</span></div>
+              <div class="api-sig"><span class="fn-owner">Fs.</span><span class="fn-name">listDir</span>(p): <span class="fn-ret">Result[List[DirEntry], IoError]</span> &nbsp;|&nbsp; <span class="fn-name">walkDir</span>(p): <span class="fn-ret">Result[List[String], IoError]</span> &nbsp;|&nbsp; <span class="fn-name">walkDirIter</span>(p): <span class="fn-ret">Result[Iterator[String], IoError]</span> &nbsp;|&nbsp; <span class="fn-name">glob</span>(pattern): <span class="fn-ret">Result[List[String], IoError]</span></div>
             </div>
-            <p class="api-desc">Sorted directory listing, recursive directory tree walk, and shell glob matching.</p>
+            <p class="api-desc">Sorted directory listing, eager or lazy recursive directory tree walk, and shell glob matching.</p>
           </article>
 
           <article class="api-card" id="fs-manip" data-name="Fs.mkdir / mkdirAll / remove / removeAll / rename / copy" data-module="Fs" data-aliases="move copyFile">
@@ -2995,11 +2993,11 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
             <p class="api-desc">Inspects the handle's path, open mode, and closed state.</p>
           </article>
 
-          <article class="api-card" id="file-read" data-name="File.read / readAll / readString / readLineOpt / readLines" data-module="File" data-aliases="readLineOpt readAll">
+          <article class="api-card" id="file-read" data-name="File.read / readAll / readString / readLineOpt / readLines / lines" data-module="File" data-aliases="readLineOpt readAll linesIterator">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">f.</span><span class="fn-name">read</span>(maxBytes: Int): <span class="fn-ret">Result[Bytes, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readAll</span>(): <span class="fn-ret">Result[Bytes, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readString</span>(): <span class="fn-ret">Result[String, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readLineOpt</span>(): <span class="fn-ret">Result[Option[String], IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readLines</span>()</div>
+              <div class="api-sig"><span class="fn-owner">f.</span><span class="fn-name">read</span>(maxBytes: Int): <span class="fn-ret">Result[Bytes, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readAll</span>(): <span class="fn-ret">Result[Bytes, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readString</span>(): <span class="fn-ret">Result[String, IoError]</span> &nbsp;|&nbsp; <span class="fn-name">readLineOpt</span>(): <span class="fn-ret">Result[Option[String], IoError]</span> &nbsp;|&nbsp; <span class="fn-name">lines</span>: <span class="fn-ret">Iterator[String]</span></div>
             </div>
-            <p class="api-desc">Chunked raw byte reading and buffered line-by-line reading (returning <code>Ok(None)</code> cleanly at EOF).</p>
+            <p class="api-desc">Chunked raw byte reading, buffered single-line reading, and lazy <code>O(1)</code>-memory line-by-line streaming via <code>f.lines</code>.</p>
           </article>
 
           <article class="api-card" id="file-write" data-name="File.write / writeLine / printf" data-module="File" data-aliases="writeString println">

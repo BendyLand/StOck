@@ -9,6 +9,7 @@ odin-vm/odin-vm
 problems.txt
 test_results
 *.star
-stock
+/stock
 dist
 plan.txt
+AGENTS.md

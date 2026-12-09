@@ -70,19 +70,17 @@ enum Shape:
 		printf("area = %.2f\n", s.area)
 ```
 
-### 3. Safe Errors & Automatic Cleanup: `Result` & `defer`
+### 3. Safe Errors & Automatic Cleanup: `Result`, `?` & `defer`
 
 ```st
 def writeSummary(dir: String, lines: List[String]): Result[Int, IoError] =
 	val path = Path.join(dir, "report.txt")
-	Fs.open(path, "w+") match
-		case Err(e) => Err(e)
-		case Ok(fh) =>
-			defer fh.close()
-			for line <- lines do
-				val _ = fh.writeLine(line)
-			val _ = fh.flush()
-			fh.size().map(sz => sz.toInt)
+	val fh = Fs.open(path, "w+")?
+	defer fh.close()
+	for line <- lines do
+		val _ = fh.writeLine(line)?
+	fh.flush()?
+	Ok(fh.size()?.toInt)
 ```
 
 ---
@@ -139,9 +137,9 @@ Most everyday types and modules (`println`, `String`, `List`, `Map`, `Set`, `Opt
 
 | Area | Modules & Types | Highlights |
 | --- | --- | --- |
-| **Core & Errors** | Prelude, `Option[T]`, `Result[T, E]`, `IoError`, `NetError` | `println`, `printf`, `readLine`, `assert`, `Some`/`None`, `Ok`/`Err` |
+| **Core & Errors** | Prelude, `Option[T]`, `Result[T, E]`, `IoError`, `NetError` | `println`, `printf`, `readLine` (`Option[String]`), `?` early-return, monadic `for ... yield` |
 | **Text, Bytes & Regex** | `String`, `Char`, `StringBuilder`, `Bytes`, `Regex` | UTF-8 helpers, safe `.toIntOpt` parsers, endian binary I/O, capture groups |
-| **Collections** | `List`, `Array`, `ArrayBuffer`, `Deque`, `PriorityQueue`, `Map`, `MutableMap`, `Set`, `MutableSet` | Immutable & mutable sequences, double-ended ring buffers, heaps, structural maps & sets |
+| **Collections & Streams** | `List`, `Array`, `ArrayBuffer`, `Deque`, `PriorityQueue`, `Map`, `MutableMap`, `Set`, `MutableSet`, `Iterator`, `Ordering` | Immutable & mutable collections, lazy `O(1)`-memory `Iterator`/`View`, `a -> b`, `++`, `|>`, `Ordering.by` |
 | **Files, OS & Time** | `Path`, `Fs`, `File`, `StdIn`/`StdOut`/`Console`, `Sys`, `Process`, `Time`, `DateTime` | Path manipulation, streaming & whole-file I/O, CLI env, piped child processes, timers & ISO-8601 dates |
 | **Math & Testing** | `Math`, `@test`, `Assert` (`std.test`) | Constants, trig, bit intrinsics, seeded PRNG, and built-in unit test assertions |
 

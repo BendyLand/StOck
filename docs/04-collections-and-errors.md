@@ -18,10 +18,10 @@ val nums = List(10, 20, 30)
 val more = 5 :: nums
 println(more.filter(_ >= 10).map(_ * 2)) // List(20, 40, 60)
 
-// Map: key-value lookup built from (key, value) tuple pairs
+// Map: key-value lookup built with `key -> value` pairs (or `(key, value)` tuples)
 val capitals = Map(
-	("France", "Paris"),
-	("Japan", "Tokyo")
+	"France" -> "Paris",
+	"Japan" -> "Tokyo"
 )
 println(capitals.get("Japan"))               // Some(Tokyo)
 println(capitals.getOrElse("Brazil", "N/A")) // N/A
@@ -32,7 +32,20 @@ println(tags.contains("fast")) // true
 println(tags.size)             // 2
 ```
 
-> **Note for Scala/Rust users:** `Map` entries are written as `(key, value)` tuples—for example, `Map(("a", 1), ("b", 2))`.
+> **Tip:** `a -> b` constructs a 2-element `(a, b)` tuple anywhere—ideal for `Map("a" -> 1, "b" -> 2)`—and `++` concatenates collections, strings, bytes, and lazy iterators!
+
+### Lazy Streaming Views (`Iterator[T]`)
+
+When processing large files, directory trees, or infinite sequences without allocating intermediate lists, call `.iterator` (or `Iterator.from`, `Iterator.iterate`, `Iterator.unfold`, `Fs.lines`, `Fs.walkDirIter`):
+
+```st
+val firstSquares = Iterator.from(1)
+	.filter(_ % 2 == 1)
+	.map(n => n * n)
+	.take(4)
+	.toList
+println(firstSquares) // List(1, 9, 25, 49)
+```
 
 ### Mutable Builders: `ArrayBuffer`, `MutableMap`, `MutableSet`
 
@@ -92,35 +105,26 @@ parsePort("8080") match
 ```
 
 Handy shortcuts on both `Option` and `Result`:
+- **`expr?` early-return operator** — unwraps `Some(v)` / `Ok(v)` or immediately unwinds active `defer`s and returns `None` / `Err(e)` from the enclosing function!
+- **Monadic `for ... yield`** — chains multiple `Option`s or `Result`s cleanly (`for a <- parsePort("80"); b <- parsePort("443") yield a + b`)!
 - `.getOrElse(default)` — unwrap the value or fall back to `default`
 - `.map(fn)` / `.flatMap(fn)` — transform the success value if present
 - `.unwrap` — extract the value immediately (aborts the program if `None` / `Err`; handy in quick scripts)
 
 ---
 
-## 4. Files, Paths & Guaranteed Cleanup with `defer`
+## 4. Files, Streaming Lines & Guaranteed Cleanup with `defer`
 
-Use `Path` to join file paths cleanly and `Fs` to read or write files.
+Use `Path` to join file paths cleanly and `Fs` to read, stream, or write files.
 
-When opening a streaming `File` handle (or temporary directory), **`defer`** schedules cleanup code to run automatically at the end of the current block—even if you exit early with `return`, `break`, or `continue`!
+When opening a streaming `File` handle (or temporary directory), **`defer`** schedules cleanup code to run automatically at the end of the current block—even if you exit early with `?`, `return`, `break`, or `continue`!
 
 ```st
 def countNonEmptyLines(filePath: String): Result[Int, IoError] =
-	Fs.open(filePath, "r") match
-		case Err(e) => Err(e)
-		case Ok(file) =>
-			defer file.close() // Guaranteed to run when this case block exits!
+	val file = Fs.open(filePath, "r")?
+	defer file.close() // Guaranteed to run on Ok or early `?` Err return!
 
-			var count = 0
-			var keepReading = true
-			while keepReading do
-				file.readLineOpt() match
-					case Ok(Some(line)) =>
-						if line.trim.nonEmpty then
-							count += 1
-					case _ =>
-						keepReading = false
-			Ok(count)
+	Ok(file.lines.filter(line => line.trim.nonEmpty).count)
 ```
 
 For smaller text files, `Fs.readString(path)` and `Fs.writeString(path, content)` handle opening and closing in a single call:

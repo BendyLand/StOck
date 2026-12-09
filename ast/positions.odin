@@ -72,6 +72,8 @@ leading_child :: proc(e: StExpr) -> ^StExpr {
 		return v.Cond
 	case StWhile:
 		return v.Cond
+	case StTry:
+		return v.Operand
 	case StTupleExpr:
 		if len(v.Elems) > 0 do return v.Elems[0]
 	}

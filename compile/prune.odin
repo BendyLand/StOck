@@ -373,8 +373,23 @@ prune_and_peephole_bundle :: proc(
 		arena          = arena,
 	}
 
-	// `toString` can be invoked implicitly by `Print`/`Println`/`ToString`/string interpolation.
+	// Implicit VM protocol hooks on live (instantiated) types:
+	// - `toString`: `Print`/`Println`/string interpolation
+	// - `equals` / `hashCode`: `==`/`!=`, `Map`, `MutableMap`, `Set`, `MutableSet`, `Iterator.distinct`
+	// - `compareTo` / `compare`: `<`/`<=`/`>`/`>=`, `.sorted`, `.min`/`.max`, `Ordering`, `PriorityQueue`
+	// - `iterator` / `hasNext` / `next`: `to_iterator_data` / `Iterator.flatMap` / dynamic `for`
 	ctx.called_methods["toString"] = true
+	ctx.called_methods["equals"] = true
+	ctx.called_methods["hashCode"] = true
+	ctx.called_methods["$get$hashCode"] = true
+	ctx.called_methods["compareTo"] = true
+	ctx.called_methods["compare"] = true
+	ctx.called_methods["iterator"] = true
+	ctx.called_methods["$get$iterator"] = true
+	ctx.called_methods["hasNext"] = true
+	ctx.called_methods["$get$hasNext"] = true
+	ctx.called_methods["next"] = true
+	ctx.called_methods["$get$next"] = true
 
 	scan_live_code_items(&ctx, opt_main[:])
 	for bi in 0 ..< len(blocks) {

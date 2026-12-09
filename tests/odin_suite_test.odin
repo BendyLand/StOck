@@ -741,6 +741,7 @@ def testPassAfterFailure(): Unit =
 		"tests/stock/07_errors_text_bytes_and_regex_test.st",
 		"tests/stock/08_collections_and_math_test.st",
 		"tests/stock/11_gc_reentrancy_and_edge_cases_test.st",
+		"tests/stock/17_ergonomics_extensions_iterators_bounds_test.st",
 	}
 	summary, all_ok := testrunner.run_stock_test_suites(testrunner.StockTestOptions{
 		targets = core_suites,
@@ -1175,4 +1176,197 @@ import "utils"
 	testing.expectf(t, p0_ok, "Expected choice '0' (none/library) to succeed: %s", p0_err)
 	p0_info := compile.format_target_info(pick0_star, h.alloc)
 	testing.expect(t, strings.contains(p0_info, "STAR v1 (library)"), "Expected choice 0 to emit library archive")
+}
+
+// ============================================================================
+// 19. Section 1: Prelude.readLine Option, Negative Bounds/? Diagnostics & .star
+// ============================================================================
+
+@(test)
+test_section1_readline_option_and_negative_diagnostics :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	// 1. Top-level Prelude `readLine()` and `readLine(prompt)` return `Option[String]`
+	//    (never leaking raw `Null`), both directly and from `.star` archives.
+	rl_src := `
+@main def run(): Unit =
+	val a: Option[String] = readLine()
+	val b: Option[String] = readLine("prompt> ")
+	val c: Option[String] = readLine()
+	val summary = List(a, b, c).map(opt => opt match
+		case Some(s) => s"Some($s)"
+		case None => "None"
+	).mkString("|")
+	println("")
+	println(summary)
+`
+	out_direct := run_stock_snippet(t, &h, "readline_opt.st", rl_src, stdin_str = "alpha\nbeta\n")
+	testing.expect(t, strings.contains(out_direct, "Some(alpha)|Some(beta)|None"), "Expected Prelude.readLine() to return Some/None")
+
+	out_star := run_stock_snippet(t, &h, "readline_opt_star.st", rl_src, stdin_str = "one\n", via_star = true)
+	testing.expect(t, strings.contains(out_star, "Some(one)|None|None"), "Expected Prelude.readLine() via .star to return Some/None")
+
+	// 2. Negative compile-time diagnostics for unsatisfied type bounds and invalid `?`
+	NegativeCase :: struct {
+		name:          string,
+		code:          string,
+		expected_frag: string,
+	}
+	neg_cases := []NegativeCase{
+		{
+			name = "neg_trait_bound.st",
+			code = `trait Renderable:
+	def render(): String
+
+class Plain(val x: Int)
+
+def showIt[T <: Renderable](v: T): String = v.render()
+
+@main def run(): Unit =
+	println(showIt(Plain(1)))
+`,
+			expected_frag = "does not satisfy bound",
+		},
+		{
+			name = "neg_numeric_bound.st",
+			code = `def addPair[T <: Numeric](a: T, b: T): T = a + b
+
+@main def run(): Unit =
+	println(addPair("not", "num"))
+`,
+			expected_frag = "does not satisfy bound",
+		},
+		{
+			name = "neg_try_non_adt.st",
+			code = `def compute(): Option[Int] =
+	val x = 42?
+	Some(x)
+
+@main def run(): Unit =
+	println(compute())
+`,
+			expected_frag = "'?' operator requires",
+		},
+		{
+			name = "neg_try_mismatched_return.st",
+			code = `def badMix(): Result[Int, String] =
+	val x = Some(10)?
+	Ok(x)
+
+@main def run(): Unit =
+	println(badMix())
+`,
+			expected_frag = "requires enclosing function to return",
+		},
+	}
+
+	for nc in neg_cases {
+		p, _ := filepath.join({h.tmp_dir, nc.name}, h.alloc)
+		_ = os.write_entire_file_from_string(p, nc.code)
+		snap := compile.analyze_entry_for_lsp(p, h.alloc)
+		diags := snap.diagnostics[p]
+		testing.expectf(t, len(diags) > 0, "Expected compile diagnostic for %s, got 0 diagnostics", nc.name)
+		matched := false
+		for d in diags {
+			if strings.contains(d.message, nc.expected_frag) {
+				matched = true
+				break
+			}
+		}
+		testing.expectf(t, matched, "Expected diagnostic containing '%s' for %s, got: %v", nc.expected_frag, nc.name, diags)
+	}
+}
+
+@(test)
+test_section1_star_library_extensions_bounds_and_extractors :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	lib_src_dir, _ := filepath.join({h.tmp_dir, "ergolib_src"}, h.alloc)
+	lib_out_dir, _ := filepath.join({h.tmp_dir, "ergolib_out"}, h.alloc)
+	app_dir, _ := filepath.join({h.tmp_dir, "ergo_app"}, h.alloc)
+	_ = os.make_directory(lib_src_dir)
+	_ = os.make_directory(lib_out_dir)
+	_ = os.make_directory(app_dir)
+
+	lib_st, _ := filepath.join({lib_src_dir, "ergolib.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(lib_st, `package ergolib
+
+trait Scored:
+	def score(): Int
+
+case class Entry(label: String, pts: Int) extends Scored:
+	def score(): Int = pts
+
+def bestOf[T <: Scored](a: T, b: T): T =
+	if a.score() >= b.score() then a else b
+
+extension (s: String):
+	def slugify: String = s.trim.toLowerCase.replace(" ", "-")
+
+extension [T <: Scored](item: T) def badge: String =
+	s"[${item.score()}]"
+
+object KeyInt:
+	def unapply(raw: String): Option[(String, Int)] =
+		val parts = raw.split("=")
+		if parts.length == 2 then
+			parts(1).toIntOpt.map(n => (parts(0), n))
+		else
+			None
+`)
+
+	ergo_star, _ := filepath.join({lib_out_dir, "ergolib.star"}, h.alloc)
+	_ = compile.compile_to_star(lib_src_dir, ergo_star, h.alloc)
+	_ = os.remove_all(lib_src_dir)
+
+	info := compile.format_target_info(ergo_star, h.alloc)
+	testing.expect(t, strings.contains(info, "Package: ergolib"), "Expected ergolib package in --info")
+	testing.expect(t, strings.contains(info, "def bestOf[T <: Scored]"), "Expected bounded generic signature in --info")
+	testing.expect(t, strings.contains(info, "extension"), "Expected extension declaration in --info")
+	testing.expect(t, strings.contains(info, "object KeyInt"), "Expected extractor object KeyInt in --info")
+
+	app_st, _ := filepath.join({app_dir, "main.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(app_st, `package main
+
+import ergolib.*
+
+case class LocalCard(title: String, rating: Int) extends Scored:
+	def score(): Int = rating
+
+@main def run(): Unit =
+	val winner = bestOf(Entry("alpha", 12), Entry("beta", 29))
+	val local = LocalCard(" My Card ", 50)
+	val parsed = "retries=7" match
+		case KeyInt(k, n) => s"$k:$n"
+		case _ => "none"
+	println(s"${winner.label}${winner.badge}|${local.title.slugify}${local.badge}|$parsed")
+`)
+
+	lib_paths := []string{lib_out_dir}
+	compile.set_extra_lib_paths(lib_paths)
+	defer compile.clear_extra_lib_paths()
+
+	snap := compile.analyze_entry_for_lsp(app_st, h.alloc)
+	if diags, has_d := snap.diagnostics[app_st]; has_d {
+		testing.expectf(t, len(diags) == 0, "Expected 0 LSP diagnostics against ergolib.star, got: %v", diags)
+	}
+
+	bundle := compile.load_or_compile_target(app_st, h.alloc)
+	defer delete(bundle.methods)
+
+	state := vm.VM{
+		program               = bundle.bytecode,
+		methods               = bundle.methods,
+		const_pool            = bundle.consts,
+		capture_stdout        = true,
+		keep_alive_after_halt = true,
+	}
+	vm.run_vm(&state, h.alloc)
+	out := strings.trim_space(string(state.captured_stdout[:]))
+	state.keep_alive_after_halt = false
+	vm.destroy_vm_state(&state)
+
+	testing.expect_value(t, out, "beta[29]|my-card[50]|retries:7")
 }

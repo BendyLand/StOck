@@ -77,6 +77,16 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 			}
 			return h
 		case ^heap.Struct:
+			if pc_p, has_p := lookup_method_pc(vm, x.type_name, ".$get$hashCode", ""); has_p {
+				if hv, ok_h := eval_method_sync(vm, pc_p, d, context.temp_allocator); ok_h && hv.kind == i64 {
+					return mix_u64(transmute(u64)hv.value.(i64) ~ 0x66)
+				}
+			}
+			if pc_m, has_m := lookup_method_pc(vm, x.type_name, ".hashCode", ""); has_m {
+				if hv, ok_h := eval_method_sync(vm, pc_m, d, context.temp_allocator); ok_h && hv.kind == i64 {
+					return mix_u64(transmute(u64)hv.value.(i64) ~ 0x66)
+				}
+			}
 			if fcsv_d, is_case := heap.struct_get(x, "$fields"); is_case {
 				h := fnv1a_bytes(transmute([]u8)x.type_name)
 				fcsv := utils.to_string(fcsv_d.value)
@@ -119,7 +129,7 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 			return mix_u64(transmute(u64)id)
 		case ^heap.Array, ^heap.ArrayBuffer, ^heap.Deque, ^heap.PriorityQueue,
 		     ^heap.StringBuilder, ^heap.Regex, ^heap.FileHandle, ^heap.ChildProcess,
-		     ^heap.Closure, ^heap.Cell:
+		     ^heap.Closure, ^heap.Cell, ^heap.Iterator:
 			return mix_u64(transmute(u64)id)
 		}
 	}
@@ -158,19 +168,122 @@ compare_data_natural :: proc(vm: ^VM, a, b: types.Data, allocator: mem.Allocator
 		if oka && okb {
 			va, isa := oa.(^heap.Variant)
 			vb, isb := ob.(^heap.Variant)
-			if isa && isb && va.tag == "$Tuple" && vb.tag == "$Tuple" {
-				n := min(len(va.fields), len(vb.fields))
-				for i in 0 ..< n {
-					c := compare_data_natural(vm, va.fields[i], vb.fields[i], allocator)
-					if c != 0 do return c
+			if isa && isb {
+				if va.tag == "$Tuple" && vb.tag == "$Tuple" {
+					n := min(len(va.fields), len(vb.fields))
+					for i in 0 ..< n {
+						c := compare_data_natural(vm, va.fields[i], vb.fields[i], allocator)
+						if c != 0 do return c
+					}
+					return len(va.fields) - len(vb.fields)
 				}
-				return len(va.fields) - len(vb.fields)
+				if enum_owner, has_en := variant_enum_owner(va.tag); has_en {
+					if pc_cmp, has_c := lookup_method_pc4(vm, "enum$", enum_owner, ".", "compareTo"); has_c {
+						pair := [2]types.Data{a, b}
+						if res, ok_c := invoke_pc_sync(vm, pc_cmp, nil, 0, pair[:], allocator); ok_c && res.kind == i64 {
+							return int(res.value.(i64))
+						}
+					}
+					if pc_cmp2, has_c2 := lookup_method_pc4(vm, "enum$", enum_owner, ".", "compare"); has_c2 {
+						pair := [2]types.Data{a, b}
+						if res, ok_c := invoke_pc_sync(vm, pc_cmp2, nil, 0, pair[:], allocator); ok_c && res.kind == i64 {
+							return int(res.value.(i64))
+						}
+					}
+				}
+			}
+			sa_st, is_sa := oa.(^heap.Struct)
+			_, is_sb := ob.(^heap.Struct)
+			if is_sa && is_sb {
+				if pc_cmp, has_c := lookup_method_pc(vm, sa_st.type_name, ".compareTo", ""); has_c {
+					pair := [2]types.Data{a, b}
+					if res, ok_c := invoke_pc_sync(vm, pc_cmp, nil, 0, pair[:], allocator); ok_c && res.kind == i64 {
+						return int(res.value.(i64))
+					}
+				}
+				if pc_cmp2, has_c2 := lookup_method_pc(vm, sa_st.type_name, ".compare", ""); has_c2 {
+					pair := [2]types.Data{a, b}
+					if res, ok_c := invoke_pc_sync(vm, pc_cmp2, nil, 0, pair[:], allocator); ok_c && res.kind == i64 {
+						return int(res.value.(i64))
+					}
+				}
 			}
 		}
 	}
 	sa := format_data(vm, a, allocator)
 	sb := format_data(vm, b, allocator)
 	return -1 if sa < sb else (1 if sa > sb else 0)
+}
+
+eval_ordering_compare :: proc(vm: ^VM, ord: types.Data, a, b: types.Data, allocator: mem.Allocator) -> (int, bool) {
+	if ord.kind == types.ref {
+		if obj, exists := heap_lookup(vm, i64(ord.value.(types.ref))); exists {
+			if v, is_v := obj.(^heap.Variant); is_v {
+				switch v.tag {
+				case "Ordering#Natural":
+					c := compare_data_natural(vm, a, b, allocator)
+					return c, !(vm.comptime_aborted || vm.test_failed)
+				case "Ordering#Reverse":
+					if len(v.fields) == 0 {
+						c := compare_data_natural(vm, a, b, allocator)
+						return -c, !(vm.comptime_aborted || vm.test_failed)
+					}
+					c, ok := eval_ordering_compare(vm, v.fields[0], a, b, allocator)
+					return -c, ok
+				case "Ordering#By":
+					rm := gc_mark_root_point(vm)
+					defer gc_restore_roots(vm, rm)
+					gc_push_root(vm, ord)
+					gc_push_root(vm, b)
+					arg1 := [1]types.Data{a}
+					ka, ok1 := eval_callable_sync(vm, v.fields[0], arg1[:], allocator)
+					if !ok1 do return 0, false
+					gc_push_root(vm, ka)
+					arg2 := [1]types.Data{b}
+					kb, ok2 := eval_callable_sync(vm, v.fields[0], arg2[:], allocator)
+					if !ok2 do return 0, false
+					if len(v.fields) >= 2 {
+						return eval_ordering_compare(vm, v.fields[1], ka, kb, allocator)
+					}
+					c := compare_data_natural(vm, ka, kb, allocator)
+					return c, !(vm.comptime_aborted || vm.test_failed)
+				case "Ordering#Then":
+					c1, ok1 := eval_ordering_compare(vm, v.fields[0], a, b, allocator)
+					if !ok1 || c1 != 0 do return c1, ok1
+					return eval_ordering_compare(vm, v.fields[1], a, b, allocator)
+				case "Ordering#FromLess":
+					pair1 := [2]types.Data{a, b}
+					lt1, ok1 := eval_callable_sync(vm, v.fields[0], pair1[:], allocator)
+					if !ok1 do return 0, false
+					if utils.to_bool(lt1.value) do return -1, true
+					pair2 := [2]types.Data{b, a}
+					lt2, ok2 := eval_callable_sync(vm, v.fields[0], pair2[:], allocator)
+					if !ok2 do return 0, false
+					if utils.to_bool(lt2.value) do return 1, true
+					return 0, true
+				}
+			}
+			if st, is_st := obj.(^heap.Struct); is_st {
+				if pc_cmp, has_c := lookup_method_pc(vm, st.type_name, ".compare", ""); has_c {
+					args := [3]types.Data{ord, a, b}
+					res, ok_c := invoke_pc_sync(vm, pc_cmp, nil, 0, args[:], allocator)
+					if !ok_c do return 0, false
+					return int(utils.to_int(res.value)), true
+				}
+			}
+		}
+	}
+	call_args := [2]types.Data{a, b}
+	res, ok_c := eval_callable_sync(vm, ord, call_args[:], allocator)
+	if !ok_c do return 0, false
+	if res.kind == bool {
+		if res.value.(bool) do return -1, true
+		rev_args := [2]types.Data{b, a}
+		res2, ok2 := eval_callable_sync(vm, ord, rev_args[:], allocator)
+		if !ok2 do return 0, false
+		return (1 if utils.to_bool(res2.value) else 0), true
+	}
+	return int(utils.to_int(res.value)), true
 }
 
 data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
@@ -240,6 +353,12 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 		sa, is_sa := obj_a.(^heap.Struct)
 		sb, is_sb := obj_b.(^heap.Struct)
 		if is_sa && is_sb {
+			if pc_eq, has_eq := lookup_method_pc(vm, sa.type_name, ".equals", ""); has_eq {
+				pair := [2]types.Data{lhs, rhs}
+				if eq_v, ok_eq := invoke_pc_sync(vm, pc_eq, nil, 0, pair[:], context.temp_allocator); ok_eq && eq_v.kind == bool {
+					return eq_v.value.(bool)
+				}
+			}
 			// `case class` instances store `"$fields"` metadata and use structural equality!
 			_, case_a := heap.struct_get(sa, "$fields")
 			_, case_b := heap.struct_get(sb, "$fields")
@@ -612,6 +731,9 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 			return
 		case ^heap.Cell:
 			format_data_into(vm, b, x.value, allocator)
+			return
+		case ^heap.Iterator:
+			strings.write_string(b, "<iterator>")
 			return
 		}
 	}

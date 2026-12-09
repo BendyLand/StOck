@@ -24,9 +24,22 @@ RegisteredTrait :: struct {
 	site: DeclSiteInfo,
 }
 
+RegisteredExtensionMethod :: struct {
+	func_qkey:   string,
+	func_label:  string,
+	ext_tparams: []string,
+	ext_tbounds: []ast.StTypeBound,
+	self_param:  ast.StParam,
+	recv_head:   string, // canonical type head (or "*" when SelfParam.Type is an extension type parameter)
+	method:      ast.StMethodDecl,
+	is_private:  bool,
+	site:        DeclSiteInfo,
+}
+
 DeferredLambda :: struct {
 	label:            string,
 	params:           []string,
+	return_type:      ^ast.StType,
 	body:             ^ast.StExpr,
 	captures:         []string,
 	boxed_upvalues:   map[string]bool,
@@ -60,6 +73,8 @@ StCompiler :: struct {
 	type_alias_decls:    map[string]ast.StTypeAliasDecl,
 	top_funcs:           map[string]ast.StMethodDecl,
 	top_vars:            map[string]ast.StFieldDecl,
+	ext_methods:         map[string][dynamic]RegisteredExtensionMethod, // method_name -> registered extensions
+	ext_counter:         int,
 	decl_sites:          map[string]DeclSiteInfo,
 	comptime_vars:       map[string]int,             // qvar -> const_idx
 	comptime_obj_fields: map[string]int,             // "qobj.field" -> const_idx
@@ -94,14 +109,18 @@ FuncScope :: struct {
 	enclosing_enum:       string,
 	has_this:             bool,
 	in_ctor:              bool,
+	in_callable:          bool,
 	next_slot:            int,
 	scopes:               [dynamic]map[string]LocalBinding,
 	local_defs:           [dynamic]map[string]ast.StMethodDecl,
 	comptime_locals:      [dynamic]map[string]int,
+	comptime_local_types: map[string]^ast.StType,
+	comptime_local_qkeys: map[string]string,
 	upvalues:             map[string]int,
 	boxed_upvalues:       map[string]bool,
 	captured_vars:        map[string]bool,
 	active_type_params:   map[string]bool,
+	type_param_bounds:    map[string]^ast.StType,
 	return_type:          ^ast.StType,
 	loop_break_labels:    [dynamic]string,
 	loop_continue_labels: [dynamic]string,

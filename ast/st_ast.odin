@@ -23,6 +23,11 @@ StTupleType :: struct {
 	ElemTypes: []^StType,
 }
 
+StTypeBound :: struct {
+	Param: string,
+	Bound: ^StType,
+}
+
 StParam :: struct {
 	Name:     string,
 	Type:     ^StType,
@@ -53,6 +58,7 @@ StMethodDecl :: struct {
 	TestLabel:  string,
 	HasParens:  bool,
 	TypeParams: []string,
+	TypeBounds: []StTypeBound,
 	Params:     []StParam,
 	ReturnType: ^StType,
 	Body:       ^StExpr, // nil for abstract trait method declarations
@@ -66,6 +72,7 @@ StClassDecl :: struct {
 	IsPrivate:      bool,
 	HasPrimaryCtor: bool,
 	TypeParams:     []string,
+	TypeBounds:     []StTypeBound,
 	Extends:        []string,
 	Params:         []StParam,
 	Fields:         []StFieldDecl,
@@ -79,6 +86,7 @@ StTraitDecl :: struct {
 	Name:       string,
 	IsPrivate:  bool,
 	TypeParams: []string,
+	TypeBounds: []StTypeBound,
 	Extends:    []string,
 	Fields:     []StFieldDecl,
 	Methods:    []StMethodDecl,
@@ -108,6 +116,7 @@ StEnumDecl :: struct {
 	Name:       string,
 	IsPrivate:  bool,
 	TypeParams: []string,
+	TypeBounds: []StTypeBound,
 	Extends:    []string,
 	Cases:      []StEnumCase,
 	Fields:     []StFieldDecl,
@@ -120,6 +129,7 @@ StTypeAliasDecl :: struct {
 	Name:       string,
 	IsPrivate:  bool,
 	TypeParams: []string,
+	TypeBounds: []StTypeBound,
 	Target:     ^StType,
 	NameSpan:   ByteSpan,
 	Span:       ByteSpan,
@@ -142,6 +152,15 @@ StImportDecl :: struct {
 	Span:      ByteSpan,
 }
 
+StExtensionDecl :: struct {
+	IsPrivate:  bool,
+	TypeParams: []string,
+	TypeBounds: []StTypeBound,
+	SelfParam:  StParam,
+	Methods:    []StMethodDecl,
+	Span:       ByteSpan,
+}
+
 StTopExpr :: struct {
 	Expr: ^StExpr,
 }
@@ -152,6 +171,7 @@ StTopDecl :: union {
 	StObjectDecl,
 	StEnumDecl,
 	StTypeAliasDecl,
+	StExtensionDecl,
 	StMethodDecl,
 	StFieldDecl,
 	StTopExpr,
@@ -274,6 +294,7 @@ StExpr :: union {
 	StMatch,
 	StLambda,
 	StComptime,
+	StTry,
 	StReturn,
 	StBreak,
 	StContinue,
@@ -397,6 +418,10 @@ StLambda :: struct {
 
 StComptime :: struct {
 	Body: ^StExpr,
+}
+
+StTry :: struct {
+	Operand: ^StExpr,
 }
 
 StReturn :: struct {

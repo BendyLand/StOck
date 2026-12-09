@@ -911,7 +911,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			}
 
 			// 0. Built-in virtual stdlib imports
-			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/errors" || imp.Path == "std/result" || imp.Path == "std/text" {
+			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/iter" || imp.Path == "std/ordering" || imp.Path == "std/errors" || imp.Path == "std/result" || imp.Path == "std/text" {
 				for sel in imp.Selectors {
 					if !sel.IsWildcard && sel.LocalName != "_" {
 						lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
@@ -1024,6 +1024,9 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			   imp.Path == "ArrayBuffer" || imp.Path == "std/collections/ArrayBuffer" ||
 			   imp.Path == "Deque" || imp.Path == "std/collections/Deque" ||
 			   imp.Path == "PriorityQueue" || imp.Path == "std/collections/PriorityQueue" ||
+			   imp.Path == "Iterator" || imp.Path == "std/collections/Iterator" || imp.Path == "std/iter/Iterator" ||
+			   imp.Path == "View" || imp.Path == "std/collections/View" || imp.Path == "std/iter/View" ||
+			   imp.Path == "Ordering" || imp.Path == "std/collections/Ordering" || imp.Path == "std/ordering/Ordering" ||
 			   imp.Path == "StringBuilder" || imp.Path == "std/text/StringBuilder" ||
 			   imp.Path == "DateTime" || imp.Path == "std/time/DateTime" ||
 			   imp.Path == "SeekFrom" || imp.Path == "std/fs/SeekFrom" ||
@@ -1033,13 +1036,14 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				if slash := strings.last_index_byte(short_m, '/'); slash >= 0 {
 					short_m = short_m[slash + 1:]
 				}
-				mod_owner := fmt.aprintf("%s#Module", short_m, allocator = arena)
+				canon_m := "Iterator" if short_m == "View" else short_m
+				mod_owner := fmt.aprintf("%s#Module", canon_m, allocator = arena)
 				if imp.IsUsing || len(imp.Selectors) > 0 {
 					register_owner_member_import(&lf.imports, mod_owner, imp)
 				} else if imp.Alias != "" && imp.Alias != "_" {
 					lf.imports.selective_syms[imp.Alias] = SelectiveSym {
 						pkg_id    = "$builtin$",
-						orig_name = short_m,
+						orig_name = canon_m,
 					}
 				}
 				continue

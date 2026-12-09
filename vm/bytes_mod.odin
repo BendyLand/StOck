@@ -124,7 +124,7 @@ handle_bytes_module_invoke :: proc(
 			id := alloc_heap_obj(vm, b)
 			push(vm, types.data(types.ref(id), nil))
 			return false
-		case "fromString":
+		case "fromString", "fromUtf8":
 			s := utils.to_string(args[0].value)
 			push(vm, make_bytes_from_slice(vm, transmute([]u8)s))
 			return false

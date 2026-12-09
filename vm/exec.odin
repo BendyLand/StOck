@@ -1182,7 +1182,8 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			rhs := pop(vm, allocator)
 			lhs := pop(vm, allocator)
 			is_mixed_num := (lhs.kind == i64 || lhs.kind == f64) && (rhs.kind == i64 || rhs.kind == f64) && lhs.kind != rhs.kind
-			if lhs.kind != rhs.kind && !is_mixed_num {
+			is_both_opt := types.is_unboxed_option(lhs.kind) && types.is_unboxed_option(rhs.kind)
+			if lhs.kind != rhs.kind && !is_mixed_num && !is_both_opt {
 				fmt.eprintfln("Invalid comparison: '%v' (%v) and '%v' (%v)", lhs.value, lhs.kind, rhs.value, rhs.kind)
 				vm_fatal_exit(vm)
 			}
@@ -1222,6 +1223,17 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				case .Le: result = a <= b
 				case .Gt: result = a > b
 				case .Ge: result = a >= b
+				}
+			} else if lhs.kind == types.ref || is_both_opt {
+				cmp := compare_data_natural(vm, lhs, rhs, allocator)
+				if vm.comptime_aborted || vm.test_failed {
+					break
+				}
+				#partial switch op {
+				case .Lt: result = cmp < 0
+				case .Le: result = cmp <= 0
+				case .Gt: result = cmp > 0
+				case .Ge: result = cmp >= 0
 				}
 			} else {
 				fmt.eprintfln("Unsupported relational operation '%v' on type '%v'", op, lhs.kind)

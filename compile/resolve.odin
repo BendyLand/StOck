@@ -36,10 +36,13 @@ make_func_scope :: proc(
 		scopes               = make([dynamic]map[string]LocalBinding, 0, arena),
 		local_defs           = make([dynamic]map[string]ast.StMethodDecl, 0, arena),
 		comptime_locals      = make([dynamic]map[string]int, 0, arena),
+		comptime_local_types = make(map[string]^ast.StType, allocator = arena),
+		comptime_local_qkeys = make(map[string]string, allocator = arena),
 		upvalues             = make(map[string]int, allocator = arena),
 		boxed_upvalues       = make(map[string]bool, allocator = arena),
 		captured_vars        = make(map[string]bool, allocator = arena),
 		active_type_params   = make(map[string]bool, allocator = arena),
+		type_param_bounds    = make(map[string]^ast.StType, allocator = arena),
 		loop_break_labels    = make([dynamic]string, 0, arena),
 		loop_continue_labels = make([dynamic]string, 0, arena),
 		defer_scopes         = make([dynamic][dynamic]^ast.StExpr, 0, arena),
@@ -68,6 +71,18 @@ pop_block_scope :: proc(fs: ^FuncScope) {
 	}
 	if len(fs.defer_scopes) > 0 {
 		_ = builtin.pop(&fs.defer_scopes)
+	}
+}
+
+register_type_params_and_bounds :: proc(fs: ^FuncScope, tparams: []string, tbounds: []ast.StTypeBound) {
+	for tp in tparams {
+		fs.active_type_params[tp] = true
+	}
+	for tb in tbounds {
+		fs.active_type_params[tb.Param] = true
+		if tb.Bound != nil {
+			fs.type_param_bounds[tb.Param] = tb.Bound
+		}
 	}
 }
 
@@ -341,6 +356,17 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		case "empty", "of", "apply", "min", "max", "by", "withComparator", "fromList", "fromSeq":
 			return true
 		}
+	case "Iterator#Module":
+		switch name {
+		case "empty", "of", "apply", "range", "rangeInclusive", "from", "iterate", "continually",
+		     "fill", "unfold", "fromNext", "fromSeq", "fromList":
+			return true
+		}
+	case "Ordering#Module":
+		switch name {
+		case "by", "reverse", "natural", "compare":
+			return true
+		}
 	case "StringBuilder#Module":
 		switch name {
 		case "empty", "of", "apply", "new", "withCapacity":
@@ -360,10 +386,10 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Fs#Module":
 		switch name {
-		case "readString", "readBytes", "readLines", "writeString", "writeBytes",
+		case "readString", "readBytes", "readLines", "lines", "writeString", "writeBytes",
 		     "appendString", "appendBytes", "open", "withFile",
 		     "exists", "isFile", "isDir", "isDirectory", "isSymlink",
-		     "stat", "lstat", "listDir", "readDir", "walkDir", "glob",
+		     "stat", "lstat", "listDir", "readDir", "walkDir", "walkDirIter", "glob",
 		     "mkdir", "mkdirAll", "remove", "removeAll", "rename", "move", "copy", "copyFile",
 		     "canonicalize", "absPath", "symlink", "readLink",
 		     "createTempFile", "openTempFile", "createTempDir":
@@ -443,6 +469,9 @@ resolve_stdlib_module_handle :: proc(fs: ^FuncScope, name: string) -> (string, b
 	case "ArrayBuffer":   return "ArrayBuffer#Module", true
 	case "Deque":         return "Deque#Module", true
 	case "PriorityQueue": return "PriorityQueue#Module", true
+	case "Iterator":      return "Iterator#Module", true
+	case "View":          return "Iterator#Module", true
+	case "Ordering":      return "Ordering#Module", true
 	case "StringBuilder": return "StringBuilder#Module", true
 	case "Regex":         return "Regex#Module", true
 	case "Path":          return "Path#Module", true
@@ -530,6 +559,11 @@ infer_static_type_qkey :: proc(c: ^StCompiler, fs: ^FuncScope, explicit_t: ^ast.
 				if _, ok := c.enums[nt.Name]; ok do return nt.Name
 				if _, ok := c.traits[nt.Name]; ok do return nt.Name
 				if _, ok := c.objects[nt.Name]; ok do return nt.Name
+				if fs.type_param_bounds != nil {
+					if bt, has_bt := fs.type_param_bounds[nt.Name]; has_bt && bt != explicit_t {
+						return infer_static_type_qkey(c, fs, bt, nil)
+					}
+				}
 				if dot := strings.index_byte(nt.Name, '.'); dot > 0 {
 					pkg_alias := nt.Name[:dot]
 					t_member := nt.Name[dot + 1:]
@@ -550,8 +584,13 @@ infer_static_type_qkey :: proc(c: ^StCompiler, fs: ^FuncScope, explicit_t: ^ast.
 			if e.Name == "this" && fs.enclosing_class != "" {
 				return fs.enclosing_class
 			}
-			if lb, ok := lookup_local(fs, e.Name); ok && lb.type_qkey != "" {
-				return lb.type_qkey
+			if lb, ok := lookup_local(fs, e.Name); ok {
+				if lb.type_qkey != "" do return lb.type_qkey
+				if lb.static_type != nil do return infer_static_type_qkey(c, fs, lb.static_type, nil)
+			}
+			if _, is_ct := lookup_comptime_local(fs, e.Name); is_ct {
+				if cq, has_cq := fs.comptime_local_qkeys[e.Name]; has_cq && cq != "" do return cq
+				if ct, has_ct := fs.comptime_local_types[e.Name]; has_ct && ct != nil do return infer_static_type_qkey(c, fs, ct, nil)
 			}
 		case ast.StMember:
 			if id, is_id := e.Object^.(ast.StIdent); is_id {
@@ -641,9 +680,12 @@ resolve_is_type_descriptor :: proc(c: ^StCompiler, fs: ^FuncScope, t: ^ast.StTyp
 		switch x.Name {
 		case "Int", "Long", "Byte", "UInt", "Double", "Boolean", "Char", "String", "Unit", "Null", "Any", "List", "Array",
 		     "Option", "Some", "None", "Result", "Ok", "Err", "IoError", "NetError",
-		     "Bytes", "ArrayBuffer", "Map", "MutableMap", "Set", "MutableSet",
+		     "Bytes", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet",
+		     "Iterator", "Range", "StringBuilder", "Regex", "RegexMatch", "DateTime", "File",
 		     "StdIn", "StdOut", "StdErr", "Console", "IO", "Math":
 			return x.Name
+		case "View":
+			return "Iterator"
 		}
 		if dot := strings.index_byte(x.Name, '.'); dot > 0 {
 			pkg_alias := x.Name[:dot]
@@ -1148,5 +1190,209 @@ lookup_static_struct_field_slot :: proc(c: ^StCompiler, qtype: string, field_nam
 		}
 	}
 	return -1, false
+}
+
+// ============================================================================
+// Extension Method & Custom Pattern Extractor (`unapply`) Resolution
+// ============================================================================
+
+canonical_extension_head :: proc(
+	c: ^StCompiler,
+	pkg_id: string,
+	file_imports: ^FileImports,
+	t: ^ast.StType,
+	ext_tparams: []string = nil,
+) -> string {
+	if t == nil do return "*"
+	resolved := resolve_type_alias(c, pkg_id, file_imports, t)
+	if resolved == nil do return "*"
+	switch x in resolved^ {
+	case ast.StTupleType:
+		return "Tuple"
+	case ast.StFuncType:
+		return "Function"
+	case ast.StNamedType:
+		if len(x.TypeArgs) == 0 && slice.contains(ext_tparams, x.Name) {
+			return "*"
+		}
+		if x.Name == "Any" {
+			return "*"
+		}
+		switch x.Name {
+		case "Int", "Long", "Byte", "UInt":
+			return "Int"
+		case "Double", "Float":
+			return "Double"
+		case "Boolean", "Bool":
+			return "Boolean"
+		case "View", "Iterator":
+			return "Iterator"
+		case "Char", "String", "Unit", "List", "Seq", "Array", "Range", "Option", "Result",
+		     "IoError", "NetError", "Bytes", "ArrayBuffer", "Deque", "PriorityQueue",
+		     "Map", "MutableMap", "Set", "MutableSet", "StringBuilder", "Regex", "RegexMatch",
+		     "File", "SeekFrom", "FileStat", "DirEntry", "ProcessResult", "ChildProcess", "DateTime":
+			return x.Name
+		}
+		tmp_fs := FuncScope{pkg_id = pkg_id, file_imports = file_imports}
+		if dot := strings.index_byte(x.Name, '.'); dot > 0 {
+			pkg_alias := x.Name[:dot]
+			member := x.Name[dot + 1:]
+			if tpkg, is_p := resolve_import_alias(c, &tmp_fs, pkg_alias); is_p {
+				return pkg_qual(tpkg, member, c.arena)
+			}
+		}
+		if _, ok := c.classes[x.Name]; ok do return x.Name
+		if _, ok := c.enums[x.Name]; ok do return x.Name
+		if _, ok := c.traits[x.Name]; ok do return x.Name
+		if _, ok := c.objects[x.Name]; ok do return x.Name
+		if qcls, ok := resolve_pkg_class(c, &tmp_fs, x.Name); ok do return qcls
+		if qen, _, ok := resolve_pkg_enum(c, &tmp_fs, x.Name); ok do return qen
+		if qtr, ok := resolve_pkg_trait(c, pkg_id, file_imports, x.Name); ok do return qtr
+		if qobj, ok := resolve_pkg_object(c, &tmp_fs, x.Name); ok do return qobj
+		return x.Name
+	}
+	return "*"
+}
+
+is_extension_visible :: proc(fs: ^FuncScope, ext: RegisteredExtensionMethod) -> bool {
+	if ext.site.pkg_id == fs.pkg_id {
+		return true
+	}
+	if ext.is_private || fs.file_imports == nil {
+		return false
+	}
+	if slice.contains(fs.file_imports.using_pkgs[:], ext.site.pkg_id) {
+		return true
+	}
+	for _, pid in fs.file_imports.aliases {
+		if pid == ext.site.pkg_id {
+			return true
+		}
+	}
+	for _, sel in fs.file_imports.selective_syms {
+		if sel.pkg_id == ext.site.pkg_id && (sel.orig_name == ext.method.Name || true) {
+			return true
+		}
+	}
+	return false
+}
+
+extension_head_matches :: proc(c: ^StCompiler, ext_head: string, recv_head: string) -> bool {
+	if ext_head == recv_head {
+		return true
+	}
+	if ext_head == "Seq" && (recv_head == "List" || recv_head == "Array" || recv_head == "ArrayBuffer" || recv_head == "Deque") {
+		return true
+	}
+	if ext_head == "Double" && recv_head == "Int" {
+		return true
+	}
+	if _, is_tr := c.traits[ext_head]; is_tr {
+		if cls, is_cls := c.classes[recv_head]; is_cls && len(cls.Extends) > 0 {
+			site := c.decl_sites[recv_head]
+			tkeys := make([dynamic]string, 0, c.arena)
+			collect_all_traits_rec(c, site.pkg_id, site.file_imports, cls.Extends, &tkeys, site.filepath)
+			if slice.contains(tkeys[:], ext_head) do return true
+		}
+		if en, is_en := c.enum_decls[recv_head]; is_en && len(en.Extends) > 0 {
+			site := c.decl_sites[recv_head]
+			tkeys := make([dynamic]string, 0, c.arena)
+			collect_all_traits_rec(c, site.pkg_id, site.file_imports, en.Extends, &tkeys, site.filepath)
+			if slice.contains(tkeys[:], ext_head) do return true
+		}
+		if obj, is_obj := c.objects[recv_head]; is_obj && len(obj.Extends) > 0 {
+			site := c.decl_sites[recv_head]
+			tkeys := make([dynamic]string, 0, c.arena)
+			collect_all_traits_rec(c, site.pkg_id, site.file_imports, obj.Extends, &tkeys, site.filepath)
+			if slice.contains(tkeys[:], ext_head) do return true
+		}
+	}
+	return false
+}
+
+find_extension_by_head :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	recv_head: string,
+	method_name: string,
+) -> (RegisteredExtensionMethod, bool) {
+	list, has_list := c.ext_methods[method_name]
+	if !has_list || len(list) == 0 {
+		return RegisteredExtensionMethod{}, false
+	}
+	// 1. Exact concrete head match
+	if recv_head != "" && recv_head != "*" {
+		for ext in list {
+			if ext.recv_head == recv_head && is_extension_visible(fs, ext) {
+				return ext, true
+			}
+		}
+		// 2. Supertype / trait / Seq match
+		for ext in list {
+			if ext.recv_head != "*" && extension_head_matches(c, ext.recv_head, recv_head) && is_extension_visible(fs, ext) {
+				return ext, true
+			}
+		}
+	}
+	// 3. Polymorphic wildcard receiver (`extension [T](x: T)`)
+	for ext in list {
+		if ext.recv_head == "*" && is_extension_visible(fs, ext) {
+			return ext, true
+		}
+	}
+	return RegisteredExtensionMethod{}, false
+}
+
+object_has_unapply :: proc(c: ^StCompiler, qobj: string) -> (ast.StMethodDecl, bool) {
+	obj, ok := c.objects[qobj]
+	if !ok do return ast.StMethodDecl{}, false
+	for m in obj.Methods {
+		if m.Name == "unapply" {
+			return m, true
+		}
+	}
+	site := c.decl_sites[qobj]
+	if tm, _, ok_t := find_method_in_traits(c, site.pkg_id, site.file_imports, obj.Extends, "unapply"); ok_t {
+		return tm, true
+	}
+	return ast.StMethodDecl{}, false
+}
+
+resolve_unapply_extractor :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	pat: ast.StVariantPattern,
+) -> (qobj: string, md: ast.StMethodDecl, ok: bool) {
+	if pat.EnumName != "" {
+		if tpkg, is_p := resolve_import_alias(c, fs, pat.EnumName); is_p {
+			q := pkg_qual(tpkg, pat.TagName, c.arena)
+			// Note: case classes take precedence unless there is no case class with that name
+			if cls, is_cls := c.classes[q]; is_cls && cls.IsCase {
+				return "", ast.StMethodDecl{}, false
+			}
+			if m, has_u := object_has_unapply(c, q); has_u {
+				check_pkg_visibility(c, fs, tpkg, q, pat.TagName)
+				return q, m, true
+			}
+		}
+		return "", ast.StMethodDecl{}, false
+	}
+	if qcls, is_cls := resolve_pkg_class(c, fs, pat.TagName); is_cls && c.classes[qcls].IsCase {
+		return "", ast.StMethodDecl{}, false
+	}
+	if q, is_obj := resolve_pkg_object(c, fs, pat.TagName); is_obj {
+		if m, has_u := object_has_unapply(c, q); has_u {
+			if pat.HasParens {
+				return q, m, true
+			}
+			// Allow parenless `case Even =>` when `unapply` returns Boolean
+			if m.ReturnType != nil {
+				if nt, is_nt := m.ReturnType^.(ast.StNamedType); is_nt && (nt.Name == "Boolean" || nt.Name == "Bool") {
+					return q, m, true
+				}
+			}
+		}
+	}
+	return "", ast.StMethodDecl{}, false
 }
 

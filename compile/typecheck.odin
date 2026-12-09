@@ -168,6 +168,12 @@ find_field_in_traits :: proc(c: ^StCompiler, cls: ast.StClassDecl, qcls: string,
 // ============================================================================
 
 validate_variant_pattern :: proc(c: ^StCompiler, fs: ^FuncScope, pat: ast.StVariantPattern) {
+	if _, umd, is_un := resolve_unapply_extractor(c, fs, pat); is_un {
+		if len(umd.Params) != 1 {
+			compile_error(fs.filepath, "Compile error: extractor '%s.unapply' must take exactly 1 parameter, got %d", pat.TagName, len(umd.Params))
+		}
+		return
+	}
 	if pat.EnumName != "" {
 		if dot := strings.last_index_byte(pat.EnumName, '.'); dot > 0 {
 			pkg_alias := pat.EnumName[:dot]
@@ -256,6 +262,7 @@ is_irrefutable_subpattern :: proc(c: ^StCompiler, fs: ^FuncScope, pat: ast.StPat
 		}
 		return true
 	case ast.StVariantPattern:
+		if _, _, is_un := resolve_unapply_extractor(c, fs, p); is_un do return false
 		_, cls, is_cc, is_cv := resolve_variant_pattern_target(c, fs, p)
 		if !is_cc || is_cv do return false
 		if short_named_type(field_t) != cls.Name do return false
@@ -295,6 +302,7 @@ collect_covered_enum_cases :: proc(
 		r_all := collect_covered_enum_cases(c, fs, p.Right^, target_qenum, emap, covered)
 		return l_all || r_all
 	case ast.StVariantPattern:
+		if _, _, is_un := resolve_unapply_extractor(c, fs, p); is_un do return false
 		mtag, _, is_cc, is_cv := resolve_variant_pattern_target(c, fs, p)
 		if is_cc || is_cv do return false
 		// Every subpattern must be irrefutable for its field (e.g. `case Expr.Add(_, _)` or
@@ -512,8 +520,12 @@ is_active_type_param :: proc(fs: ^FuncScope, name: string) -> bool {
 
 canonicalize_type_head :: proc(c: ^StCompiler, fs: ^FuncScope, raw_name: string) -> string {
 	switch raw_name {
+	case "Bool":
+		return "Boolean"
+	case "View":
+		return "Iterator"
 	case "Int", "Long", "Byte", "UInt", "Double", "Float", "Boolean", "Char", "String", "Unit", "Any",
-	     "List", "Seq", "Array", "Option", "Result", "IoError", "NetError",
+	     "List", "Seq", "Array", "Range", "Iterator", "Ordering", "Option", "Result", "IoError", "NetError",
 	     "Bytes", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet",
 	     "StringBuilder", "Regex", "RegexMatch", "File", "SeekFrom", "FileStat", "DirEntry",
 	     "ProcessResult", "ChildProcess", "DateTime":
@@ -568,6 +580,41 @@ unify_param_type :: proc(
 	}
 }
 
+merge_branch_types :: proc(c: ^StCompiler, fs: ^FuncScope, a: ^ast.StType, b: ^ast.StType) -> ^ast.StType {
+	if a == nil || b == nil do return nil
+	ra := resolve_type_alias(c, fs.pkg_id, fs.file_imports, a)
+	rb := resolve_type_alias(c, fs.pkg_id, fs.file_imports, b)
+	if ra == nil || rb == nil do return nil
+
+	if na, ok_a := ra^.(ast.StNamedType); ok_a {
+		if nb, ok_b := rb^.(ast.StNamedType); ok_b {
+			if na.Name == "Any" do return rb
+			if nb.Name == "Any" do return ra
+			ha := canonicalize_type_head(c, fs, na.Name)
+			hb := canonicalize_type_head(c, fs, nb.Name)
+			if ha == hb {
+				if len(na.TypeArgs) == len(nb.TypeArgs) && len(na.TypeArgs) > 0 {
+					merged := make([]^ast.StType, len(na.TypeArgs), c.arena)
+					for i in 0 ..< len(na.TypeArgs) {
+						mt := merge_branch_types(c, fs, na.TypeArgs[i], nb.TypeArgs[i])
+						if mt == nil {
+							merged[i] = make_named_type("Any", nil, c.arena)
+						} else {
+							merged[i] = mt
+						}
+					}
+					return make_named_type(ha, merged, c.arena)
+				}
+				if len(na.TypeArgs) > 0 do return ra
+				return rb
+			}
+		}
+	}
+	if are_types_compatible(c, fs, ra, rb) do return ra
+	if are_types_compatible(c, fs, rb, ra) do return rb
+	return nil
+}
+
 infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr, emit_diagnostics: bool = true) -> ^ast.StType {
 	if expr == nil do return nil
 	#partial switch e in expr^ {
@@ -581,20 +628,251 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 		return make_named_type("Char", nil, c.arena)
 	case ast.StStringLit:
 		return make_named_type("String", nil, c.arena)
-	case ast.StBinary:
-		if e.Op == "+" {
-			lt := infer_concrete_expr_type(c, fs, e.Left)
-			rt := infer_concrete_expr_type(c, fs, e.Right)
-			if lt != nil {
-				if lnt, ok := lt^.(ast.StNamedType); ok && lnt.Name == "String" {
-					return lt
+	case ast.StIf:
+		if e.ElseBranch == nil {
+			return make_named_type("Unit", nil, c.arena)
+		}
+		tt := infer_concrete_expr_type(c, fs, e.ThenBranch, false)
+		et := infer_concrete_expr_type(c, fs, e.ElseBranch, false)
+		return merge_branch_types(c, fs, tt, et)
+	case ast.StMatch:
+		if len(e.Cases) == 0 do return nil
+		var_acc := infer_concrete_expr_type(c, fs, e.Cases[0].Body, false)
+		for ci in 1 ..< len(e.Cases) {
+			if var_acc == nil do return nil
+			bt := infer_concrete_expr_type(c, fs, e.Cases[ci].Body, false)
+			var_acc = merge_branch_types(c, fs, var_acc, bt)
+		}
+		return var_acc
+	case ast.StLambda:
+		ptypes := make([]^ast.StType, len(e.Params), c.arena)
+		ret_t := infer_concrete_expr_type(c, fs, e.Body, false)
+		out := new(ast.StType, c.arena)
+		out^ = ast.StFuncType{ParamTypes = ptypes, ReturnType = ret_t}
+		return out
+	case ast.StTry:
+		ot := infer_concrete_expr_type(c, fs, e.Operand, emit_diagnostics)
+		if ot == nil do return nil
+		ot_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, ot)
+		if ot_r == nil do return nil
+		if nt, is_nt := ot_r^.(ast.StNamedType); is_nt {
+			head := canonicalize_type_head(c, fs, nt.Name)
+			if head == "Option" {
+				if emit_diagnostics && fs.return_type != nil {
+					ret_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, fs.return_type)
+					if ret_r != nil {
+						if rnt, is_rnt := ret_r^.(ast.StNamedType); is_rnt {
+							rhead := canonicalize_type_head(c, fs, rnt.Name)
+							if rhead != "Option" && rhead != "Any" && !is_active_type_param(fs, rnt.Name) {
+								compile_error(fs.filepath, "Type error: '?' on 'Option' requires enclosing function to return 'Option[...]', not '%s'", format_st_type(ret_r, c.arena))
+							}
+						} else {
+							compile_error(fs.filepath, "Type error: '?' on 'Option' requires enclosing function to return 'Option[...]', not '%s'", format_st_type(ret_r, c.arena))
+						}
+					}
 				}
+				if len(nt.TypeArgs) >= 1 do return nt.TypeArgs[0]
+				return nil
+			}
+			if head == "Result" {
+				if emit_diagnostics && fs.return_type != nil {
+					ret_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, fs.return_type)
+					if ret_r != nil {
+						if rnt, is_rnt := ret_r^.(ast.StNamedType); is_rnt {
+							rhead := canonicalize_type_head(c, fs, rnt.Name)
+							if rhead != "Result" && rhead != "Any" && !is_active_type_param(fs, rnt.Name) {
+								compile_error(fs.filepath, "Type error: '?' on 'Result' requires enclosing function to return 'Result[..., ...]', not '%s'", format_st_type(ret_r, c.arena))
+							} else if rhead == "Result" && len(rnt.TypeArgs) >= 2 && len(nt.TypeArgs) >= 2 {
+								if !are_types_compatible(c, fs, rnt.TypeArgs[1], nt.TypeArgs[1]) {
+									compile_error(
+										fs.filepath,
+										"Type error: '?' error type '%s' is not compatible with enclosing return error type '%s'",
+										format_st_type(nt.TypeArgs[1], c.arena),
+										format_st_type(rnt.TypeArgs[1], c.arena),
+									)
+								}
+							}
+						} else {
+							compile_error(fs.filepath, "Type error: '?' on 'Result' requires enclosing function to return 'Result[..., ...]', not '%s'", format_st_type(ret_r, c.arena))
+						}
+					}
+				}
+				if len(nt.TypeArgs) >= 1 do return nt.TypeArgs[0]
+				return nil
+			}
+			if emit_diagnostics && head != "Any" && !is_active_type_param(fs, nt.Name) {
+				compile_error(fs.filepath, "Type error: '?' operator requires 'Result[T, E]' or 'Option[T]', got '%s'", format_st_type(ot_r, c.arena))
+			}
+		} else if emit_diagnostics {
+			compile_error(fs.filepath, "Type error: '?' operator requires 'Result[T, E]' or 'Option[T]', got '%s'", format_st_type(ot_r, c.arena))
+		}
+		return nil
+	case ast.StFor:
+		if !e.IsYield {
+			return make_named_type("Unit", nil, c.arena)
+		}
+		if len(e.Clauses) > 0 {
+			c0_t := infer_concrete_expr_type(c, fs, e.Clauses[0].Expr, emit_diagnostics)
+			body_t := infer_concrete_expr_type(c, fs, e.Body, false)
+			if c0_t != nil {
+				c0_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, c0_t)
+				if c0_r != nil {
+					if cnt, is_cnt := c0_r^.(ast.StNamedType); is_cnt {
+						chead := canonicalize_type_head(c, fs, cnt.Name)
+						switch chead {
+						case "Option":
+							targs: []^ast.StType = nil
+							if body_t != nil {
+								targs = make([]^ast.StType, 1, c.arena)
+								targs[0] = body_t
+							}
+							return make_named_type("Option", targs, c.arena)
+						case "Result":
+							targs: []^ast.StType = nil
+							if body_t != nil && len(cnt.TypeArgs) >= 2 {
+								targs = make([]^ast.StType, 2, c.arena)
+								targs[0] = body_t
+								targs[1] = cnt.TypeArgs[1]
+							}
+							return make_named_type("Result", targs, c.arena)
+						case "Iterator":
+							targs: []^ast.StType = nil
+							if body_t != nil {
+								targs = make([]^ast.StType, 1, c.arena)
+								targs[0] = body_t
+							}
+							return make_named_type("Iterator", targs, c.arena)
+						case "List", "Seq", "Array", "Range", "ArrayBuffer", "Deque", "Set", "MutableSet", "Map", "MutableMap", "String", "Bytes":
+							// fall through to List[BodyT]
+						case:
+							if md_map, msite, has_map := find_method_on_qtype(c, chead, "map"); has_map && md_map.ReturnType != nil {
+								return qualify_def_site_type(c, msite, md_map.ReturnType)
+							}
+						}
+					}
+				}
+			}
+			targs: []^ast.StType = nil
+			if body_t != nil {
+				targs = make([]^ast.StType, 1, c.arena)
+				targs[0] = body_t
+			}
+			return make_named_type("List", targs, c.arena)
+		}
+	case ast.StBinary:
+		lt := infer_concrete_expr_type(c, fs, e.Left, emit_diagnostics)
+		// 1. User-defined member operator method (`def +(other: Vec2)` / `def ~>(other: Node)`)
+		qleft := infer_static_type_qkey(c, fs, lt, e.Left)
+		if qleft != "" {
+			if md, msite, ok_m := find_method_on_qtype(c, qleft, e.Op); ok_m && md.ReturnType != nil {
+				return qualify_def_site_type(c, msite, md.ReturnType)
+			}
+		}
+		// 2. Extension operator method (`extension (a: Vec) def +(b: Vec)`)
+		if ext, ok_ext := find_extension_for_expr(c, fs, e.Left, e.Op); ok_ext {
+			return infer_extension_return_type(c, fs, ext, e.Left, []^ast.StExpr{e.Right}, nil, nil, emit_diagnostics)
+		}
+		switch e.Op {
+		case "->":
+			rt := infer_concrete_expr_type(c, fs, e.Right, emit_diagnostics)
+			if lt != nil && rt != nil {
+				elems := make([]^ast.StType, 2, c.arena)
+				elems[0] = lt
+				elems[1] = rt
+				out := new(ast.StType, c.arena)
+				out^ = ast.StTupleType{ElemTypes = elems}
+				return out
+			}
+		case "++":
+			return lt
+		case "|>":
+			rt := infer_concrete_expr_type(c, fs, e.Right, emit_diagnostics)
+			if rt != nil {
+				if ft, is_ft := rt^.(ast.StFuncType); is_ft {
+					return ft.ReturnType
+				}
+			}
+			if rid, is_rid := e.Right^.(ast.StIdent); is_rid {
+				if qfn, md, is_tf := resolve_pkg_func(c, fs, rid.Name); is_tf && md.ReturnType != nil {
+					site := c.decl_sites[qfn]
+					return instantiate_callable_return_type(c, fs, md.TypeParams, md.Params, md.ReturnType, site, []^ast.StExpr{e.Left}, nil, nil, emit_diagnostics)
+				}
+			}
+		case "==", "!=", "<", "<=", ">", ">=", "&&", "||":
+			return make_named_type("Boolean", nil, c.arena)
+		case "+":
+			rt := infer_concrete_expr_type(c, fs, e.Right, emit_diagnostics)
+			if lt != nil {
+				if lnt, ok := lt^.(ast.StNamedType); ok && lnt.Name == "String" do return lt
 			}
 			if rt != nil {
-				if rnt, ok := rt^.(ast.StNamedType); ok && rnt.Name == "String" {
-					return rt
+				if rnt, ok := rt^.(ast.StNamedType); ok && rnt.Name == "String" do return rt
+			}
+			if lt != nil && rt != nil {
+				if lnt, ok1 := lt^.(ast.StNamedType); ok1 {
+					if rnt, ok2 := rt^.(ast.StNamedType); ok2 {
+						if lnt.Name == "Double" || rnt.Name == "Double" do return make_named_type("Double", nil, c.arena)
+						if lnt.Name == "Int" && rnt.Name == "Int" do return lt
+					}
 				}
 			}
+		case "-", "*", "/", "%", "**":
+			rt := infer_concrete_expr_type(c, fs, e.Right, emit_diagnostics)
+			if lt != nil && rt != nil {
+				if lnt, ok1 := lt^.(ast.StNamedType); ok1 {
+					if rnt, ok2 := rt^.(ast.StNamedType); ok2 {
+						if lnt.Name == "Double" || rnt.Name == "Double" do return make_named_type("Double", nil, c.arena)
+						if lnt.Name == "Int" && rnt.Name == "Int" do return lt
+					}
+				}
+			}
+		}
+	case ast.StMember:
+		if id, is_id := e.Object^.(ast.StIdent); is_id {
+			if tpkg, is_p := resolve_import_alias(c, fs, id.Name); is_p {
+				q := pkg_qual(tpkg, e.Member, c.arena)
+				if fd, ok := c.top_vars[q]; ok && fd.Type != nil {
+					return qualify_def_site_type(c, c.decl_sites[q], fd.Type)
+				}
+			}
+		}
+		if e.Member == "iterator" || e.Member == "view" {
+			ot := infer_concrete_expr_type(c, fs, e.Object, emit_diagnostics)
+			return infer_iterator_type_from_source(c, fs, ot)
+		}
+		if e.Member == "lines" || e.Member == "linesIterator" || e.Member == "linesIter" {
+			targs := make([]^ast.StType, 1, c.arena)
+			targs[0] = make_named_type("String", nil, c.arena)
+			return make_named_type("Iterator", targs, c.arena)
+		}
+		if e.Member == "charsIter" {
+			targs := make([]^ast.StType, 1, c.arena)
+			targs[0] = make_named_type("Char", nil, c.arena)
+			return make_named_type("Iterator", targs, c.arena)
+		}
+		ot := infer_concrete_expr_type(c, fs, e.Object, emit_diagnostics)
+		owner_q := infer_static_type_qkey(c, fs, ot, e.Object)
+		if owner_q != "" {
+			if cls, ok := c.classes[owner_q]; ok {
+				site := c.decl_sites[owner_q]
+				bindings := extract_owner_type_bindings(c, cls.TypeParams, ot)
+				for p in cls.Params {
+					if p.Name == e.Member && p.Type != nil {
+						return substitute_type_params(qualify_def_site_type(c, site, p.Type), bindings, c.arena)
+					}
+				}
+				for f in cls.Fields {
+					if f.Name == e.Member && f.Type != nil {
+						return substitute_type_params(qualify_def_site_type(c, site, f.Type), bindings, c.arena)
+					}
+				}
+			}
+			if md, msite, ok_m := find_method_on_qtype(c, owner_q, e.Member); ok_m && !md.HasParens && md.ReturnType != nil {
+				return qualify_def_site_type(c, msite, md.ReturnType)
+			}
+		}
+		if ext, ok_ext := find_extension_for_expr(c, fs, e.Object, e.Member); ok_ext && !ext.method.HasParens {
+			return infer_extension_return_type(c, fs, ext, e.Object, nil, nil, nil, emit_diagnostics)
 		}
 	case ast.StNullLit:
 		return make_named_type("Unit", nil, c.arena)
@@ -614,6 +892,17 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 			if lb.type_qkey != "" do return make_named_type(lb.type_qkey, nil, c.arena)
 			return nil
 		}
+		if _, is_ct := lookup_comptime_local(fs, e.Name); is_ct {
+			if ct, has_ct := fs.comptime_local_types[e.Name]; has_ct && ct != nil do return ct
+			if cq, has_cq := fs.comptime_local_qkeys[e.Name]; has_cq && cq != "" do return make_named_type(cq, nil, c.arena)
+			return nil
+		}
+		if e.Name == "None" {
+			return make_named_type("Option", nil, c.arena)
+		}
+		if e.Name == "Nil" {
+			return make_named_type("List", nil, c.arena)
+		}
 		if _, vd, ok := resolve_pkg_var(c, fs, e.Name); ok && vd.Type != nil {
 			return vd.Type
 		}
@@ -632,9 +921,18 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 			if id.Name == "__str" {
 				return make_named_type("String", nil, c.arena)
 			}
-			if id.Name == "List" || id.Name == "Array" {
+			if id.Name == "readLine" && !is_shadowed(c, fs, "readLine") {
+				if _, _, is_tf := resolve_pkg_func(c, fs, "readLine"); !is_tf {
+					targs := make([]^ast.StType, 1, c.arena)
+					targs[0] = make_named_type("String", nil, c.arena)
+					return make_named_type("Option", targs, c.arena)
+				}
+			}
+			if id.Name == "List" || id.Name == "Array" || id.Name == "Set" || id.Name == "MutableSet" ||
+			   id.Name == "ArrayBuffer" || id.Name == "Deque" || id.Name == "Iterator" || id.Name == "View" {
+				out_head := "Iterator" if id.Name == "View" else id.Name
 				if len(e.TypeArgs) == 1 {
-					return make_named_type(id.Name, e.TypeArgs, c.arena)
+					return make_named_type(out_head, e.TypeArgs, c.arena)
 				}
 				if len(e.Args) > 0 {
 					first_t := infer_concrete_expr_type(c, fs, e.Args[0], emit_diagnostics)
@@ -647,18 +945,47 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 						}
 						targs := make([]^ast.StType, 1, c.arena)
 						targs[0] = first_t
-						return make_named_type(id.Name, targs, c.arena)
+						return make_named_type(out_head, targs, c.arena)
 					}
 				}
-				return nil
+				return make_named_type(out_head, nil, c.arena)
+			}
+			if (id.Name == "Map" || id.Name == "MutableMap") && !is_shadowed(c, fs, id.Name) {
+				if len(e.TypeArgs) == 2 {
+					return make_named_type(id.Name, e.TypeArgs, c.arena)
+				}
+				if len(e.Args) > 0 {
+					first_t := infer_concrete_expr_type(c, fs, e.Args[0], emit_diagnostics)
+					if first_t != nil {
+						if tup, is_tup := first_t^.(ast.StTupleType); is_tup && len(tup.ElemTypes) == 2 {
+							return make_named_type(id.Name, tup.ElemTypes, c.arena)
+						}
+					}
+				}
+				return make_named_type(id.Name, nil, c.arena)
 			}
 			if id.Name == "Some" && len(e.Args) == 1 {
 				inner := infer_concrete_expr_type(c, fs, e.Args[0], emit_diagnostics)
-				if inner != nil {
-					targs := make([]^ast.StType, 1, c.arena)
-					targs[0] = inner
-					return make_named_type("Option", targs, c.arena)
-				}
+				if inner == nil do inner = make_named_type("Any", nil, c.arena)
+				targs := make([]^ast.StType, 1, c.arena)
+				targs[0] = inner
+				return make_named_type("Option", targs, c.arena)
+			}
+			if id.Name == "Ok" && len(e.Args) == 1 {
+				inner := infer_concrete_expr_type(c, fs, e.Args[0], emit_diagnostics)
+				if inner == nil do inner = make_named_type("Any", nil, c.arena)
+				targs := make([]^ast.StType, 2, c.arena)
+				targs[0] = inner
+				targs[1] = make_named_type("Any", nil, c.arena)
+				return make_named_type("Result", targs, c.arena)
+			}
+			if id.Name == "Err" && len(e.Args) == 1 {
+				inner := infer_concrete_expr_type(c, fs, e.Args[0], emit_diagnostics)
+				if inner == nil do inner = make_named_type("Any", nil, c.arena)
+				targs := make([]^ast.StType, 2, c.arena)
+				targs[0] = make_named_type("Any", nil, c.arena)
+				targs[1] = inner
+				return make_named_type("Result", targs, c.arena)
 			}
 			if qcls, is_cls := resolve_pkg_class(c, fs, id.Name); is_cls {
 				cls := c.classes[qcls]
@@ -687,6 +1014,9 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 						}
 					}
 				}
+				if emit_diagnostics && len(cls.TypeBounds) > 0 {
+					check_type_bounds(c, fs, cls.TypeBounds, bindings, c.decl_sites[qcls], cls.Name)
+				}
 				targs := make([]^ast.StType, len(cls.TypeParams), c.arena)
 				for tp, idx in cls.TypeParams {
 					bound, has_b := bindings[tp]
@@ -695,11 +1025,27 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 				}
 				return make_named_type(qcls, targs, c.arena)
 			}
-			if _, md, is_tf := resolve_pkg_func(c, fs, id.Name); is_tf && md.ReturnType != nil && len(md.TypeParams) == 0 {
-				return md.ReturnType
+			if ldef, is_ldef := lookup_local_def(fs, id.Name); is_ldef && ldef.ReturnType != nil {
+				cur_site := DeclSiteInfo{pkg_id = fs.pkg_id, filepath = fs.filepath, file_imports = fs.file_imports}
+				return instantiate_callable_return_type(c, fs, ldef.TypeParams, ldef.Params, ldef.ReturnType, cur_site, e.Args, e.ArgNames, e.TypeArgs, false)
+			}
+			if qfn, md, is_tf := resolve_pkg_func(c, fs, id.Name); is_tf && md.ReturnType != nil {
+				site := c.decl_sites[qfn]
+				return instantiate_callable_return_type(c, fs, md.TypeParams, md.Params, md.ReturnType, site, e.Args, e.ArgNames, e.TypeArgs, false)
 			}
 		} else if mem_c, is_mem := e.Callee^.(ast.StMember); is_mem {
 			if id, is_id := mem_c.Object^.(ast.StIdent); is_id {
+				if tpkg, is_p := resolve_import_alias(c, fs, id.Name); is_p {
+					q := pkg_qual(tpkg, mem_c.Member, c.arena)
+					if md, is_tf := c.top_funcs[q]; is_tf && md.ReturnType != nil {
+						return instantiate_callable_return_type(c, fs, md.TypeParams, md.Params, md.ReturnType, c.decl_sites[q], e.Args, e.ArgNames, e.TypeArgs, false)
+					}
+				}
+				if mod_tag, is_mod := resolve_stdlib_module_handle(fs, id.Name); is_mod {
+					if mod_ret := infer_stdlib_module_call_type(c, fs, mod_tag, mem_c.Member, e, emit_diagnostics); mod_ret != nil {
+						return mod_ret
+					}
+				}
 				if qen, emap, is_en := resolve_pkg_enum(c, fs, id.Name); is_en {
 					en := c.enum_decls[qen]
 					if ec, has_ec := emap[mem_c.Member]; has_ec {
@@ -717,6 +1063,9 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 								unify_param_type(c, fs, p.Type, at, tparam_set, &bindings)
 							}
 						}
+						if emit_diagnostics && len(en.TypeBounds) > 0 {
+							check_type_bounds(c, fs, en.TypeBounds, bindings, c.decl_sites[qen], en.Name)
+						}
 						targs := make([]^ast.StType, len(en.TypeParams), c.arena)
 						for tp, idx in en.TypeParams {
 							bound, has_b := bindings[tp]
@@ -725,6 +1074,50 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 						}
 						return make_named_type(qen, targs, c.arena)
 					}
+				}
+			}
+			recv_t := infer_concrete_expr_type(c, fs, mem_c.Object, emit_diagnostics)
+			owner_q := infer_static_type_qkey(c, fs, recv_t, mem_c.Object)
+			if owner_q != "" {
+				if md, msite, ok_m := find_method_on_qtype(c, owner_q, mem_c.Member); ok_m && md.ReturnType != nil {
+					ret_q := instantiate_callable_return_type(c, fs, md.TypeParams, md.Params, md.ReturnType, msite, e.Args, e.ArgNames, e.TypeArgs, false)
+					if cls, is_cls := c.classes[owner_q]; is_cls && len(cls.TypeParams) > 0 {
+						ob := extract_owner_type_bindings(c, cls.TypeParams, recv_t)
+						ret_q = substitute_type_params(ret_q, ob, c.arena)
+					}
+					return ret_q
+				}
+			}
+			if builtin_ret := infer_builtin_member_call_type(c, fs, recv_t, mem_c.Member, e, emit_diagnostics); builtin_ret != nil {
+				return builtin_ret
+			}
+			if ext, ok_ext := find_extension_for_expr(c, fs, mem_c.Object, mem_c.Member); ok_ext {
+				return infer_extension_return_type(c, fs, ext, mem_c.Object, e.Args, e.ArgNames, e.TypeArgs, false)
+			}
+		}
+		if inner_call, is_ic := e.Callee^.(ast.StCall); is_ic && len(inner_call.Args) == 1 && len(e.Args) == 1 {
+			if imem, is_imem := inner_call.Callee^.(ast.StMember); is_imem {
+				if imem.Member == "fill" || imem.Member == "unfold" {
+					if iid, is_iid := imem.Object^.(ast.StIdent); is_iid {
+						if mod_tag, is_mod := resolve_stdlib_module_handle(fs, iid.Name); is_mod && mod_tag == "Iterator#Module" {
+							if imem.Member == "fill" {
+								et := infer_concrete_expr_type(c, fs, e.Args[0], false)
+								if et != nil {
+									targs := make([]^ast.StType, 1, c.arena)
+									targs[0] = et
+									return make_named_type("Iterator", targs, c.arena)
+								}
+							}
+							return make_named_type("Iterator", inner_call.TypeArgs, c.arena)
+						}
+					}
+				}
+			}
+		}
+		if callee_t := infer_concrete_expr_type(c, fs, e.Callee, false); callee_t != nil {
+			if callee_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, callee_t); callee_r != nil {
+				if ft, is_ft := callee_r^.(ast.StFuncType); is_ft {
+					return ft.ReturnType
 				}
 			}
 		}
@@ -763,6 +1156,13 @@ owner_implements_trait :: proc(c: ^StCompiler, owner_qkey: string, target_trait_
 			if tk == target_trait_qkey do return true
 		}
 	}
+	if rt, is_tr := c.traits[owner_qkey]; is_tr && len(rt.decl.Extends) > 0 {
+		tkeys := make([dynamic]string, 0, c.arena)
+		collect_all_traits_rec(c, rt.site.pkg_id, rt.site.file_imports, rt.decl.Extends, &tkeys, rt.site.filepath)
+		for tk in tkeys {
+			if tk == target_trait_qkey do return true
+		}
+	}
 	return false
 }
 
@@ -771,6 +1171,11 @@ are_types_compatible :: proc(c: ^StCompiler, fs: ^FuncScope, expected: ^ast.StTy
 	exp_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, expected)
 	act_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, actual)
 	if exp_r == nil || act_r == nil do return true
+	if ant, is_ant := act_r^.(ast.StNamedType); is_ant {
+		if ant.Name == "Any" || is_active_type_param(fs, ant.Name) {
+			return true
+		}
+	}
 
 	switch ex in exp_r^ {
 	case ast.StFuncType:
@@ -1113,7 +1518,7 @@ check_resolved_call_arg_types :: proc(
 		}
 	}
 
-	// Second pass: verify each provided argument against its instantiated parameter type
+		// Second pass: verify each provided argument against its instantiated parameter type
 	for idx in 0 ..< len(call.Args) {
 		aname := call.ArgNames[idx] if call.ArgNames != nil && idx < len(call.ArgNames) else ""
 		target_pi := idx
@@ -1132,5 +1537,587 @@ check_resolved_call_arg_types :: proc(
 		inst_pt := substitute_type_params(q_pt, bindings, c.arena)
 		desc := fmt.aprintf("argument '%s' in call to '%s'", params[target_pi].Name, callee_name, allocator = c.arena)
 		check_type_assignable(c, caller_fs, inst_pt, call.Args[idx], desc)
+	}
+
+	// Third pass: verify all declared type bounds (`[T <: Bound]` / `[T : Ordering]`)
+	tbounds := make([dynamic]ast.StTypeBound, 0, c.arena)
+	collect_callee_type_bounds(c, caller_fs, callee_name, def_site, owner_class, owner_object, owner_enum, &tbounds)
+	if len(tbounds) > 0 {
+		check_type_bounds(c, caller_fs, tbounds[:], bindings, eff_site, callee_name)
+	}
+}
+
+// ============================================================================
+// Extension Return-Type Inference, Stdlib Inference & Type Bound Verification
+// ============================================================================
+
+extract_owner_type_bindings :: proc(c: ^StCompiler, tparams: []string, owner_t: ^ast.StType) -> map[string]^ast.StType {
+	bindings := make(map[string]^ast.StType, allocator = c.arena)
+	if owner_t == nil || len(tparams) == 0 do return bindings
+	if nt, is_nt := owner_t^.(ast.StNamedType); is_nt && len(nt.TypeArgs) == len(tparams) {
+		for tp, idx in tparams {
+			bindings[tp] = nt.TypeArgs[idx]
+		}
+	}
+	return bindings
+}
+
+instantiate_callable_return_type :: proc(
+	c: ^StCompiler,
+	caller_fs: ^FuncScope,
+	tparams: []string,
+	params: []ast.StParam,
+	ret_t: ^ast.StType,
+	def_site: DeclSiteInfo,
+	args: []^ast.StExpr,
+	arg_names: []string,
+	explicit_targs: []^ast.StType,
+	emit_diagnostics: bool,
+) -> ^ast.StType {
+	if ret_t == nil do return nil
+	eff_site := def_site
+	if eff_site.filepath == "" {
+		eff_site = DeclSiteInfo{pkg_id = caller_fs.pkg_id, filepath = caller_fs.filepath, file_imports = caller_fs.file_imports}
+	}
+	q_ret := qualify_def_site_type(c, eff_site, ret_t)
+	if len(tparams) == 0 do return q_ret
+
+	tparam_set := make(map[string]bool, allocator = c.arena)
+	for tp in tparams do tparam_set[tp] = true
+	bindings := make(map[string]^ast.StType, allocator = c.arena)
+	if len(explicit_targs) == len(tparams) {
+		for tp, idx in tparams {
+			bindings[tp] = explicit_targs[idx]
+		}
+	}
+	for idx in 0 ..< len(args) {
+		aname := arg_names[idx] if arg_names != nil && idx < len(arg_names) else ""
+		target_pi := idx
+		if aname != "" {
+			for p, pi in params {
+				if p.Name == aname {
+					target_pi = pi
+					break
+				}
+			}
+		}
+		if target_pi < 0 || target_pi >= len(params) do continue
+		pt := params[target_pi].Type
+		if pt == nil do continue
+		q_pt := qualify_def_site_type(c, eff_site, pt)
+		at := infer_concrete_expr_type(c, caller_fs, args[idx], emit_diagnostics)
+		unify_param_type(c, caller_fs, q_pt, at, tparam_set, &bindings)
+	}
+	for tp in tparams {
+		if _, ok := bindings[tp]; !ok do return nil
+	}
+	return substitute_type_params(q_ret, bindings, c.arena)
+}
+
+infer_iterator_type_from_source :: proc(c: ^StCompiler, fs: ^FuncScope, src_t: ^ast.StType) -> ^ast.StType {
+	if src_t == nil {
+		return make_named_type("Iterator", nil, c.arena)
+	}
+	src_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, src_t)
+	if src_r == nil {
+		return make_named_type("Iterator", nil, c.arena)
+	}
+	if nt, is_nt := src_r^.(ast.StNamedType); is_nt {
+		head := canonicalize_type_head(c, fs, nt.Name)
+		switch head {
+		case "List", "Seq", "Array", "ArrayBuffer", "Deque", "Set", "MutableSet", "Iterator", "Option":
+			if len(nt.TypeArgs) == 1 {
+				return make_named_type("Iterator", nt.TypeArgs, c.arena)
+			}
+		case "Result":
+			if len(nt.TypeArgs) >= 1 {
+				targs := make([]^ast.StType, 1, c.arena)
+				targs[0] = nt.TypeArgs[0]
+				return make_named_type("Iterator", targs, c.arena)
+			}
+		case "Map", "MutableMap":
+			if len(nt.TypeArgs) == 2 {
+				tup := new(ast.StType, c.arena)
+				tup^ = ast.StTupleType{ElemTypes = nt.TypeArgs}
+				targs := make([]^ast.StType, 1, c.arena)
+				targs[0] = tup
+				return make_named_type("Iterator", targs, c.arena)
+			}
+		case "Range", "Bytes":
+			targs := make([]^ast.StType, 1, c.arena)
+			targs[0] = make_named_type("Int", nil, c.arena)
+			return make_named_type("Iterator", targs, c.arena)
+		case "String":
+			targs := make([]^ast.StType, 1, c.arena)
+			targs[0] = make_named_type("Char", nil, c.arena)
+			return make_named_type("Iterator", targs, c.arena)
+		}
+	}
+	return make_named_type("Iterator", nil, c.arena)
+}
+
+infer_stdlib_module_call_type :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	mod_tag: string,
+	member: string,
+	call: ast.StCall,
+	emit_diagnostics: bool,
+) -> ^ast.StType {
+	switch mod_tag {
+	case "Fs#Module":
+		switch member {
+		case "lines", "walkDirIter":
+			it_args := make([]^ast.StType, 1, c.arena)
+			it_args[0] = make_named_type("String", nil, c.arena)
+			res_args := make([]^ast.StType, 2, c.arena)
+			res_args[0] = make_named_type("Iterator", it_args, c.arena)
+			res_args[1] = make_named_type("IoError", nil, c.arena)
+			return make_named_type("Result", res_args, c.arena)
+		case "readString", "canonicalize", "absPath", "readLink", "createTempFile", "createTempDir":
+			res_args := make([]^ast.StType, 2, c.arena)
+			res_args[0] = make_named_type("String", nil, c.arena)
+			res_args[1] = make_named_type("IoError", nil, c.arena)
+			return make_named_type("Result", res_args, c.arena)
+		case "readBytes":
+			res_args := make([]^ast.StType, 2, c.arena)
+			res_args[0] = make_named_type("Bytes", nil, c.arena)
+			res_args[1] = make_named_type("IoError", nil, c.arena)
+			return make_named_type("Result", res_args, c.arena)
+		case "readLines", "listDir", "readDir", "walkDir", "glob":
+			list_args := make([]^ast.StType, 1, c.arena)
+			list_args[0] = make_named_type("String", nil, c.arena)
+			res_args := make([]^ast.StType, 2, c.arena)
+			res_args[0] = make_named_type("List", list_args, c.arena)
+			res_args[1] = make_named_type("IoError", nil, c.arena)
+			return make_named_type("Result", res_args, c.arena)
+		case "open", "openRead":
+			res_args := make([]^ast.StType, 2, c.arena)
+			res_args[0] = make_named_type("File", nil, c.arena)
+			res_args[1] = make_named_type("IoError", nil, c.arena)
+			return make_named_type("Result", res_args, c.arena)
+		}
+	case "Iterator#Module":
+		switch member {
+		case "empty":
+			return make_named_type("Iterator", call.TypeArgs, c.arena)
+		case "range", "rangeInclusive", "from":
+			targs := make([]^ast.StType, 1, c.arena)
+			targs[0] = make_named_type("Int", nil, c.arena)
+			return make_named_type("Iterator", targs, c.arena)
+		case "of", "apply", "iterate":
+			if len(call.TypeArgs) == 1 {
+				return make_named_type("Iterator", call.TypeArgs, c.arena)
+			}
+			if len(call.Args) > 0 {
+				et := infer_concrete_expr_type(c, fs, call.Args[0], emit_diagnostics)
+				if et != nil {
+					targs := make([]^ast.StType, 1, c.arena)
+					targs[0] = et
+					return make_named_type("Iterator", targs, c.arena)
+				}
+			}
+			return make_named_type("Iterator", nil, c.arena)
+		case "fromSeq", "fromList":
+			if len(call.Args) == 1 {
+				st := infer_concrete_expr_type(c, fs, call.Args[0], emit_diagnostics)
+				return infer_iterator_type_from_source(c, fs, st)
+			}
+			return make_named_type("Iterator", nil, c.arena)
+		case "continually", "fill", "unfold", "fromNext":
+			return make_named_type("Iterator", call.TypeArgs, c.arena)
+		}
+	}
+	return nil
+}
+
+infer_builtin_member_call_type :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	recv_t: ^ast.StType,
+	member: string,
+	call: ast.StCall,
+	emit_diagnostics: bool,
+) -> ^ast.StType {
+	if recv_t == nil do return nil
+	recv_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, recv_t)
+	if recv_r == nil do return nil
+	nt, is_nt := recv_r^.(ast.StNamedType)
+	if !is_nt do return nil
+	head := canonicalize_type_head(c, fs, nt.Name)
+
+	if member == "iterator" || member == "view" {
+		return infer_iterator_type_from_source(c, fs, recv_r)
+	}
+	if head == "File" && (member == "lines" || member == "linesIterator") {
+		targs := make([]^ast.StType, 1, c.arena)
+		targs[0] = make_named_type("String", nil, c.arena)
+		return make_named_type("Iterator", targs, c.arena)
+	}
+	if head == "String" {
+		switch member {
+		case "linesIter":
+			targs := make([]^ast.StType, 1, c.arena)
+			targs[0] = make_named_type("String", nil, c.arena)
+			return make_named_type("Iterator", targs, c.arena)
+		case "charsIter":
+			targs := make([]^ast.StType, 1, c.arena)
+			targs[0] = make_named_type("Char", nil, c.arena)
+			return make_named_type("Iterator", targs, c.arena)
+		case "trim", "toUpperCase", "toLowerCase", "toUpper", "toLower", "substring", "slice", "replace", "replaceAll", "repeat", "reverse", "padLeft", "padRight":
+			return recv_r
+		case "toIntOpt":
+			targs := make([]^ast.StType, 1, c.arena)
+			targs[0] = make_named_type("Int", nil, c.arena)
+			return make_named_type("Option", targs, c.arena)
+		case "toDoubleOpt":
+			targs := make([]^ast.StType, 1, c.arena)
+			targs[0] = make_named_type("Double", nil, c.arena)
+			return make_named_type("Option", targs, c.arena)
+		}
+	}
+	if head == "Iterator" {
+		elem_t: ^ast.StType = nt.TypeArgs[0] if len(nt.TypeArgs) == 1 else nil
+		switch member {
+		case "filter", "withFilter", "take", "drop", "takeWhile", "dropWhile", "tapEach", "concat":
+			return recv_r
+		case "map":
+			if len(call.Args) == 1 {
+				ft := infer_concrete_expr_type(c, fs, call.Args[0], false)
+				if ft != nil {
+					if fn_t, is_fn := ft^.(ast.StFuncType); is_fn && fn_t.ReturnType != nil {
+						targs := make([]^ast.StType, 1, c.arena)
+						targs[0] = fn_t.ReturnType
+						return make_named_type("Iterator", targs, c.arena)
+					}
+				}
+			}
+			return make_named_type("Iterator", nil, c.arena)
+		case "flatMap":
+			return make_named_type("Iterator", nil, c.arena)
+		case "zipWithIndex":
+			if elem_t != nil {
+				elems := make([]^ast.StType, 2, c.arena)
+				elems[0] = elem_t
+				elems[1] = make_named_type("Int", nil, c.arena)
+				tup := new(ast.StType, c.arena)
+				tup^ = ast.StTupleType{ElemTypes = elems}
+				targs := make([]^ast.StType, 1, c.arena)
+				targs[0] = tup
+				return make_named_type("Iterator", targs, c.arena)
+			}
+			return make_named_type("Iterator", nil, c.arena)
+		case "toList":
+			return make_named_type("List", nt.TypeArgs, c.arena)
+		case "toArray":
+			return make_named_type("Array", nt.TypeArgs, c.arena)
+		case "toSet":
+			return make_named_type("Set", nt.TypeArgs, c.arena)
+		case "next":
+			return elem_t
+		case "nextOpt", "find", "reduceOpt", "minOpt", "maxOpt":
+			return make_named_type("Option", nt.TypeArgs, c.arena)
+		case "hasNext", "exists", "forall", "isEmpty", "nonEmpty":
+			return make_named_type("Boolean", nil, c.arena)
+		case "count":
+			return make_named_type("Int", nil, c.arena)
+		case "mkString":
+			return make_named_type("String", nil, c.arena)
+		}
+	}
+	return nil
+}
+
+is_reserved_builtin_method_name :: proc(name: string) -> bool {
+	switch name {
+	case "+", "-", "*", "/", "%",
+	     "length", "size", "isEmpty", "nonEmpty", "head", "headOption", "last", "lastOption", "tail", "init",
+	     "apply", "get", "getOrElse", "contains", "containsKey", "indexOf", "mkString",
+	     "map", "flatMap", "filter", "filterNot", "withFilter", "foreach", "foldLeft", "foldRight", "reduce", "reduceOpt",
+	     "find", "exists", "forall", "count", "take", "drop", "takeWhile", "dropWhile", "slice",
+	     "zip", "zipWithIndex", "unzip", "flatten", "distinct", "reverse", "sorted", "sortBy", "sortWith",
+	     "groupBy", "partition", "min", "max", "minOpt", "maxOpt", "sum", "concat",
+	     "toList", "toArray", "toSet", "toMap", "toString", "toInt", "toLong", "toDouble", "toChar",
+	     "iterator", "view", "hasNext", "next", "nextOpt", "lines", "linesIter", "charsIter",
+	     "trim", "split", "startsWith", "endsWith", "toUpperCase", "toLowerCase", "replace", "substring",
+	     "isDefined", "isSome", "isNone", "isOk", "isErr", "unwrap", "orElse", "mapErr",
+	     "append", "prepend", "push", "pop", "put", "remove", "clear", "close", "flush":
+		return true
+	}
+	return false
+}
+
+any_declared_type_defines_method :: proc(c: ^StCompiler, name: string) -> bool {
+	for _, cls in c.classes {
+		for m in cls.Methods {
+			if m.Name == name do return true
+		}
+	}
+	for _, rt in c.traits {
+		for m in rt.decl.Methods {
+			if m.Name == name do return true
+		}
+	}
+	for _, en in c.enum_decls {
+		for m in en.Methods {
+			if m.Name == name do return true
+		}
+	}
+	for _, obj in c.objects {
+		for m in obj.Methods {
+			if m.Name == name do return true
+		}
+	}
+	return false
+}
+
+find_extension_for_expr :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	recv_expr: ^ast.StExpr,
+	method_name: string,
+) -> (RegisteredExtensionMethod, bool) {
+	list, has_list := c.ext_methods[method_name]
+	if !has_list || len(list) == 0 {
+		return RegisteredExtensionMethod{}, false
+	}
+	rt := infer_concrete_expr_type(c, fs, recv_expr, false)
+	recv_head := ""
+	if rt != nil {
+		rt_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, rt)
+		if rt_r != nil {
+			if nt, is_nt := rt_r^.(ast.StNamedType); is_nt && is_active_type_param(fs, nt.Name) {
+				if bt, has_bt := fs.type_param_bounds[nt.Name]; has_bt && bt != nil {
+					recv_head = canonical_extension_head(c, fs.pkg_id, fs.file_imports, bt)
+				} else {
+					recv_head = "*"
+				}
+			} else {
+				recv_head = canonical_extension_head(c, fs.pkg_id, fs.file_imports, rt_r)
+			}
+		}
+	} else {
+		qkey := infer_static_type_qkey(c, fs, nil, recv_expr)
+		if qkey != "" {
+			recv_head = qkey
+		}
+	}
+
+	if recv_head != "" {
+		return find_extension_by_head(c, fs, recv_head, method_name)
+	}
+
+	// Receiver type is dynamically untyped (e.g. unannotated lambda param `x => x.twice()`):
+	// 1. Wildcard extension (`extension [T](x: T)`) matches if method_name is not a reserved builtin method
+	if !is_reserved_builtin_method_name(method_name) && !any_declared_type_defines_method(c, method_name) {
+		unique_ext: RegisteredExtensionMethod
+		vis_count := 0
+		for ext in list {
+			if is_extension_visible(fs, ext) {
+				unique_ext = ext
+				vis_count += 1
+			}
+		}
+		if vis_count == 1 {
+			return unique_ext, true
+		}
+		for ext in list {
+			if ext.recv_head == "*" && is_extension_visible(fs, ext) {
+				return ext, true
+			}
+		}
+	}
+	return RegisteredExtensionMethod{}, false
+}
+
+infer_extension_return_type :: proc(
+	c: ^StCompiler,
+	caller_fs: ^FuncScope,
+	ext: RegisteredExtensionMethod,
+	recv_expr: ^ast.StExpr,
+	args: []^ast.StExpr,
+	arg_names: []string,
+	explicit_targs: []^ast.StType,
+	emit_diagnostics: bool,
+) -> ^ast.StType {
+	if ext.method.ReturnType == nil do return nil
+	all_tparams := make([dynamic]string, 0, len(ext.ext_tparams) + len(ext.method.TypeParams), c.arena)
+	for tp in ext.ext_tparams do append(&all_tparams, tp)
+	for tp in ext.method.TypeParams do append(&all_tparams, tp)
+
+	all_params := make([]ast.StParam, 1 + len(ext.method.Params), c.arena)
+	all_params[0] = ext.self_param
+	for p, i in ext.method.Params do all_params[1 + i] = p
+
+	all_args := make([]^ast.StExpr, 1 + len(args), c.arena)
+	all_args[0] = recv_expr
+	for a, i in args do all_args[1 + i] = a
+
+	var_names: []string = nil
+	if arg_names != nil {
+		var_names = make([]string, 1 + len(arg_names), c.arena)
+		for an, i in arg_names do var_names[1 + i] = an
+	}
+
+	return instantiate_callable_return_type(
+		c, caller_fs, all_tparams[:], all_params, ext.method.ReturnType,
+		ext.site, all_args, var_names, explicit_targs, emit_diagnostics,
+	)
+}
+
+collect_callee_type_bounds :: proc(
+	c: ^StCompiler,
+	caller_fs: ^FuncScope,
+	callee_name: string,
+	def_site: DeclSiteInfo,
+	owner_class: string,
+	owner_object: string,
+	owner_enum: string,
+	out_bounds: ^[dynamic]ast.StTypeBound,
+) {
+	if owner_class != "" {
+		if md, _, ok_m := find_method_on_qtype(c, owner_class, callee_name); ok_m {
+			for tb in md.TypeBounds do append(out_bounds, tb)
+		}
+		if cls, ok := c.classes[owner_class]; ok {
+			for tb in cls.TypeBounds do append(out_bounds, tb)
+		}
+		if tr, ok := c.traits[owner_class]; ok {
+			for tb in tr.decl.TypeBounds do append(out_bounds, tb)
+		}
+	}
+	if owner_object != "" {
+		if md, _, ok_m := find_method_on_qtype(c, owner_object, callee_name); ok_m {
+			for tb in md.TypeBounds do append(out_bounds, tb)
+		}
+	}
+	if owner_enum != "" {
+		if md, _, ok_m := find_method_on_qtype(c, owner_enum, callee_name); ok_m {
+			for tb in md.TypeBounds do append(out_bounds, tb)
+		}
+		if en, ok := c.enum_decls[owner_enum]; ok {
+			for tb in en.TypeBounds do append(out_bounds, tb)
+		}
+	}
+	if ldef, is_ldef := lookup_local_def(caller_fs, callee_name); is_ldef {
+		for tb in ldef.TypeBounds do append(out_bounds, tb)
+	}
+	qfn := pkg_qual(def_site.pkg_id, callee_name, c.arena)
+	if md, ok := c.top_funcs[qfn]; ok {
+		for tb in md.TypeBounds do append(out_bounds, tb)
+	}
+	if cls, ok := c.classes[qfn]; ok {
+		for tb in cls.TypeBounds do append(out_bounds, tb)
+	}
+}
+
+does_type_satisfy_bound :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	actual_t: ^ast.StType,
+	bound_t: ^ast.StType,
+) -> bool {
+	if actual_t == nil || bound_t == nil do return true
+	act_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, actual_t)
+	bnd_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, bound_t)
+	if act_r == nil || bnd_r == nil do return true
+
+	// If `actual_t` is an active type parameter `U` in the caller, check `U`'s own bound!
+	if ac_nt, is_ac_nt := act_r^.(ast.StNamedType); is_ac_nt && len(ac_nt.TypeArgs) == 0 && is_active_type_param(fs, ac_nt.Name) {
+		if bnd_nt, is_bnd_nt := bnd_r^.(ast.StNamedType); is_bnd_nt && bnd_nt.Name == ac_nt.Name {
+			return true
+		}
+		if ub, has_ub := fs.type_param_bounds[ac_nt.Name]; has_ub && ub != nil && ub != actual_t {
+			return does_type_satisfy_bound(c, fs, ub, bnd_r)
+		}
+		return false
+	}
+
+	b_nt, is_b_nt := bnd_r^.(ast.StNamedType)
+	if !is_b_nt {
+		return are_types_compatible(c, fs, bnd_r, act_r)
+	}
+	if b_nt.Name == "Any" do return true
+
+	b_short := short_qkey_display(b_nt.Name)
+	b_head := canonicalize_type_head(c, fs, b_nt.Name)
+
+	// Built-in `Comparable` / `Ordering` / `Ordered` capability bounds
+	if b_short == "Comparable" || b_short == "Ordering" || b_short == "Ordered" {
+		if _, is_user_tr := c.traits[b_head]; is_user_tr {
+			if ac_nt, is_ac_nt := act_r^.(ast.StNamedType); is_ac_nt {
+				act_head := canonicalize_type_head(c, fs, ac_nt.Name)
+				if act_head == b_head || owner_implements_trait(c, act_head, b_head) {
+					return true
+				}
+			}
+		}
+		switch ax in act_r^ {
+		case ast.StTupleType:
+			for el in ax.ElemTypes {
+				if !does_type_satisfy_bound(c, fs, el, bnd_r) do return false
+			}
+			return true
+		case ast.StFuncType:
+			return false
+		case ast.StNamedType:
+			act_head := canonicalize_type_head(c, fs, ax.Name)
+			switch act_head {
+			case "Int", "Long", "Byte", "UInt", "Double", "Float", "Boolean", "Char", "String":
+				return true
+			}
+			if _, _, has_cmp_to := find_method_on_qtype(c, act_head, "compareTo"); has_cmp_to {
+				return true
+			}
+			if _, _, has_cmp := find_method_on_qtype(c, act_head, "compare"); has_cmp {
+				return true
+			}
+			return false
+		}
+	}
+
+	if b_short == "Numeric" {
+		if _, is_user_tr := c.traits[b_head]; !is_user_tr {
+			if ac_nt, is_ac_nt := act_r^.(ast.StNamedType); is_ac_nt {
+				switch canonicalize_type_head(c, fs, ac_nt.Name) {
+				case "Int", "Long", "Byte", "UInt", "Double", "Float":
+					return true
+				}
+			}
+			return false
+		}
+	}
+
+	return are_types_compatible(c, fs, bnd_r, act_r)
+}
+
+check_type_bounds :: proc(
+	c: ^StCompiler,
+	caller_fs: ^FuncScope,
+	tbounds: []ast.StTypeBound,
+	bindings: map[string]^ast.StType,
+	def_site: DeclSiteInfo,
+	callee_name: string,
+) {
+	eff_site := def_site
+	if eff_site.filepath == "" {
+		eff_site = DeclSiteInfo{pkg_id = caller_fs.pkg_id, filepath = caller_fs.filepath, file_imports = caller_fs.file_imports}
+	}
+	for tb in tbounds {
+		if tb.Bound == nil do continue
+		actual_t, has_b := bindings[tb.Param]
+		if !has_b || actual_t == nil do continue
+		q_bound := qualify_def_site_type(c, eff_site, tb.Bound)
+		inst_bound := substitute_type_params(q_bound, bindings, c.arena)
+		if !does_type_satisfy_bound(c, caller_fs, actual_t, inst_bound) {
+			compile_error(
+				caller_fs.filepath,
+				"Type error in call to '%s': type argument '%s' for '%s' does not satisfy bound '%s'",
+				short_qkey_display(callee_name),
+				format_st_type(actual_t, c.arena),
+				tb.Param,
+				format_st_type(inst_bound, c.arena),
+			)
+		}
 	}
 }
