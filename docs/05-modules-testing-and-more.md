@@ -51,7 +51,7 @@ geometry = "../geometry-repo"
 netutil  = { path = "../dist/netutil.star" }
 ```
 
-`stock run`, `stock test`, `stock bundle`, `stock --emit`, and `stock lsp` automatically discover `stock.toml` (alongside `-L`, `STOCK_LIB_PATH`, and `~/.stock/lib`).
+`stock run`, `stock repl`, `stock test`, `stock bundle`, `stock --emit`, and `stock lsp` automatically discover `stock.toml` (alongside `-L`, `STOCK_LIB_PATH`, and `~/.stock/lib`).
 
 ---
 
@@ -103,7 +103,7 @@ Want to distribute a compiled program without shipping your `.st` source tree, l
 stock bundle main.st -o my_app
 ./my_app --port 9000
 
-# Cross-bundle using another target's stock binary (from `build_releases.sh`)
+# Cross-bundle using another target's stock binary (built via `./build_releases.sh` for Linux/macOS/Windows × x86_64/ARM64)
 stock bundle main.st --target-bin dist/stock-linux-arm64 -o dist/my_app-arm64
 
 # 2. Compile an application or reusable library package into a .star archive

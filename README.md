@@ -108,9 +108,11 @@ Flags (`-e`/`--eval`, `-L`/`--lib`, `--emit`, `-o`/`--output`, `-d`/`--disasm`, 
 # Run a .st file, stock.toml project directory, or -e one-liner
 ./stock path/to/program.st [args...]
 ./stock -e 'println(Sys.args.map(_.toUpperCase))' hello world
-./stock repl
 
-# Format .st source files canonically (or verify formatting in CI with --check)
+# Launch the interactive REPL (Tab completion, Ctrl+R history, :type, :doc, :disasm, :load)
+./stock repl [-L path/to/libs]
+
+# Format .st source files canonically (or --check, --stdout, --stdin, --spaces[=4])
 ./stock fmt
 ./stock fmt --check src/
 
@@ -122,7 +124,7 @@ chmod +x path/to/script.st
 ./stock test
 ./stock test --star tests/stock/ --filter=regex -q
 
-# Bundle into a zero-dependency standalone native executable
+# Bundle into a zero-dependency standalone native executable (add --target-bin to cross-bundle)
 ./stock bundle path/to/program.st -o my_app
 ./my_app --custom-flag value
 
@@ -213,7 +215,7 @@ vim.api.nvim_create_autocmd("FileType", {
 
 For contributors or anyone curious about how StOck works internally:
 
-- **Expressive Type & Object System:** Generic `enum` ADTs, `class` & `case class` declarations (primary/auxiliary `def this` constructors, structural equality/hashing, `.copy`, `apply`/`update` indexing sugar, companion-aware `private` visibility), `trait` mixins (`extends ... with ...`), Scala 3 `extension` methods & custom infix operators, type bounds (`[T <: Bound]`) & `Ordering`, custom `unapply` pattern extractors, singleton `object`s, tuples, and parameterized `type` aliases.
+- **Expressive Type & Object System:** Generic `enum` ADTs, `class` & `case class` declarations (primary/auxiliary `def this` constructors, structural equality/hashing, `.copy`, `apply`/`update` indexing sugar, companion-aware `private` visibility), generic `trait` mixins (`extends Trait[A, B] with ...` across classes, enums, singleton objects, and sub-traits with compile-time type-parameter substitution), Scala 3 `extension` methods & custom infix operators, type bounds (`[T <: Bound]`) & `Ordering`, custom `unapply` pattern extractors, singleton `object`s, tuples, and parameterized `type` aliases.
 - **Closures, Error Propagation & Control Flow:** Lexical closures with shared mutable upvalues, currying, `_` placeholder lambdas, automatic tuple untupling, postfix `?` early-return & monadic `for ... yield` over `Option`/`Result`, lazy `O(1)`-memory `Iterator` pipelines, and LIFO `defer` unwinding across normal exits, `?`, `return`, `break`, and `continue`.
 - **Sandboxed `comptime`, RTA Pruning & `.star` Linking:** Pure initializers and `comptime` blocks run during compilation and serialize primitives, structs, enum variants, closures, `List`, `Map`, `Set`, `Bytes`, `Regex`, `Duration`, and `DateTime` directly into portable little-endian `.star` constant pools. Whole-program Rapid Type Analysis (RTA) prunes unreachable code in executables while preserving full package stubs in `.star` libraries (`--info`, `--merge`, `-L`, `stock.toml`), and `stock bundle` packages `.star` payloads into standalone single-file native executables.
 - **VM Execution, Multi-Core Workers, C FFI & Diagnostics:** Stack VM with decoded superinstructions, static integer struct field slots (`0..13`), unboxed `Option`/`Result` tagged values, flat higher-order sequence continuations, and a contiguous call-frame local slab (`STOCK_MAX_CALL_DEPTH`, default 200,000); paired with a lock-free per-VM mark-and-sweep GC (`vm/gc.odin`), isolated multi-core OS worker-VM threads (`Task`, `Channel`, `Mutex`, `AtomicInt`, `Poll`, async-signal-safe `Signal`), a pure-Odin C-ABI dynamic library trampoline (`std.ffi`), and located `file:line:col` caret diagnostics.
@@ -224,6 +226,7 @@ For contributors or anyone curious about how StOck works internally:
 .
 ├── main.odin          # CLI entrypoint & self-bundled native executable runner
 ├── cli.odin           # Position-independent CLI option parser & usage help
+├── build_releases.sh  # Cross-platform release builder (Linux, macOS & Windows on x86_64 & ARM64)
 ├── tokens/            # Lexer, indentation layout tracker & string interpolation
 ├── ast/               # Front-end (.st) and IR AST node definitions
 ├── parser/            # Recursive-descent & Pratt expression/pattern parser
@@ -234,12 +237,12 @@ For contributors or anyone curious about how StOck works internally:
 ├── types/ & heap/     # Tagged runtime values & heap/constant-pool/concurrent/FFI object schemas
 ├── utils/             # Arena helpers & pure cross-platform lexical path utilities
 ├── vm/                # Stack VM execution, mark-and-sweep GC & 20+ domain-split stdlib modules
-├── repl/              # Persistent multi-turn interactive REPL engine (`stock repl`)
+├── repl/              # Raw-mode interactive REPL (Tab completion, ~/.stock_history, :type/:doc/:disasm/:load)
 ├── testrunner/        # Discovery & execution runner for `stock test` (@test suites)
 ├── lsp/               # Native JSON-RPC 2.0 Language Server (diagnostics, hover, rename, symbols, fmt)
 ├── editors/           # First-party Tree-sitter grammar & Helix editor queries
 ├── examples/          # Example programs, multi-file packages & logscope.st
-├── tests/             # Odin unit suites (44 tests) & 20 StOck (.st / .star) language test suites
+├── tests/             # Odin unit suites (48 tests) & 20 StOck (.st / .star) suites (104 @test cases)
 └── docs/              # Beginner Markdown guides & offline HTML docs (docs/index.html)
 ```
 
@@ -252,6 +255,15 @@ odin build . -o:speed -out:stock
 # 1. Run all 20 StOck language & stdlib suites (.st source + .star archive round-trip)
 ./run_tests.sh
 
-# 2. Run Odin compiler, serializer, formatter, LSP, and VM suites with leak/bad-free detection
+# 2. Run Odin compiler, serializer, formatter, REPL, LSP, and VM suites with leak/bad-free detection
 odin test . -all-packages -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+
+# 3. Cross-compile release binaries into dist/ (Linux, macOS, Windows × x86_64, ARM64; uses zig cc)
+./build_releases.sh
 ```
+
+---
+
+## License
+
+StOck is released under the [MIT License](LICENSE) (Copyright © 2026 Bland Logic LLC).

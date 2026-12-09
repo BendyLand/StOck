@@ -1494,17 +1494,17 @@ println(<span class="st">s"Count: $count / ${limit * 2}"</span>)</code></pre>
 
         <!-- Chapter 1 -->
         <section class="doc-section guide-prose" id="guide-running" data-skip-index="true"
-                 data-guide-title="1. Running Scripts &amp; @main"
-                 data-guide-keywords="main args cli shebang script run eval repl fmt bundle hello"
-                 data-guide-desc="Run top-level .st scripts, -e one-liners, stock repl, stock fmt, or @main functions with CLI arguments.">
+                 data-guide-title="1. Running Scripts, Interactive REPL &amp; @main"
+                 data-guide-keywords="main args cli shebang script run eval repl type doc disasm load tab history fmt bundle hello"
+                 data-guide-desc="Run top-level .st scripts, -e one-liners, interactive stock repl (:type, :doc, :disasm, :load, Tab completion), stock fmt, or @main functions with CLI arguments.">
           <div class="module-header">
             <div class="module-title-block">
-              <h2>1. Running Scripts &amp; <code>@main</code> <a class="anchor-link" href="#guide-running">#</a></h2>
+              <h2>1. Running Scripts, REPL &amp; <code>@main</code> <a class="anchor-link" href="#guide-running">#</a></h2>
             </div>
             <span class="badge badge-comptime">Chapter 1</span>
           </div>
           <p>
-            In StOck, you can start small: any top-level statements in a <code>.st</code> file run directly from top to bottom. Put <code>#!/usr/bin/env stock</code> on line 1 for executable shell scripts, evaluate inline expressions with <code>stock -e '...'</code>, experiment in the persistent multi-turn <code>stock repl</code> (with <code>Tab</code> completion, <code>~/.stock_history</code>, <code>Ctrl+R</code> search, <code>:type</code>, <code>:doc</code>, <code>:disasm</code>, <code>:load</code>), or format files canonically with <code>stock fmt</code> (<code>--check</code>).
+            In StOck, you can start small: any top-level statements in a <code>.st</code> file run directly from top to bottom. Put <code>#!/usr/bin/env stock</code> on line 1 for executable shell scripts, evaluate inline expressions with <code>stock -e '...'</code>, experiment in the persistent multi-turn <code>stock repl [-L &lt;lib&gt;]</code> (with context-aware <code>Tab</code> completion, persistent <code>~/.stock_history</code>, <code>Ctrl+R</code> reverse search, automatic multi-line <code>...</code> prompts, and <code>:type</code>, <code>:doc</code>, <code>:disasm</code>, <code>:load</code>, <code>:vars</code>, <code>:imports</code>, <code>:history</code>, <code>:reset</code>), or format files canonically with <code>stock fmt</code> (<code>--check</code>, <code>--stdout</code>, <code>--stdin</code>, <code>--spaces[=4]</code>).
           </p>
           <pre><code><span class="cm">// hello.st — run with: stock hello.st  (or: stock -e 'println("Hello!")')</span>
 println(<span class="st">"Hello from StOck!"</span>)</code></pre>
@@ -1651,7 +1651,7 @@ println(formatBadge(<span class="st">"WARN"</span>, suffix = <span class="st">"!
           <ul>
             <li><strong><code>case class</code></strong> — Immutable record with automatic value equality (<code>==</code>), hashing, <code>.toString</code>, <code>.copy(...)</code>, and pattern destructuring.</li>
             <li><strong><code>enum</code></strong> — A closed set of variants (each variant can carry its own fields!), great for states, commands, or tree nodes.</li>
-            <li><strong><code>class</code>, <code>trait</code>, <code>object</code>, and <code>extension</code></strong> — Stateful objects with companion-aware <code>private</code> members and <code>apply</code>/<code>update</code> indexing sugar, mixin interfaces (<code>extends A with B</code>), singletons/companions, and Scala 3 <code>extension</code> methods &amp; custom infix operators.</li>
+            <li><strong><code>class</code>, <code>trait</code>, <code>object</code>, and <code>extension</code></strong> — Stateful objects with companion-aware <code>private</code> members and <code>apply</code>/<code>update</code> indexing sugar, generic mixin interfaces (<code>extends Trait[A, B] with ...</code> across classes, <code>case class</code>es, <code>enum</code>s, singleton <code>object</code>s, and sub-traits with full type-parameter substitution), singletons/companions, and Scala 3 <code>extension</code> methods &amp; custom infix operators.</li>
           </ul>
           <pre><code><span class="cm">// 1. Immutable record</span>
 <span class="kw">case class</span> <span class="ty">TodoItem</span>(title: <span class="ty">String</span>, done: <span class="ty">Boolean</span> = <span class="kw">false</span>):
@@ -2131,7 +2131,7 @@ println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 
               <div class="api-sig"><span class="kw">defer</span> exprOrBlock</div>
               <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
             </div>
-            <p class="api-desc">Statement scheduling <code>exprOrBlock</code> to run in LIFO order when the enclosing block exits (normal completion, <code>return</code>, <code>break</code>, or <code>continue</code>).</p>
+            <p class="api-desc">Statement scheduling <code>exprOrBlock</code> to run in LIFO order when the enclosing block exits (normal completion, postfix <code>?</code> early-return, <code>return</code>, <code>break</code>, or <code>continue</code>).</p>
           </article>
         </div>
       </section>
@@ -3605,16 +3605,16 @@ println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 
         <div class="info-grid">
           <div class="info-box">
             <h4>Entrypoints, REPL, Formatter &amp; CLI</h4>
-            <p>Run <code>.st</code> files, <code>-e</code> expressions, <code>stock repl</code>, or <code>stock fmt</code>; declare <code>@main def run(args: List[String]): Unit</code> for CLI tools:</p>
+            <p>Run <code>.st</code> files, <code>-e</code> expressions, <code>stock repl</code> (<code>Tab</code> completion, <code>Ctrl+R</code> history, <code>:type</code>, <code>:doc</code>, <code>:disasm</code>, <code>:load</code>), or <code>stock fmt</code> (<code>--check</code>, <code>--stdin</code>, <code>--stdout</code>, <code>--spaces</code>); declare <code>@main def run(args: List[String]): Unit</code> for CLI tools:</p>
             <pre><code>stock -e 'println(1 + 2)'   <span class="cm"># inline eval</span>
-stock repl                  <span class="cm"># multi-turn REPL</span>
+stock repl -L dist/         <span class="cm"># interactive REPL</span>
 stock fmt --check src/      <span class="cm"># canonical formatter</span>
 stock app.st -- --port 8080 <span class="cm"># forward script flags</span></code></pre>
           </div>
 
           <div class="info-box" id="distribution">
             <h4><code>.star</code> Libraries &amp; <code>stock bundle</code></h4>
-            <p>Link precompiled <code>.star</code> libraries via <code>-L</code> or <code>stock.toml</code>, inspect/merge archives, or bundle standalone native binaries:</p>
+            <p>Link precompiled <code>.star</code> libraries via <code>-L</code> or <code>stock.toml</code>, inspect/merge archives, or bundle standalone native binaries (including cross-bundling via <code>--target-bin</code>):</p>
             <pre><code>stock --emit mylib/ -o mylib.star
 stock --info mylib.star
 stock --merge a.star b.star -o all.star

@@ -61,21 +61,27 @@ chmod +x script.st
 
 ### Quick One-Liners (`-e`), Interactive `repl` & Auto-Formatting (`fmt`)
 
-You don't even need a file to try an expression—use `-e` (`--eval`) or open the persistent multi-turn REPL:
+You don't even need a file to try an expression—use `-e` (`--eval`) or open the persistent multi-turn REPL (`stock repl [-L <lib>]`):
 
 ```sh
 # Run an inline snippet from the shell
 ./stock -e 'println((1 to 5).map(n => n * n))'
 
-# Launch the interactive REPL (Tab completion, Up/Down & Ctrl+R history, :help, :type, :doc, :disasm, :load)
+# Launch the interactive REPL
 ./stock repl
 ```
+
+Inside `stock repl`, bindings (`val`/`var`, `res0`..`resN`), functions, types, extensions, and `import`s persist across turns, with automatic `...` continuation prompts for multi-line indented blocks and pasted snippets:
+
+- **Editing & History:** Context-aware `Tab` completion (dot members, in-scope symbols, `std.*` imports, `:commands`, and `:load` paths), persistent `~/.stock_history` (`Up`/`Down`, prefix-filtered `Alt+P`/`Alt+N`), and incremental `Ctrl+R` reverse search.
+- **REPL Meta-Commands:** `:type <expr>` (`:t`), `:doc <sym|Type.member|expr>` (`:d`), `:disasm <expr|fn>` (`:bc`), `:load <file.st>` (`:l`), `:vars` / `:decls`, `:imports`, `:history [N]`, `:reset` (`:clear`), `:help` (`:h`), and `:quit` (`:q`).
 
 And whenever you want consistent indentation and spacing across a file or project directory, run the built-in formatter:
 
 ```sh
 ./stock fmt              # Formats .st files in place (preserving all comments)
 ./stock fmt --check src/ # Verifies formatting in CI without modifying files
+./stock fmt --stdin      # Reads stdin and writes formatted source to stdout (also --stdout, --spaces[=4])
 ```
 
 ---

@@ -132,7 +132,7 @@ println(maxOf("pear", "fig"))      // pear
 When you need mutable internal fields, `private` encapsulation, shared interfaces, or module-like singletons:
 
 - **`class`**: Supports `val` and `var` constructor fields, companion-aware `private` encapsulation, auxiliary `def this(...)` constructors, and `def apply(...)` / `def update(...)` indexing sugar (so `obj(i)` calls `obj.apply(i)` and `obj(i) = v` calls `obj.update(i, v)`). You don't need the `new` keyword to construct classes.
-- **`trait`**: Defines an interface with abstract methods, optional initialized fields, and concrete default implementations. Classes implement traits using `extends TraitA with TraitB`.
+- **`trait`**: Defines an interface (optionally generic, like `trait Stage[A, B]`) with abstract methods, optional initialized fields, and concrete default implementations. Classes, `case class`es, `enum`s, singleton `object`s, and sub-traits implement traits using `extends TraitA[In, Out] with TraitB`, with full compile-time type-parameter substitution.
 - **`object`**: Declares a single global instance—great for grouping utility functions or acting as a companion factory next to a class of the same name (a `class` and its companion `object` in the same file can access each other's `private` members).
 
 ```st
