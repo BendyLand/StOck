@@ -757,6 +757,7 @@ build_star_archive_meta :: proc(
 		pkgs[idx] = inst.StarPackageEntry {
 			orig_pkg_id         = "" if u.is_root else u.id,
 			declared_pkg        = u.declared_pkg,
+			is_exported         = u.is_root,
 			stub_files          = stubs,
 			pure_objects        = collect_pkg_const_bindings(c.pure_objects, u.id, arena),
 			comptime_obj_fields = collect_pkg_const_bindings(c.comptime_obj_fields, u.id, arena),
@@ -782,7 +783,6 @@ build_star_archive_meta :: proc(
 // Precompiled `.star` Library Bytecode & Constant Pool Relocator
 // ============================================================================
 
-@(private = "file")
 is_star_branch_label :: proc(s: string) -> bool {
 	if len(s) < 2 || s[0] != 'L' do return false
 	for i in 1 ..< len(s) {
@@ -791,7 +791,6 @@ is_star_branch_label :: proc(s: string) -> bool {
 	return true
 }
 
-@(private = "file")
 remap_star_qname :: proc(lib: ^LoadedStarLib, q: string, arena: mem.Allocator) -> string {
 	if strings.has_prefix(q, "pkg$") {
 		if slash := strings.index_byte(q, '/'); slash > 0 {
@@ -810,7 +809,6 @@ remap_star_qname :: proc(lib: ^LoadedStarLib, q: string, arena: mem.Allocator) -
 	return fmt.aprintf("%s/%s", root_pid, q, allocator = arena)
 }
 
-@(private = "file")
 remap_star_struct_type :: proc(lib: ^LoadedStarLib, s: string, arena: mem.Allocator) -> string {
 	if strings.has_prefix(s, "object$") {
 		return fmt.aprintf("object$%s", remap_star_qname(lib, s[7:], arena), allocator = arena)
@@ -821,7 +819,6 @@ remap_star_struct_type :: proc(lib: ^LoadedStarLib, s: string, arena: mem.Alloca
 	return s
 }
 
-@(private = "file")
 remap_star_variant_tag :: proc(lib: ^LoadedStarLib, s: string, arena: mem.Allocator) -> string {
 	if hash := strings.last_index_byte(s, '#'); hash > 0 {
 		enum_part := s[:hash]
@@ -833,7 +830,6 @@ remap_star_variant_tag :: proc(lib: ^LoadedStarLib, s: string, arena: mem.Alloca
 	return s
 }
 
-@(private = "file")
 remap_star_istype_desc :: proc(lib: ^LoadedStarLib, s: string, arena: mem.Allocator) -> string {
 	if strings.has_prefix(s, "object$") {
 		return fmt.aprintf("object$%s", remap_star_qname(lib, s[7:], arena), allocator = arena)
@@ -847,7 +843,6 @@ remap_star_istype_desc :: proc(lib: ^LoadedStarLib, s: string, arena: mem.Alloca
 	return s
 }
 
-@(private = "file")
 remap_star_global_name :: proc(lib: ^LoadedStarLib, s: string, arena: mem.Allocator) -> string {
 	if strings.has_prefix(s, "topvar$") {
 		return fmt.aprintf("topvar$%s", remap_star_qname(lib, s[7:], arena), allocator = arena)
@@ -883,7 +878,6 @@ split_impl_owner_and_trait :: proc(rest: string) -> (owner: string, qtrait: stri
 	return rest[:split_pos], rest[split_pos + 1:], true
 }
 
-@(private = "file")
 remap_star_impl_label :: proc(lib: ^LoadedStarLib, lbl: string, arena: mem.Allocator) -> string {
 	if !strings.has_prefix(lbl, "$impl$") {
 		return lbl
@@ -897,7 +891,6 @@ remap_star_impl_label :: proc(lib: ^LoadedStarLib, lbl: string, arena: mem.Alloc
 	return fmt.aprintf("$impl$%s$%s", new_owner, new_tr, allocator = arena)
 }
 
-@(private = "file")
 remap_star_code_label :: proc(lib: ^LoadedStarLib, lbl: string, arena: mem.Allocator) -> string {
 	if strings.has_prefix(lbl, "__lambda_") {
 		return fmt.aprintf("__lambda_star%d_%s", lib.lib_uid, lbl[9:], allocator = arena)
@@ -935,7 +928,6 @@ RelocatedStarState :: struct {
 	pc_branch_label:  map[int]string,
 }
 
-@(private = "file")
 relocate_star_instruction_range :: proc(
 	c: ^StCompiler,
 	lib: ^LoadedStarLib,

@@ -75,9 +75,15 @@ PackageUnit :: struct {
 	files:               [dynamic]LoadedFile,
 }
 
+LoadedStarGroup :: struct {
+	primary_unit: ^PackageUnit,
+	by_pkg_name:  map[string]^PackageUnit,
+}
+
 PackageLoader :: struct {
 	arena:        mem.Allocator,
 	by_key:       map[string]^PackageUnit,
+	star_groups:  map[string]^LoadedStarGroup,
 	visit_state:  map[string]int, // 0 = unvisited, 1 = visiting, 2 = visited
 	topo_order:   [dynamic]^PackageUnit,
 	pkg_counter:  int,
@@ -127,6 +133,24 @@ path_dir :: utils.path_dir
 path_base :: utils.path_base
 path_join :: utils.path_join
 has_windows_drive :: utils.has_windows_drive
+
+dir_has_st_files :: proc(dir_path: string, arena: mem.Allocator) -> bool {
+	fd, open_err := os.open(dir_path)
+	if open_err != nil {
+		return false
+	}
+	defer os.close(fd)
+	entries, read_err := os.read_dir(fd, -1, arena)
+	if read_err != nil {
+		return false
+	}
+	for entry in entries {
+		if strings.has_suffix(entry.name, ".st") {
+			return true
+		}
+	}
+	return false
+}
 
 list_st_files_in_dir :: proc(dir_path: string, arena: mem.Allocator) -> []string {
 	fd, open_err := os.open(dir_path)
@@ -295,16 +319,36 @@ ImportResolutionKind :: enum {
 	StarArchive,
 }
 
-peek_star_declared_pkg :: proc(star_path: string, arena: mem.Allocator) -> (string, bool) {
+star_archive_exports_pkg :: proc(star_path: string, target_pkg: string, arena: mem.Allocator) -> bool {
 	_, methods, _, meta, _, ok := inst.try_read_star_file_with_meta(star_path, arena)
 	if !ok {
-		return "", false
+		return false
 	}
 	delete(methods)
-	if meta.has_meta && len(meta.packages) > 0 && meta.packages[0].declared_pkg != "" {
-		return meta.packages[0].declared_pkg, true
+	if !meta.has_meta || len(meta.packages) == 0 {
+		return false
 	}
-	return "", false
+	for sp, idx in meta.packages {
+		if (sp.is_exported || idx == 0) && sp.declared_pkg == target_pkg {
+			return true
+		}
+	}
+	return false
+}
+
+pick_star_group_unit :: proc(grp: ^LoadedStarGroup, raw_imp_path: string, arena: mem.Allocator) -> ^PackageUnit {
+	clean_imp := strings.trim_right(raw_imp_path, "/")
+	if u, ok := grp.by_pkg_name[clean_imp]; ok {
+		return u
+	}
+	base := path_base(clean_imp, arena)
+	if strings.has_suffix(base, ".star") {
+		base = base[:len(base) - 5]
+	}
+	if u, ok := grp.by_pkg_name[base]; ok {
+		return u
+	}
+	return grp.primary_unit
 }
 
 peek_file_package_name :: proc(filepath: string, arena: mem.Allocator) -> string {
@@ -454,12 +498,16 @@ try_resolve_import_location :: proc(
 	}
 
 	// 2. Relative to project/workspace root (unless explicitly `./` or `../`)
+	empty_ws_dir := ""
 	if !is_rel {
 		ws_root := tok.get_workspace_root_override()
 		ws_base := ws_root if ws_root != "" else "."
 		ws_cand := path_join(ws_base, raw, arena)
 		if os.is_dir(ws_cand) {
-			return ws_cand, .Directory, nil, true
+			if dir_has_st_files(ws_cand, arena) {
+				return ws_cand, .Directory, nil, true
+			}
+			empty_ws_dir = ws_cand
 		}
 		ws_file := fmt.aprintf("%s.st", ws_cand, allocator = arena)
 		if tok.source_file_exists(ws_file) {
@@ -514,7 +562,7 @@ try_resolve_import_location :: proc(
 						for sname in star_names {
 							cand := path_join(lp, sname, arena)
 							if !os.is_dir(cand) {
-								if dpkg, pok := peek_star_declared_pkg(cand, arena); pok && dpkg == raw {
+								if star_archive_exports_pkg(cand, raw, arena) {
 									return cand, .StarArchive, nil, true
 								}
 							}
@@ -524,11 +572,15 @@ try_resolve_import_location :: proc(
 			} else if os.exists(lp) {
 				base := path_base(lp, arena)
 				stem := base[:len(base) - 5] if strings.has_suffix(base, ".star") else base
-				if dpkg, pok := peek_star_declared_pkg(lp, arena); (pok && dpkg == raw) || stem == raw {
+				if star_archive_exports_pkg(lp, raw, arena) || stem == raw {
 					return lp, .StarArchive, nil, true
 				}
 			}
 		}
+	}
+
+	if empty_ws_dir != "" {
+		return empty_ws_dir, .Directory, nil, true
 	}
 
 	return "", .Directory, nil, false
@@ -562,6 +614,15 @@ load_or_get_imported_package :: proc(
 	// Deduplicate on an absolute key so `../core` (from one package) and `fixtures/core`
 	// (from another) resolve to the same compiled/initialized package instance.
 	dedupe_key := absolute_package_key(canon_key, arena)
+
+	if res_kind == .StarArchive {
+		if loader.star_groups == nil {
+			loader.star_groups = make(map[string]^LoadedStarGroup, allocator = arena)
+		}
+		if existing_grp, has_grp := loader.star_groups[dedupe_key]; has_grp {
+			return pick_star_group_unit(existing_grp, imp.Path, arena)
+		}
+	}
 
 	if state, seen := loader.visit_state[dedupe_key]; seen && state == 1 {
 		loader_error(importer_file, imp.Line, 0, "Import cycle detected involving package '%s'", canon_key)
@@ -654,74 +715,74 @@ load_or_get_imported_package :: proc(
 
 		sub_units := make(map[string]^PackageUnit, allocator = arena)
 		pkg_id_map := make(map[string]string, allocator = arena)
+		root_types := make(map[string]bool, allocator = arena)
+		grp := new(LoadedStarGroup, arena)
+		grp.by_pkg_name = make(map[string]^PackageUnit, allocator = arena)
 
-		// First materialize bundled dependency packages (`meta.packages[1..]`) in topological order
-		for pi in 1 ..< len(meta.packages) {
+		all_units := make([]^PackageUnit, len(meta.packages), arena)
+		for pi in 0 ..< len(meta.packages) {
 			spkg := meta.packages[pi]
-			sub_u := new(PackageUnit, arena)
-			sub_idx := loader.pkg_counter
+			pu := new(PackageUnit, arena)
+			decl_pkg := spkg.declared_pkg
+			if decl_pkg == "" {
+				base := path_base(canon_key, arena)
+				decl_pkg = base[:len(base) - 5] if strings.has_suffix(base, ".star") else base
+			}
+			pidx := loader.pkg_counter
 			loader.pkg_counter += 1
-			sub_u.id = fmt.aprintf("pkg$%d$%s", sub_idx, spkg.declared_pkg, allocator = arena)
-			sub_u.declared_pkg = spkg.declared_pkg
-			sub_u.canon_key = fmt.aprintf("%s#sub:%s", dedupe_key, spkg.orig_pkg_id, allocator = arena)
-			sub_u.dir_path = path_dir(canon_key, arena)
-			sub_u.is_root = false
-			sub_u.is_precompiled_sub = true
-			sub_u.star_sub_units = sub_units
-			sub_u.files = make([dynamic]LoadedFile, 0, len(spkg.stub_files), arena)
+			pu.id = fmt.aprintf("pkg$%d$%s", pidx, decl_pkg, allocator = arena)
+			pu.declared_pkg = decl_pkg
+			pu.canon_key = fmt.aprintf("%s#star_pkg:%d:%s", dedupe_key, pi, spkg.orig_pkg_id, allocator = arena)
+			pu.dir_path = path_dir(canon_key, arena)
+			pu.is_root = false
+			pu.is_precompiled_sub = true
+			pu.star_sub_units = sub_units
+			pu.files = make([dynamic]LoadedFile, 0, len(spkg.stub_files), arena)
 
 			for sf, sfi in spkg.stub_files {
-				vpath := fmt.aprintf("%s#%s_%d.st", canon_key, spkg.declared_pkg, sfi, allocator = arena)
+				vpath := fmt.aprintf("%s#%s_%d.st", canon_key, decl_pkg, sfi, allocator = arena)
 				sprog := parser.parse_source(sf, vpath, arena)
-				append(&sub_u.files, LoadedFile{
+				if spkg.orig_pkg_id == "" {
+					for decl in sprog.Decls {
+						#partial switch d in decl {
+						case ast.StClassDecl:     root_types[d.Name] = true
+						case ast.StTraitDecl:     root_types[d.Name] = true
+						case ast.StObjectDecl:    root_types[d.Name] = true
+						case ast.StEnumDecl:      root_types[d.Name] = true
+						case ast.StTypeAliasDecl: root_types[d.Name] = true
+						}
+					}
+				}
+				append(&pu.files, LoadedFile{
 					prog        = sprog,
 					imports     = make_file_imports(arena),
 					stub_source = sf,
 				})
 			}
 
-			sub_units[spkg.orig_pkg_id] = sub_u
-			pkg_id_map[spkg.orig_pkg_id] = sub_u.id
-			loader.by_key[sub_u.canon_key] = sub_u
-			resolve_package_imports(loader, sub_u)
-		}
+			sub_units[spkg.orig_pkg_id] = pu
+			pkg_id_map[spkg.orig_pkg_id] = pu.id
+			loader.by_key[pu.canon_key] = pu
+			all_units[pi] = pu
 
-		root_entry := meta.packages[0]
-		unit.dir_path = path_dir(canon_key, arena)
-		unit.declared_pkg = root_entry.declared_pkg
-		if unit.declared_pkg == "" {
-			base := path_base(canon_key, arena)
-			unit.declared_pkg = base[:len(base) - 5] if strings.has_suffix(base, ".star") else base
-		}
-		unit.is_precompiled_star = true
-		unit.star_sub_units = sub_units
-
-		root_types := make(map[string]bool, allocator = arena)
-		for sf, sfi in root_entry.stub_files {
-			vpath := fmt.aprintf("%s#%s_%d.st", canon_key, unit.declared_pkg, sfi, allocator = arena)
-			sprog := parser.parse_source(sf, vpath, arena)
-			for decl in sprog.Decls {
-				#partial switch d in decl {
-				case ast.StClassDecl:     root_types[d.Name] = true
-				case ast.StTraitDecl:     root_types[d.Name] = true
-				case ast.StObjectDecl:    root_types[d.Name] = true
-				case ast.StEnumDecl:      root_types[d.Name] = true
-				case ast.StTypeAliasDecl: root_types[d.Name] = true
+			if spkg.is_exported || pi == 0 {
+				if _, exists := grp.by_pkg_name[decl_pkg]; !exists {
+					grp.by_pkg_name[decl_pkg] = pu
+				}
+				if grp.primary_unit == nil {
+					grp.primary_unit = pu
 				}
 			}
-			append(&unit.files, LoadedFile{
-				prog        = sprog,
-				imports     = make_file_imports(arena),
-				stub_source = sf,
-			})
+		}
+		if grp.primary_unit == nil {
+			grp.primary_unit = all_units[0]
 		}
 
-		idx := loader.pkg_counter
-		loader.pkg_counter += 1
-		unit.id = fmt.aprintf("pkg$%d$%s", idx, unit.declared_pkg, allocator = arena)
-		pkg_id_map[""] = unit.id
-		if root_entry.orig_pkg_id != "" {
-			pkg_id_map[root_entry.orig_pkg_id] = unit.id
+		// Resolve internal `__star_dep__` links in topological order
+		for pu in all_units {
+			if loader.visit_state[pu.canon_key] == 0 {
+				resolve_package_imports(loader, pu)
+			}
 		}
 
 		lib_uid := loader.star_counter
@@ -737,11 +798,14 @@ load_or_get_imported_package :: proc(
 			pkg_id_map = pkg_id_map,
 			root_types = root_types,
 		}
-		unit.star_lib = slib
-		loader.by_key[dedupe_key] = unit
 
-		resolve_package_imports(loader, unit)
-		return unit
+		carrier := loader.topo_order[len(loader.topo_order) - 1]
+		carrier.is_precompiled_sub = false
+		carrier.is_precompiled_star = true
+		carrier.star_lib = slib
+
+		loader.star_groups[dedupe_key] = grp
+		return pick_star_group_unit(grp, imp.Path, arena)
 	}
 
 	idx := loader.pkg_counter
@@ -813,6 +877,9 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				orig_pid := imp.Path[len("__star_dep__/"):]
 				if unit.star_sub_units != nil {
 					if dep, ok := unit.star_sub_units[orig_pid]; ok {
+						if loader.visit_state[dep.canon_key] == 0 {
+							resolve_package_imports(loader, dep)
+						}
 						if len(imp.Selectors) > 0 {
 							for sel in imp.Selectors {
 								if sel.IsWildcard {

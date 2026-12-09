@@ -985,3 +985,194 @@ class Sensor(val id: String) extends physics.Taggable
 	// total = Constants.adjust(45 + 85) + 7 = 230 + 7 = 237
 	testing.expect_value(t, out2, "item:body|item:thermo|25|237")
 }
+
+@(test)
+test_star_merge_libraries_conflicts_and_interactive_entrypoints :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	// ------------------------------------------------------------------------
+	// 1. Merge two separate library `.star` archives (`geom.star` + `physics.star`,
+	//    where `physics.star` also bundled `geom`) into a single fat `engine.star`
+	//    and import BOTH `"geom"` and `"physics"` from `engine.star`!
+	// ------------------------------------------------------------------------
+	m_geom_dir, _ := filepath.join({h.tmp_dir, "m_geom"}, h.alloc)
+	m_phys_dir, _ := filepath.join({h.tmp_dir, "m_phys"}, h.alloc)
+	m_out_dir, _ := filepath.join({h.tmp_dir, "m_out"}, h.alloc)
+	m_app_dir, _ := filepath.join({h.tmp_dir, "m_app"}, h.alloc)
+	_ = os.make_directory(m_geom_dir)
+	_ = os.make_directory(m_phys_dir)
+	_ = os.make_directory(m_out_dir)
+	_ = os.make_directory(m_app_dir)
+
+	geom_src_file, _ := filepath.join({m_geom_dir, "vec.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(geom_src_file, `package geom
+
+case class Vec2(x: Int, y: Int):
+	def dot(other: Vec2): Int = x * other.x + y * other.y
+`)
+
+	phys_src_file, _ := filepath.join({m_phys_dir, "body.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(phys_src_file, `package physics
+
+import g "../m_geom"
+
+class Particle(val pos: g.Vec2, val weight: Int):
+	def energy(axis: g.Vec2): Int = pos.dot(axis) * weight
+`)
+
+	geom_star, _ := filepath.join({m_out_dir, "geom.star"}, h.alloc)
+	phys_star, _ := filepath.join({m_out_dir, "physics.star"}, h.alloc)
+	engine_star, _ := filepath.join({m_out_dir, "engine.star"}, h.alloc)
+	_ = compile.compile_to_star(m_geom_dir, geom_star, h.alloc)
+	_ = compile.compile_to_star(m_phys_dir, phys_star, h.alloc)
+
+	_, merr, mok := compile.merge_star_archives([]string{geom_star, phys_star}, engine_star, h.alloc)
+	testing.expectf(t, mok, "Expected geom.star + physics.star merge to succeed, got: %s", merr)
+
+	// Delete ALL `.st` sources AND the individual `.star` files so ONLY `engine.star` exists!
+	_ = os.remove_all(m_geom_dir)
+	_ = os.remove_all(m_phys_dir)
+	_ = os.remove(geom_star)
+	_ = os.remove(phys_star)
+
+	engine_info := compile.format_target_info(engine_star, h.alloc)
+	testing.expect(t, strings.contains(engine_info, "STAR v1 (library)"), "Expected merged engine.star to be a library")
+	testing.expect(t, strings.contains(engine_info, "Package: geom\n"), "Expected geom exported in engine.star")
+	testing.expect(t, strings.contains(engine_info, "Package: physics\n"), "Expected physics exported in engine.star")
+	testing.expect(t, !strings.contains(engine_info, "(dependency)"), "Expected shared geom to be deduplicated & promoted to exported")
+
+	app_st, _ := filepath.join({m_app_dir, "game.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(app_st, `package main
+
+import "geom"
+import "physics"
+
+@main def run(): Unit =
+	val p = physics.Particle(geom.Vec2(3, 4), 5)
+	println(p.energy(geom.Vec2(2, 10)))
+`)
+
+	engine_libs := []string{engine_star}
+	compile.set_extra_lib_paths(engine_libs)
+	game_bundle := compile.load_or_compile_target(app_st, h.alloc)
+	compile.clear_extra_lib_paths()
+	defer delete(game_bundle.methods)
+
+	gstate := vm.VM{
+		program               = game_bundle.bytecode,
+		methods               = game_bundle.methods,
+		const_pool            = game_bundle.consts,
+		capture_stdout        = true,
+		keep_alive_after_halt = true,
+	}
+	vm.run_vm(&gstate, h.alloc)
+	gout := strings.trim_space(string(gstate.captured_stdout[:]))
+	gstate.keep_alive_after_halt = false
+	vm.destroy_vm_state(&gstate)
+	// (3*2 + 4*10) * 5 = 46 * 5 = 230
+	testing.expect_value(t, gout, "230")
+
+	// ------------------------------------------------------------------------
+	// 2. Same-package merge (`package utils` across two `.star` files) +
+	//    duplicate-symbol conflict detection
+	// ------------------------------------------------------------------------
+	ua_st, _ := filepath.join({h.tmp_dir, "utils_a.st"}, h.alloc)
+	ub_st, _ := filepath.join({h.tmp_dir, "utils_b.st"}, h.alloc)
+	udup_st, _ := filepath.join({h.tmp_dir, "utils_dup.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(ua_st, "package utils\ndef triple(x: Int): Int = x * 3\n")
+	_ = os.write_entire_file_from_string(ub_st, "package utils\ndef quad(x: Int): Int = x * 4\n")
+	_ = os.write_entire_file_from_string(udup_st, "package utils\ndef triple(x: Int): Int = x * 30\n")
+
+	ua_star, _ := filepath.join({m_out_dir, "ua.star"}, h.alloc)
+	ub_star, _ := filepath.join({m_out_dir, "ub.star"}, h.alloc)
+	udup_star, _ := filepath.join({m_out_dir, "udup.star"}, h.alloc)
+	ufull_star, _ := filepath.join({m_out_dir, "utils.star"}, h.alloc)
+	_ = compile.compile_to_star(ua_st, ua_star, h.alloc)
+	_ = compile.compile_to_star(ub_st, ub_star, h.alloc)
+	_ = compile.compile_to_star(udup_st, udup_star, h.alloc)
+
+	_, uerr, uok := compile.merge_star_archives([]string{ua_star, ub_star}, ufull_star, h.alloc)
+	testing.expectf(t, uok, "Expected disjoint same-package merge to succeed: %s", uerr)
+
+	bad_star, _ := filepath.join({m_out_dir, "bad.star"}, h.alloc)
+	_, duperr, dupok := compile.merge_star_archives([]string{ua_star, udup_star}, bad_star, h.alloc)
+	testing.expect(t, !dupok, "Expected duplicate symbol in same package to fail merge")
+	testing.expect(t, strings.contains(duperr, "duplicate symbol 'triple' in package 'utils'"), "Expected clear duplicate symbol error")
+
+	_ = os.remove(ua_st)
+	_ = os.remove(ub_st)
+	_ = os.remove(udup_st)
+	_ = os.remove(ua_star)
+	_ = os.remove(ub_star)
+	_ = os.remove(udup_star)
+
+	utils_libs := []string{ufull_star}
+	compile.set_extra_lib_paths(utils_libs)
+	uapp_out := run_stock_snippet(t, &h, "use_merged_utils.st", `package main
+import "utils"
+@main def run(): Unit =
+	println(utils.triple(7) + utils.quad(5))
+`)
+	compile.clear_extra_lib_paths()
+	testing.expect_value(t, strings.trim_space(uapp_out), "41")
+
+	// ------------------------------------------------------------------------
+	// 3. Interactive multiple-`@main` prompt: re-prompts on invalid choice,
+	//    executes chosen `@main`, and supports `0` (library mode)
+	// ------------------------------------------------------------------------
+	ma_st, _ := filepath.join({h.tmp_dir, "alpha_main.st"}, h.alloc)
+	mb_st, _ := filepath.join({h.tmp_dir, "beta_main.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(ma_st, "package alpha\nval TAG = \"A\"\n@main def startAlpha(): Unit = println(s\"MAIN:$TAG\")\n")
+	_ = os.write_entire_file_from_string(mb_st, "package beta\nval TAG = \"B\"\n@main def startBeta(): Unit = println(s\"MAIN:$TAG\")\n")
+
+	ma_star, _ := filepath.join({m_out_dir, "alpha.star"}, h.alloc)
+	mb_star, _ := filepath.join({m_out_dir, "beta.star"}, h.alloc)
+	_ = compile.compile_to_star(ma_st, ma_star, h.alloc)
+	_ = compile.compile_to_star(mb_st, mb_star, h.alloc)
+
+	prompt_buf := strings.builder_make(h.alloc)
+	pick2_star, _ := filepath.join({m_out_dir, "picked_beta.star"}, h.alloc)
+	_, p2_err, p2_ok := compile.merge_star_archives(
+		[]string{ma_star, mb_star},
+		pick2_star,
+		h.alloc,
+		stdin_override = "99\n2\n",
+		prompt_capture = &prompt_buf,
+	)
+	testing.expectf(t, p2_ok, "Expected interactive merge choice '2' to succeed: %s", p2_err)
+	prompt_str := strings.to_string(prompt_buf)
+	testing.expect(t, strings.contains(prompt_str, "Multiple entrypoints detected. Select which one to use:"), "Expected multi-entrypoint header")
+	testing.expect(t, strings.contains(prompt_str, "[1] startAlpha"), "Expected option [1] startAlpha in prompt")
+	testing.expect(t, strings.contains(prompt_str, "[2] startBeta"), "Expected option [2] startBeta in prompt")
+	testing.expect(t, strings.contains(prompt_str, "Invalid selection '99'"), "Expected re-prompt on out-of-range choice")
+
+	p2_bundle := compile.load_or_compile_target(pick2_star, h.alloc)
+	defer delete(p2_bundle.methods)
+	p2_vm := vm.VM{
+		program               = p2_bundle.bytecode,
+		methods               = p2_bundle.methods,
+		const_pool            = p2_bundle.consts,
+		capture_stdout        = true,
+		keep_alive_after_halt = true,
+	}
+	vm.run_vm(&p2_vm, h.alloc)
+	p2_out := strings.trim_space(string(p2_vm.captured_stdout[:]))
+	p2_vm.keep_alive_after_halt = false
+	vm.destroy_vm_state(&p2_vm)
+	testing.expect_value(t, p2_out, "MAIN:B")
+
+	// Also verify selecting `0` emits a combined library without `@main`
+	pick0_buf := strings.builder_make(h.alloc)
+	pick0_star, _ := filepath.join({m_out_dir, "picked_none.star"}, h.alloc)
+	_, p0_err, p0_ok := compile.merge_star_archives(
+		[]string{ma_star, mb_star},
+		pick0_star,
+		h.alloc,
+		stdin_override = "0\n",
+		prompt_capture = &pick0_buf,
+	)
+	testing.expectf(t, p0_ok, "Expected choice '0' (none/library) to succeed: %s", p0_err)
+	p0_info := compile.format_target_info(pick0_star, h.alloc)
+	testing.expect(t, strings.contains(p0_info, "STAR v1 (library)"), "Expected choice 0 to emit library archive")
+}

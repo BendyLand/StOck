@@ -59,6 +59,20 @@ emit_star_target :: proc(filepath: string, out_path: string, disasm: bool) {
 	}
 }
 
+merge_star_targets :: proc(targets: []string, out_path: string, disasm: bool) {
+	arena := utils.make_arena()
+	alloc := virtual.arena_allocator(arena)
+	defer cleanup_compilation_arena(arena)
+
+	written := compile.merge_star_archives_or_exit(targets, out_path, alloc)
+	if disasm {
+		bc, methods, consts := instructions.read_star_file(written, alloc)
+		defer delete(methods)
+		show_const_pool(consts)
+		instructions.show_instructions(bc)
+	}
+}
+
 inspect_target :: proc(filepath: string, disasm: bool) {
 	arena := utils.make_arena()
 	alloc := virtual.arena_allocator(arena)
@@ -148,7 +162,7 @@ main :: proc() {
 		}
 		return
 
-	case .Emit, .Info, .Run:
+	case .Emit, .Merge, .Info, .Run:
 		RunJob :: struct {
 			targets:   []string,
 			lib_paths: []string,
@@ -175,6 +189,10 @@ main :: proc() {
 			}
 			defer if len(job.lib_paths) > 0 {
 				compile.clear_extra_lib_paths()
+			}
+			if job.mode == .Merge {
+				merge_star_targets(job.targets, job.out_path, job.disasm)
+				return
 			}
 			for target, idx in job.targets {
 				#partial switch job.mode {

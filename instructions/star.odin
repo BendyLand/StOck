@@ -39,6 +39,7 @@ StarConstBinding :: struct {
 StarPackageEntry :: struct {
 	orig_pkg_id:         string,
 	declared_pkg:        string,
+	is_exported:         bool,
 	stub_files:          []string,
 	pure_objects:        []StarConstBinding,
 	comptime_obj_fields: []StarConstBinding,
@@ -383,6 +384,7 @@ write_star_file_with_meta :: proc(
 		for pkg in meta.packages {
 			write_str(&buf, pkg.orig_pkg_id)
 			write_str(&buf, pkg.declared_pkg)
+			write_u8(&buf, 1 if pkg.is_exported else 0)
 			write_u32(&buf, u32(len(pkg.stub_files)))
 			for sf in pkg.stub_files {
 				write_str(&buf, sf)
@@ -596,6 +598,12 @@ try_read_star_file_with_meta :: proc(
 		for pi in 0 ..< pkg_count {
 			orig_id := read_str(&r, arena)
 			decl_pkg := read_str(&r, arena)
+			exp_byte := read_u8(&r)
+			if r.failed || exp_byte > 1 {
+				delete(methods)
+				fail_star(&r, "invalid package export flag")
+				return nil, nil, nil, StarArchiveMeta{}, r.err_msg, false
+			}
 			stub_cnt := read_count(&r)
 			if r.failed || stub_cnt < 0 || stub_cnt > len(raw) {
 				delete(methods)
@@ -616,6 +624,7 @@ try_read_star_file_with_meta :: proc(
 			pkgs[pi] = StarPackageEntry {
 				orig_pkg_id         = orig_id,
 				declared_pkg        = decl_pkg,
+				is_exported         = exp_byte == 1,
 				stub_files          = stubs,
 				pure_objects        = p_objs,
 				comptime_obj_fields = c_fields,

@@ -257,6 +257,11 @@ test_cli_error_diagnostics :: proc(t: ^testing.T) {
 		{[]string{"--info", "--emit", "a.st"}, "Cannot combine '--info' with '--emit'"},
 		{[]string{"run", "--info", "a.st"}, "Cannot use '--info' with 'stock run'"},
 		{[]string{"-L"}, "Missing value after '-L'"},
+		{[]string{"--merge", "only_one.star", "-o", "out.star"}, "Expected at least two .star archives"},
+		{[]string{"--merge", "a.star", "b.star"}, "Missing output path '-o <out.star>' for '--merge'"},
+		{[]string{"--merge", "--emit", "a.star", "b.star", "-o", "out.star"}, "Cannot combine '--merge' with '--emit'"},
+		{[]string{"--merge", "--info", "a.star", "b.star", "-o", "out.star"}, "Cannot combine '--merge' with '--info'"},
+		{[]string{"run", "--merge", "a.star"}, "Cannot use '--merge' with 'stock run'"},
 	}
 
 	for tc in bad_cases {
@@ -320,5 +325,32 @@ test_cli_info_and_lib_flags :: proc(t: ^testing.T) {
 		testing.expect_value(t, cli.mode, CliMode.Test)
 		expect_slices_eq(t, cli.test_opts.lib_paths, []string{"libs"}, "test_opts.lib_paths")
 		expect_slices_eq(t, cli.targets[:], []string{"suite_test.st"}, "targets")
+	}
+
+	// 3. `--merge`, `-m`, and `stock merge`
+	{
+		cli, err, ok := parse_cli_args([]string{"--merge", "a.star", "b.star", "-o", "combined.star"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Merge)
+		testing.expect_value(t, cli.out_path, "combined.star")
+		expect_slices_eq(t, cli.targets[:], []string{"a.star", "b.star"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"merge", "a.star", "b.star", "c.star", "-do=all.star"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Merge)
+		testing.expect_value(t, cli.disasm, true)
+		testing.expect_value(t, cli.out_path, "all.star")
+		expect_slices_eq(t, cli.targets[:], []string{"a.star", "b.star", "c.star"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"a.star", "b.star", "-mo", "bundle.star"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Merge)
+		testing.expect_value(t, cli.out_path, "bundle.star")
+		expect_slices_eq(t, cli.targets[:], []string{"a.star", "b.star"}, "targets")
 	}
 }

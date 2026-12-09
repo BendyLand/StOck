@@ -13,6 +13,7 @@ STOCK_VERSION :: utils.STOCK_VERSION
 CliMode :: enum {
 	Run,
 	Emit,
+	Merge,
 	Info,
 	Test,
 	Lsp,
@@ -69,13 +70,15 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "Usage: stock [options] <filepath.st | filepath.star | pkg_dir> [args...]")
 		fmt.fprintln(w, "       stock run [--disasm] [-L <lib>] <filepath.st | filepath.star | pkg_dir> [--] [args...]")
 		fmt.fprintln(w, "       stock --emit [-o <out.star>] [-L <lib>] [--disasm] <filepath.st | pkg_dir>")
+		fmt.fprintln(w, "       stock --merge <a.star> <b.star> [...] -o <out.star> [--disasm]")
 		fmt.fprintln(w, "       stock --info <filepath.star | filepath.st | pkg_dir>")
 		fmt.fprintln(w, "       stock test [--star] [--quiet] [--filter <substr>] [-L <lib>] [file_or_dir...]")
 		fmt.fprintln(w, "       stock lsp [--stdio]")
 		fmt.fprintln(w, "")
 		fmt.fprintln(w, "Options (accepted before or after target file):")
 		fmt.fprintln(w, "      --emit               Compile .st source/package to a .star bytecode archive")
-		fmt.fprintln(w, "  -o, --output <out.star>  Output path for .star archive (implies --emit; also -o=<path>)")
+		fmt.fprintln(w, "  -o, --output <out.star>  Output path for .star archive (implies --emit; required with --merge)")
+		fmt.fprintln(w, "  -m, --merge              Combine two or more .star archives into a single .star archive")
 		fmt.fprintln(w, "  -i, --info               Inspect packages, classes, and symbols defined in a .star archive")
 		fmt.fprintln(w, "  -L, --lib <dir|file.star> Add precompiled .star library or search directory (repeatable)")
 		fmt.fprintln(w, "  -d, --disasm             Print constant pool and disassembled VM instructions")
@@ -188,6 +191,8 @@ parse_cli_args :: proc(
 	detected_subcmd := ""
 	subcmd_index := -1
 	saw_emit := false
+	saw_explicit_emit := false
+	saw_merge := false
 	saw_info := false
 	saw_internal_test := false
 	saw_positional_before_subcmd := false
@@ -203,6 +208,11 @@ parse_cli_args :: proc(
 			p1 += 1
 			continue
 		}
+		if a == "--merge" || a == "-m" {
+			saw_merge = true
+			p1 += 1
+			continue
+		}
 		if a == "--info" || a == "-i" {
 			saw_info = true
 			p1 += 1
@@ -210,6 +220,7 @@ parse_cli_args :: proc(
 		}
 		if a == "--emit" || is_output_flag(a) {
 			saw_emit = true
+			if a == "--emit" do saw_explicit_emit = true
 			if a == "-o" || a == "--output" {
 				p1 += 2
 				continue
@@ -234,13 +245,14 @@ parse_cli_args :: proc(
 			continue
 		}
 		if len(a) > 1 && a[0] == '-' {
-			// Combined short flags (`-do out.star`, `-do=out.star`, `-qf pat`, `-qf=pat`, `-id`)
+			// Combined short flags (`-do out.star`, `-do=out.star`, `-qf pat`, `-qf=pat`, `-id`, `-mo out.star`)
 			if a[1] != '-' && len(a) > 2 {
 				skip_next := false
 				for ci in 1 ..< len(a) {
 					ch := a[ci]
-					if ch == 'q' || ch == 's' || ch == 'd' || ch == 'h' || ch == 'V' || ch == 'i' {
+					if ch == 'q' || ch == 's' || ch == 'd' || ch == 'h' || ch == 'V' || ch == 'i' || ch == 'm' {
 						if ch == 'i' do saw_info = true
+						if ch == 'm' do saw_merge = true
 						continue
 					}
 					if ch == 'o' || ch == 'f' || ch == 'L' {
@@ -260,7 +272,7 @@ parse_cli_args :: proc(
 		}
 		if !saw_positional_before_subcmd && detected_subcmd == "" {
 			switch a {
-			case "test", "lsp", "run", "info", "help", "version":
+			case "test", "lsp", "run", "info", "merge", "help", "version":
 				detected_subcmd = a
 				subcmd_index = p1
 				p1 += 1
@@ -271,7 +283,7 @@ parse_cli_args :: proc(
 		p1 += 1
 	}
 
-	if saw_internal_test && detected_subcmd == "" && !saw_emit && !saw_info {
+	if saw_internal_test && detected_subcmd == "" && !saw_emit && !saw_info && !saw_merge {
 		for a, idx in raw_args {
 			if a == "--test" do continue
 			if a == "-h" || a == "--help" {
@@ -310,7 +322,7 @@ parse_cli_args :: proc(
 				cli.help_topic = .Test
 			case "lsp":
 				cli.help_topic = .Lsp
-			case "run", "info":
+			case "run", "info", "merge":
 				cli.help_topic = .General
 			case:
 				return cli, fmt.aprintf("Unknown help topic '%s'", a, allocator = err_alloc), false
@@ -413,6 +425,88 @@ parse_cli_args :: proc(
 		}
 		cli.test_opts.targets = cli.targets[:]
 		cli.test_opts.lib_paths = cli.lib_paths[:]
+		return cli, "", true
+	}
+
+	// ------------------------------------------------------------------------
+	// Merge mode (`--merge` / `-m` or `stock merge ...`, unless explicit `run`)
+	// ------------------------------------------------------------------------
+	if (saw_merge || detected_subcmd == "merge") && detected_subcmd != "run" {
+		if saw_explicit_emit {
+			return cli, "Cannot combine '--merge' with '--emit'", false
+		}
+		if saw_info {
+			return cli, "Cannot combine '--merge' with '--info'", false
+		}
+		cli.mode = .Merge
+		after_dd := false
+		i := 0
+		for i < len(raw_args) {
+			if i == subcmd_index {
+				i += 1
+				continue
+			}
+			a := raw_args[i]
+			if !after_dd && a == "--" {
+				after_dd = true
+				i += 1
+				continue
+			}
+			if after_dd {
+				append(&cli.targets, a)
+				i += 1
+				continue
+			}
+			if a == "--merge" || a == "-m" {
+				// already in Merge mode
+			} else if a == "--disasm" || a == "-d" {
+				cli.disasm = true
+			} else if a == "-h" || a == "--help" {
+				cli.mode = .Help
+				return cli, "", true
+			} else if a == "-V" || a == "--version" {
+				cli.mode = .Version
+				return cli, "", true
+			} else if is_output_flag(a) {
+				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-o", "--output", "-o", err_alloc)
+				if !vok do return cli, emsg, false
+				cli.out_path = val
+			} else if len(a) > 2 && a[0] == '-' && a[1] != '-' {
+				for ci in 1 ..< len(a) {
+					switch a[ci] {
+					case 'm':
+						// already in Merge mode
+					case 'd':
+						cli.disasm = true
+					case 'h':
+						cli.mode = .Help
+						return cli, "", true
+					case 'V':
+						cli.mode = .Version
+						return cli, "", true
+					case 'o':
+						val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-o", "output path", err_alloc)
+						if !vok do return cli, emsg, false
+						cli.out_path = val
+					case:
+						return cli, fmt.aprintf("Unknown short option '-%c' in '%s'", a[ci], a, allocator = err_alloc), false
+					}
+					if a[ci] == 'o' do break
+				}
+			} else if len(a) > 1 && a[0] == '-' {
+				return cli, fmt.aprintf("Unknown option '%s'", a, allocator = err_alloc), false
+			} else {
+				append(&cli.targets, a)
+			}
+			i += 1
+		}
+
+		if len(cli.targets) < 2 {
+			return cli, "Expected at least two .star archives for '--merge'", false
+		}
+		if cli.out_path == "" {
+			return cli, "Missing output path '-o <out.star>' for '--merge'", false
+		}
 		return cli, "", true
 	}
 
@@ -611,6 +705,8 @@ parse_cli_args :: proc(
 				return cli, "Cannot use '--emit' or '-o' with 'stock run' (use 'stock --emit ...')", false
 			} else if a == "--info" || a == "-i" {
 				return cli, "Cannot use '--info' with 'stock run' (use 'stock --info ...')", false
+			} else if a == "--merge" || a == "-m" {
+				return cli, "Cannot use '--merge' with 'stock run' (use 'stock --merge ...')", false
 			} else if is_lib_flag(a) {
 				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-L", "--lib", "-L", err_alloc)
 				if !vok do return cli, emsg, false
@@ -630,6 +726,8 @@ parse_cli_args :: proc(
 						return cli, "Cannot use '--emit' or '-o' with 'stock run' (use 'stock --emit ...')", false
 					case 'i':
 						return cli, "Cannot use '--info' with 'stock run' (use 'stock --info ...')", false
+					case 'm':
+						return cli, "Cannot use '--merge' with 'stock run' (use 'stock --merge ...')", false
 					case 'L':
 						val, emsg, vok := consume_bundled_short_value(raw_args, &i, a, ci, "-L", "library path", err_alloc)
 						if !vok do return cli, emsg, false

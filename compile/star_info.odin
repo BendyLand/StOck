@@ -642,7 +642,8 @@ format_target_info :: proc(target_path: string, arena: mem.Allocator) -> string 
 				orig_id_to_pkg[sp.orig_pkg_id] = pdisp
 			}
 			for sp, idx in meta.packages {
-				write_package_meta_info(&b, sp, idx > 0, orig_id_to_pkg, arena)
+				is_dep := !sp.is_exported && idx > 0
+				write_package_meta_info(&b, sp, is_dep, orig_id_to_pkg, arena)
 			}
 		} else {
 			write_legacy_v1_info(&b, bc[:], methods, consts, arena)
@@ -671,7 +672,8 @@ format_target_info :: proc(target_path: string, arena: mem.Allocator) -> string 
 		orig_id_to_pkg[sp.orig_pkg_id] = pdisp
 	}
 	for sp, idx in meta.packages {
-		write_package_meta_info(&b, sp, idx > 0, orig_id_to_pkg, arena)
+		is_dep := !sp.is_exported && idx > 0
+		write_package_meta_info(&b, sp, is_dep, orig_id_to_pkg, arena)
 	}
 
 	return strings.to_string(b)
