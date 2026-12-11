@@ -20,7 +20,7 @@ odin build . -o:speed -out:stock
 
 Create `hello.st`—no wrapper class or ceremony required:
 
-```st
+```scala
 val name = "world"
 println(s"Hello, $name!")
 ```
@@ -44,7 +44,7 @@ Want to see a real program right away? Try the bundled log analyzer on its sampl
 
 ### 1. Everyday Basics: Type Inference, Interpolation & Collections
 
-```st
+```scala
 val scores = List(72, 88, 95, 64, 91)
 val honorRoll = scores.filter(_ >= 85).map(s => s"$s pts")
 
@@ -54,7 +54,7 @@ println(s"Top scores (${honorRoll.length}): $honorRoll")
 
 ### 2. Expressive Data: `enum`, `case class` & Pattern Matching
 
-```st
+```scala
 enum Shape:
 	case Circle(radius: Double)
 	case Rectangle(width: Double, height: Double)
@@ -72,7 +72,7 @@ enum Shape:
 
 ### 3. Safe Errors & Automatic Cleanup: `Result`, `?` & `defer`
 
-```st
+```scala
 def writeSummary(dir: String, lines: List[String]): Result[Int, IoError] =
 	val path = Path.join(dir, "report.txt")
 	val fh = Fs.open(path, "w+")?
