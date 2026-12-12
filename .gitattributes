@@ -1,0 +1,8 @@
+# Exclude Tree-sitter grammar and generated C tables from language stats
+**/parser.c linguist-generated=true
+**/scanner.c linguist-generated=true
+**/tree_sitter/*.h linguist-generated=true
+**/grammar.js linguist-generated=true
+
+# Highlight .st files using Scala rules on GitHub without counting them as Scala/Smalltalk
+*.st linguist-language=Scala linguist-detectable=false
