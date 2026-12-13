@@ -329,8 +329,14 @@ destroy_repl_vm_session :: proc(sess: ^ReplVmSession) {
 }
 
 format_repl_display_value :: proc(vm: ^VM, val: types.Data, alloc: mem.Allocator) -> string {
-	#partial switch v in val.value {
-	case string:
+	if _, short_tag, payload, has_payload, is_adt := unbox_adt_full(val); is_adt {
+		if !has_payload {
+			return short_tag
+		}
+		return fmt.aprintf("%s(%s)", short_tag, format_repl_display_value(vm, payload, alloc), allocator = alloc)
+	}
+	if val.kind == string {
+		v := val.value.(string)
 		b := strings.builder_make(alloc)
 		strings.write_byte(&b, '"')
 		for i := 0; i < len(v); i += 1 {
@@ -346,8 +352,9 @@ format_repl_display_value :: proc(vm: ^VM, val: types.Data, alloc: mem.Allocator
 		}
 		strings.write_byte(&b, '"')
 		return strings.to_string(b)
-	case rune:
-		return fmt.aprintf("'%r'", v, allocator = alloc)
+	}
+	if val.kind == rune {
+		return fmt.aprintf("'%r'", val.value.(rune), allocator = alloc)
 	}
 	return format_data(vm, val, alloc)
 }

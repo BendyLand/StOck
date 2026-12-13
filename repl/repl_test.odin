@@ -281,3 +281,46 @@ List(1, 3, 2).sorted(ord)
 	testing.expect(t, strings.contains(out, "Int = 1500"), "expected Duration(1500).toNanos == 1500")
 	testing.expect(t, strings.contains(out, "List(3, 2, 1)"), "expected Ordering((a, b) => a > b) descending sort")
 }
+
+@(test)
+test_repl_type_resolution_chains_and_adt_display :: proc(t: ^testing.T) {
+	script := `val f = File("README.md")
+val f2 = f.unwrap
+val t = f2.readText()
+val s = t.unwrap
+val firstLine = s.lines().head
+val _ = f2.close()
+val optStr = Some("hello")
+val optLen = optStr.map(_.length)
+val mapped = List(1, 2, 3).map(x => s"v$x")
+val mp = Map("a" -> 10, "b" -> 20)
+val mv = mp.get("a").unwrap
+val st = Fs.stat("README.md").unwrap
+val sz = st.size
+val inc = (x: Int) => x + 1
+def greet(who: String) = s"hi $who"
+val g = greet("Ada")
+:vars
+:quit
+`
+	out := run_scripted_repl(script, context.temp_allocator)
+
+	// 1. Exact progression from `errs`: `Result[File, IoError]` -> `File` -> `Result[String, IoError]` (`Ok("...")`) -> `String`
+	testing.expectf(t, strings.contains(out, "f: Result[File, IoError] = Ok(File(README.md, open))"), "expected f: Result[File, IoError], got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "f2: File = File(README.md, open)"), "expected f2: File (not Any), got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "t: Result[String, IoError] = Ok(\"# StOck"), "expected t: Result[String, IoError] = Ok(\"...\"), got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "s: String = \"# StOck"), "expected s: String = \"...\", got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "firstLine: String = \"# StOck\""), "expected firstLine: String, got:\n%s", out)
+
+	// 2. Unboxed ADT string formatting + higher-order / collection / lambda / unannotated def type inference
+	testing.expectf(t, strings.contains(out, "optStr: Option[String] = Some(\"hello\")"), "expected Some(\"hello\") formatting and Option[String] type, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "optLen: Option[Int] = Some(5)"), "expected optLen: Option[Int] = Some(5), got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "mapped: List[String] = List(v1, v2, v3)"), "expected mapped: List[String], got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "mp: Map[String, Int] ="), "expected mp: Map[String, Int], got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "mv: Int = 10"), "expected mv: Int = 10, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "st: FileStat ="), "expected st: FileStat, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "sz: Int ="), "expected sz: Int, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "inc: Int => Int ="), "expected inc: Int => Int, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "g: String = \"hi Ada\""), "expected g: String from unannotated def, got:\n%s", out)
+	testing.expectf(t, !strings.contains(out, ": Any"), "expected zero fallback ': Any' bindings in REPL session, got:\n%s", out)
+}

@@ -722,7 +722,7 @@ eval_chunk :: proc(s: ^ReplSession, raw_chunk: string) -> (should_quit: bool) {
 
 	// Step 3: Single non-Pattern `val`/`var` binding (`val x = ...` or `var x: Int = ...`)
 	if len(chunk_prog.Decls) == 1 {
-		if fd, is_fd := chunk_prog.Decls[0].(ast.StFieldDecl); is_fd && fd.Pattern == nil && fd.Name != "" {
+		if fd, is_fd := chunk_prog.Decls[0].(ast.StFieldDecl); is_fd && fd.Pattern == nil && fd.Name != "" && fd.Name != "_" {
 			init_expr_src, has_init := extract_field_init_slice(raw_chunk, fd.Span)
 			if has_init {
 				preamble := build_session_preamble(s, fd.Name, "", s.alloc)

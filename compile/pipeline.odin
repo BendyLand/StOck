@@ -115,6 +115,87 @@ compile_inline_source :: proc(source: string, virtual_label: string, arena: mem.
 	}
 }
 
+format_repl_inferred_type :: proc(
+	t: ^ast.StType,
+	imports: ^FileImports,
+	arena: mem.Allocator,
+) -> string {
+	if t == nil do return "Any"
+	switch x in t^ {
+	case ast.StNamedType:
+		base := short_qkey_display(x.Name)
+		raw := x.Name
+		if strings.has_prefix(raw, "object$") {
+			raw = raw[7:]
+		} else if strings.has_prefix(raw, "enum$") {
+			raw = raw[5:]
+		}
+		if slash := strings.last_index_byte(raw, '/'); slash > 0 && imports != nil {
+			pkg_id := raw[:slash]
+			is_using := false
+			for up in imports.using_pkgs {
+				if up == pkg_id {
+					is_using = true
+					break
+				}
+			}
+			is_sel := false
+			for local_n, sel in imports.selective_syms {
+				if sel.pkg_id == pkg_id && sel.orig_name == base {
+					base = local_n
+					is_sel = true
+					break
+				}
+			}
+			if !is_using && !is_sel {
+				for al_name, target_pid in imports.aliases {
+					if target_pid == pkg_id {
+						base = fmt.aprintf("%s.%s", al_name, base, allocator = arena)
+						break
+					}
+				}
+			}
+		}
+		if len(x.TypeArgs) == 0 {
+			return base
+		}
+		b := strings.builder_make(arena)
+		strings.write_string(&b, base)
+		strings.write_byte(&b, '[')
+		for ta, idx in x.TypeArgs {
+			if idx > 0 do strings.write_string(&b, ", ")
+			strings.write_string(&b, format_repl_inferred_type(ta, imports, arena))
+		}
+		strings.write_byte(&b, ']')
+		return strings.to_string(b)
+	case ast.StTupleType:
+		b := strings.builder_make(arena)
+		strings.write_byte(&b, '(')
+		for el, idx in x.ElemTypes {
+			if idx > 0 do strings.write_string(&b, ", ")
+			strings.write_string(&b, format_repl_inferred_type(el, imports, arena))
+		}
+		strings.write_byte(&b, ')')
+		return strings.to_string(b)
+	case ast.StFuncType:
+		b := strings.builder_make(arena)
+		if len(x.ParamTypes) == 1 {
+			strings.write_string(&b, format_repl_inferred_type(x.ParamTypes[0], imports, arena))
+		} else {
+			strings.write_byte(&b, '(')
+			for pt, idx in x.ParamTypes {
+				if idx > 0 do strings.write_string(&b, ", ")
+				strings.write_string(&b, format_repl_inferred_type(pt, imports, arena))
+			}
+			strings.write_byte(&b, ')')
+		}
+		strings.write_string(&b, " => ")
+		strings.write_string(&b, format_repl_inferred_type(x.ReturnType, imports, arena))
+		return strings.to_string(b)
+	}
+	return "Any"
+}
+
 // Non-exiting compiler probe/compile helper for interactive `stock repl` turns.
 // When `emit_bytecode` is false, performs full lex/parse/resolve/typecheck/compile under diagnostic capture
 // without resolving labels, returning the formatted static type of `probe_var` (if requested).
@@ -157,13 +238,16 @@ try_compile_repl_source :: proc(
 		inferred_type = "Any"
 		if fd, has_fd := compiler.top_vars[probe_var]; has_fd {
 			eff_t := fd.Type
-			if eff_t == nil && fd.Init != nil && len(units) > 0 && len(units[0].files) > 0 {
-				root_lf := &units[0].files[0]
-				fs := make_func_scope(arena, units[0].id, "<repl>", &root_lf.imports, "", "", "", false)
+			var_imports: ^FileImports = nil
+			if len(units) > 0 && len(units[0].files) > 0 {
+				var_imports = &units[0].files[0].imports
+			}
+			if eff_t == nil && fd.Init != nil && var_imports != nil {
+				fs := make_func_scope(arena, units[0].id, "<repl>", var_imports, "", "", "", false)
 				eff_t = infer_concrete_expr_type(compiler, &fs, fd.Init, false)
 			}
 			if eff_t != nil {
-				inferred_type = format_st_type(eff_t, arena, "Any", true)
+				inferred_type = format_repl_inferred_type(eff_t, var_imports, arena)
 			}
 		}
 	}

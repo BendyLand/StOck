@@ -419,8 +419,9 @@ StMatch :: struct {
 }
 
 StLambda :: struct {
-	Params: []string,
-	Body:   ^StExpr,
+	Params:     []string,
+	ParamTypes: []^StType,
+	Body:       ^StExpr,
 }
 
 StComptime :: struct {

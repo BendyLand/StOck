@@ -1240,23 +1240,32 @@ parse_st_expr :: proc(p: ^Parser) -> ^ast.StExpr {
 	if check(p, .LParen) && is_paren_lambda_ahead(p) {
 		consume(p, .LParen, "Expected '('")
 		params := make([dynamic]string, 0, p.arena)
+		param_types := make([dynamic]^ast.StType, 0, p.arena)
+		has_any_ptype := false
 		if !check(p, .RParen) {
 			for {
 				pname := consume(p, .Ident, "Expected lambda parameter name").lexeme
 				if pname == "_" {
 					pname = new_placeholder_param(p)
 				}
+				var_pt: ^ast.StType = nil
 				if match(p, .Colon) {
-					_ = parse_type(p)
+					var_pt = parse_type(p)
+					if var_pt != nil do has_any_ptype = true
 				}
 				append(&params, pname)
+				append(&param_types, var_pt)
 				if !match(p, .Comma) do break
 			}
 		}
 		consume(p, .RParen, "Expected ')' after lambda parameters")
 		consume(p, .FatArrow, "Expected '=>'")
 		body := parse_suite_or_expr(p)
-		return ast.box_st_expr(ast.StLambda{Params = params[:], Body = body}, p.arena)
+		return ast.box_st_expr(ast.StLambda{
+			Params     = params[:],
+			ParamTypes = param_types[:] if has_any_ptype else nil,
+			Body       = body,
+		}, p.arena)
 	}
 	if match(p, .KwComptime) {
 		ct_tok := previous(p)
