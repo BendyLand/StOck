@@ -242,8 +242,8 @@ For contributors or anyone curious about how StOck works internally:
 ├── testrunner/        # Discovery & execution runner for `stock test` (@test suites)
 ├── lsp/               # Native JSON-RPC 2.0 Language Server (diagnostics, hover, rename, symbols, fmt)
 ├── editors/           # First-party Tree-sitter grammar & Helix editor queries
-├── examples/          # Example programs, multi-file packages & logscope.st
-├── tests/             # Odin unit suites (48 tests) & 20 StOck (.st / .star) suites (104 @test cases)
+├── examples/          # Example programs, multi-file packages, error showcases & logscope.st
+├── tests/             # Odin unit suites (49 tests) & 21 StOck (.st / .star) suites (108 @test cases)
 └── docs/              # Beginner Markdown guides & offline HTML docs (docs/index.html)
 ```
 
@@ -253,7 +253,7 @@ For contributors or anyone curious about how StOck works internally:
 # Debug or optimized build
 odin build . -o:speed -out:stock
 
-# 1. Run all 20 StOck language & stdlib suites (.st source + .star archive round-trip)
+# 1. Run all 21 StOck language & stdlib suites (.st source + .star archive round-trip)
 ./run_tests.sh
 
 # 2. Run Odin compiler, serializer, formatter, REPL, LSP, and VM suites with leak/bad-free detection

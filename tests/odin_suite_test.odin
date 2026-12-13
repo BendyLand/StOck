@@ -1989,3 +1989,39 @@ class IntToStr extends Stage[Int, String]:
 		testing.expectf(t, matched, "Expected diagnostic containing '%s' for %s, got: %v", bc.frag, bc.name, diags)
 	}
 }
+
+@(test)
+test_error_showcase_examples_rejected_leak_free :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	// Compile-time error showcase files (`01`..`12`): verify each produces >= 1 captured error
+	// diagnostic without leaking memory or crashing under diagnostic capture mode.
+	compile_err_files := []string{
+		"examples/errors/01_lexer_indentation.st",
+		"examples/errors/02_lexer_unterminated_interp.st",
+		"examples/errors/03_parser_python_if_colon.st",
+		"examples/errors/04_parser_unclosed_paren.st",
+		"examples/errors/05_undefined_ident_typo.st",
+		"examples/errors/06_type_mismatch_and_arity.st",
+		"examples/errors/07_try_operator_mismatch.st",
+		"examples/errors/08_type_bound_violation.st",
+		"examples/errors/09_non_exhaustive_match.st",
+		"examples/errors/10_immutability_and_privacy.st",
+		"examples/errors/11_missing_import.st",
+		"examples/errors/12_comptime_io_error.st",
+	}
+	for rel in compile_err_files {
+		testing.expectf(t, os.exists(rel), "Missing error showcase file '%s'", rel)
+		snap := compile.analyze_entry_for_lsp(rel, h.alloc)
+		err_count := 0
+		for _, dlist in snap.diagnostics {
+			for d in dlist {
+				if d.severity == .Error {
+					err_count += 1
+				}
+			}
+		}
+		testing.expectf(t, err_count > 0, "Expected '%s' to produce at least 1 compile error diagnostic, got 0", rel)
+	}
+}
