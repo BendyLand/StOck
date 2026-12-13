@@ -1541,6 +1541,8 @@ resolve_and_record_type_ref :: proc(ctx: ^IndexWalkCtx, raw_name: string, span: 
 	}
 	if mdoc, ok_m := lookup_stdlib_module_doc(raw_name); ok_m {
 		append(&ctx.ifile.refs, SymRef{span = span, hover_sig = mdoc.signature, hover_doc = mdoc.doc, type_str = raw_name})
+	} else if tdoc, ok_t := lookup_stdlib_type_doc(raw_name); ok_t {
+		append(&ctx.ifile.refs, SymRef{span = span, hover_sig = tdoc.signature, hover_doc = tdoc.doc, type_str = raw_name})
 	}
 }
 

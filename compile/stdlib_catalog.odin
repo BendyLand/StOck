@@ -1,5 +1,7 @@
 package compile
 
+import "core:strings"
+
 // ============================================================================
 // Built-in StOck Standard Library Catalog (Signatures, Return Types & Docs)
 // ============================================================================
@@ -303,13 +305,148 @@ ASSERT_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"fail", true, "(msg: String = \"Test failed\")", "Unit", "def fail(msg: String = \"Test failed\"): Nothing", "Unconditionally fails the active @test with msg."},
 }
 
-IO_STREAM_MEMBERS := [?]StdMemberInfo{
-	{"println", true, "(text: Any)", "Unit", "def println(text: Any): Unit", "Writes text followed by a newline to this stream."},
-	{"print", true, "(text: Any)", "Unit", "def print(text: Any): Unit", "Writes text to this stream."},
-	{"printf", true, "(fmt: String, args: Any...)", "Unit", "def printf(fmt: String, args: Any...): Unit", "Writes formatted output to this stream."},
+STDIN_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"readLine", true, "()", "String", "def readLine(): String", "Reads the next line from StdIn (empty string on EOF)."},
+	{"readLineOpt", true, "()", "Option[String]", "def readLineOpt(): Option[String]", "Reads the next line from StdIn as Some(line), or None on EOF."},
+	{"readAll", true, "()", "String", "def readAll(): String", "Reads all remaining input from StdIn into a String."},
+	{"readLines", true, "()", "List[String]", "def readLines(): List[String]", "Reads all remaining lines from StdIn into a List[String]."},
+	{"readWord", true, "()", "String", "def readWord(): String", "Reads the next whitespace-delimited token (alias: readToken)."},
+	{"readWordOpt", true, "()", "Option[String]", "def readWordOpt(): Option[String]", "Safely reads the next whitespace-delimited token, or None on EOF."},
+	{"readChar", true, "()", "Char", "def readChar(): Char", "Reads the next UTF-8 character from StdIn."},
+	{"readCharOpt", true, "()", "Option[Char]", "def readCharOpt(): Option[Char]", "Safely reads the next UTF-8 character, or None on EOF."},
+	{"readInt", true, "()", "Int", "def readInt(): Int", "Reads and parses the next signed 64-bit integer token."},
+	{"readIntOpt", true, "()", "Option[Int]", "def readIntOpt(): Option[Int]", "Safely reads and parses the next integer token, or None."},
+	{"readDouble", true, "()", "Double", "def readDouble(): Double", "Reads and parses the next floating-point token."},
+	{"readDoubleOpt", true, "()", "Option[Double]", "def readDoubleOpt(): Option[Double]", "Safely reads and parses the next Double token, or None."},
+	{"readBoolean", true, "()", "Boolean", "def readBoolean(): Boolean", "Reads and parses the next boolean token."},
+	{"readBooleanOpt", true, "()", "Option[Boolean]", "def readBooleanOpt(): Option[Boolean]", "Safely reads and parses the next boolean token, or None."},
+	{"hasNext", false, "", "Boolean", "def hasNext: Boolean", "True if unread bytes remain on this input stream."},
+	{"hasNextWord", false, "", "Boolean", "def hasNextWord: Boolean", "True if another non-whitespace token remains on this input stream."},
+	{"eof", false, "", "Boolean", "def eof: Boolean", "True when the input stream has reached EOF."},
+	{"fromString", true, "(input: String)", "StdIn", "def fromString(input: String): StdIn", "Creates an in-memory StdIn scanner backed by input."},
+}
+
+STDOUT_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"println", true, "(text: Any = \"\")", "Unit", "def println(text: Any = \"\"): Unit", "Writes text followed by a newline to this stream."},
+	{"print", true, "(text: Any)", "Unit", "def print(text: Any): Unit", "Writes text without a trailing newline to this stream."},
+	{"printf", true, "(fmt: String, args: Any...)", "Unit", "def printf(fmt: String, args: Any...): Unit", "Formats values using printf-style specifiers and writes to this stream."},
+	{"format", true, "(fmt: String, args: Any...)", "String", "def format(fmt: String, args: Any...): String", "Formats values using printf-style specifiers and returns a String."},
+	{"printLines", true, "(lines: Seq[Any])", "Unit", "def printLines(lines: Seq[Any]): Unit", "Prints each element of lines on its own line."},
+	{"write", true, "(text: String)", "Unit", "def write(text: String): Unit", "Writes raw UTF-8 text to this stream."},
+	{"writeBytes", true, "(data: Bytes)", "Unit", "def writeBytes(data: Bytes): Unit", "Writes raw Bytes to this stream."},
 	{"flush", true, "()", "Unit", "def flush(): Unit", "Flushes buffered output on this stream."},
-	{"readLine", true, "()", "Option[String]", "def readLine(): Option[String]", "Reads the next line from StdIn, or None on EOF."},
-	{"readAll", true, "()", "String", "def readAll(): String", "Reads remaining input from StdIn into a String."},
+	{"setBuffered", true, "(enabled: Boolean)", "Unit", "def setBuffered(enabled: Boolean): Unit", "Enables or disables explicit output buffering."},
+	{"styled", true, "(style: String, text: Any)", "String", "def styled(style: String, text: Any): String", "Wraps text in ANSI SGR escape codes (e.g. \"bold,cyan\")."},
+	{"printStyled", true, "(style: String, text: Any)", "Unit", "def printStyled(style: String, text: Any): Unit", "Writes ANSI-styled text to this stream."},
+	{"printlnStyled", true, "(style: String, text: Any)", "Unit", "def printlnStyled(style: String, text: Any): Unit", "Writes ANSI-styled text followed by a newline."},
+	{"clearLine", true, "()", "Unit", "def clearLine(): Unit", "Emits ANSI escape sequence to clear the current terminal line."},
+	{"clearScreen", true, "()", "Unit", "def clearScreen(): Unit", "Emits ANSI escape sequence to clear the terminal screen."},
+}
+
+CONSOLE_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"in", false, "", "StdIn", "val in: StdIn", "Standard input stream handle."},
+	{"out", false, "", "StdOut", "val out: StdOut", "Standard output stream handle."},
+	{"err", false, "", "StdErr", "val err: StdErr", "Standard error stream handle."},
+	{"println", true, "(text: Any = \"\")", "Unit", "def println(text: Any = \"\"): Unit", "Prints text followed by a newline to Console.out."},
+	{"print", true, "(text: Any)", "Unit", "def print(text: Any): Unit", "Prints text to Console.out."},
+	{"printf", true, "(fmt: String, args: Any...)", "Unit", "def printf(fmt: String, args: Any...): Unit", "Formats and prints values to Console.out."},
+	{"readLine", true, "(prompt: String = \"\")", "String", "def readLine(prompt: String = \"\"): String", "Optionally prints prompt and reads a line from Console.in."},
+	{"readLineOpt", true, "(prompt: String = \"\")", "Option[String]", "def readLineOpt(prompt: String = \"\"): Option[String]", "Optionally prints prompt and reads Some(line) or None on EOF."},
+	{"styled", true, "(style: String, text: Any)", "String", "def styled(style: String, text: Any): String", "Formats text with ANSI style names (bold, dim, red, green, yellow, blue, cyan, ...)."},
+	{"printStyled", true, "(style: String, text: Any)", "Unit", "def printStyled(style: String, text: Any): Unit", "Prints ANSI-styled text to Console.out."},
+	{"printlnStyled", true, "(style: String, text: Any)", "Unit", "def printlnStyled(style: String, text: Any): Unit", "Prints ANSI-styled text followed by a newline to Console.out."},
+	{"flush", true, "()", "Unit", "def flush(): Unit", "Flushes Console.out and Console.err."},
+}
+
+SEEK_FROM_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"Start", true, "(pos: Int)", "SeekFrom", "case Start(pos: Int): SeekFrom", "Seek to absolute byte offset pos from beginning of file."},
+	{"Current", true, "(delta: Int)", "SeekFrom", "case Current(delta: Int): SeekFrom", "Seek by signed byte delta relative to current file position."},
+	{"End", true, "(delta: Int)", "SeekFrom", "case End(delta: Int): SeekFrom", "Seek by signed byte delta relative to end of file."},
+}
+
+IO_ERROR_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"NotFound", true, "(message: String)", "IoError", "case NotFound(message: String): IoError", "Requested file, directory, or executable does not exist."},
+	{"PermissionDenied", true, "(message: String)", "IoError", "case PermissionDenied(message: String): IoError", "Operation lacked sufficient OS permissions."},
+	{"AlreadyExists", true, "(message: String)", "IoError", "case AlreadyExists(message: String): IoError", "Target file or directory already exists."},
+	{"InvalidInput", true, "(message: String)", "IoError", "case InvalidInput(message: String): IoError", "Invalid argument, path, mode, or encoding."},
+	{"TimedOut", true, "(message: String)", "IoError", "case TimedOut(message: String): IoError", "I/O or child-process wait timed out."},
+	{"BrokenPipe", true, "(message: String)", "IoError", "case BrokenPipe(message: String): IoError", "Write failed because the peer closed the pipe."},
+	{"Interrupted", true, "(message: String)", "IoError", "case Interrupted(message: String): IoError", "System call was interrupted."},
+	{"UnexpectedEof", true, "(message: String)", "IoError", "case UnexpectedEof(message: String): IoError", "Stream ended prematurely before expected bytes were read."},
+	{"Other", true, "(message: String)", "IoError", "case Other(message: String): IoError", "Unclassified operating-system I/O error."},
+}
+
+NET_ERROR_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"ConnectionRefused", true, "(message: String)", "NetError", "case ConnectionRefused(message: String): NetError", "Remote host actively refused the connection."},
+	{"ConnectionReset", true, "(message: String)", "NetError", "case ConnectionReset(message: String): NetError", "Connection was reset by the remote peer."},
+	{"TimedOut", true, "(message: String)", "NetError", "case TimedOut(message: String): NetError", "Network connect, read, or write timed out."},
+	{"DnsFailed", true, "(message: String)", "NetError", "case DnsFailed(message: String): NetError", "Hostname DNS resolution failed."},
+	{"TlsFailed", true, "(message: String)", "NetError", "case TlsFailed(message: String): NetError", "TLS handshake, certificate verification, or record decryption failed."},
+	{"InvalidUrl", true, "(message: String)", "NetError", "case InvalidUrl(message: String): NetError", "Malformed URL or unsupported URL scheme."},
+	{"ProtocolError", true, "(message: String)", "NetError", "case ProtocolError(message: String): NetError", "Invalid HTTP/protocol framing or unexpected early EOF."},
+	{"Closed", true, "(message: String)", "NetError", "case Closed(message: String): NetError", "Operation attempted on an already-closed socket."},
+	{"Io", true, "(message: String)", "NetError", "case Io(message: String): NetError", "Underlying socket OS I/O failure."},
+}
+
+STD_ERROR_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"kind", false, "", "String", "val kind: String", "Short variant tag name (e.g. \"NotFound\", \"ConnectionRefused\")."},
+	{"message", false, "", "String", "val message: String", "Human-readable failure detail message."},
+	{"toString", true, "()", "String", "def toString(): String", "Formats this error variant and its message."},
+}
+
+FILE_STAT_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"name", false, "", "String", "val name: String", "Base filename of the inspected entry."},
+	{"path", false, "", "String", "val path: String", "Full path of the inspected entry."},
+	{"size", false, "", "Int", "val size: Int", "File size in bytes."},
+	{"modifiedUnixMs", false, "", "Int", "val modifiedUnixMs: Int", "Last modification timestamp in Unix epoch milliseconds."},
+	{"isDir", false, "", "Boolean", "val isDir: Boolean", "True if the entry is a directory."},
+	{"isFile", false, "", "Boolean", "val isFile: Boolean", "True if the entry is a regular file."},
+	{"isSymlink", false, "", "Boolean", "val isSymlink: Boolean", "True if the entry is a symbolic link."},
+	{"mode", false, "", "Int", "val mode: Int", "Operating-system file permission/mode bits."},
+}
+
+DIR_ENTRY_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"name", false, "", "String", "val name: String", "Entry filename relative to the listed directory."},
+	{"path", false, "", "String", "val path: String", "Joined path to this directory entry."},
+	{"isDir", false, "", "Boolean", "val isDir: Boolean", "True if this entry is a directory."},
+	{"isFile", false, "", "Boolean", "val isFile: Boolean", "True if this entry is a regular file."},
+	{"isSymlink", false, "", "Boolean", "val isSymlink: Boolean", "True if this entry is a symbolic link."},
+}
+
+DEQUE_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"size", false, "", "Int", "def size: Int", "Number of elements currently in the deque (alias: length)."},
+	{"isEmpty", false, "", "Boolean", "def isEmpty: Boolean", "True if the deque has 0 elements."},
+	{"nonEmpty", false, "", "Boolean", "def nonEmpty: Boolean", "True if the deque has at least 1 element."},
+	{"pushFront", true, "(elem: T)", "Deque[T]", "def pushFront(elem: T): Deque[T]", "Prepends elem to the front in O(1) time (aliases: prepend, addFirst)."},
+	{"pushBack", true, "(elem: T)", "Deque[T]", "def pushBack(elem: T): Deque[T]", "Appends elem to the back in O(1) time (aliases: append, push, addLast)."},
+	{"popFront", true, "()", "T", "def popFront(): T", "Removes and returns the front element (panics if empty)."},
+	{"popFrontOpt", true, "()", "Option[T]", "def popFrontOpt(): Option[T]", "Removes and returns Some(front), or None if empty."},
+	{"popBack", true, "()", "T", "def popBack(): T", "Removes and returns the back element (panics if empty)."},
+	{"popBackOpt", true, "()", "Option[T]", "def popBackOpt(): Option[T]", "Removes and returns Some(back), or None if empty."},
+	{"peekFront", false, "", "T", "def peekFront: T", "Returns the front element without removing it (aliases: head, front)."},
+	{"peekFrontOpt", false, "", "Option[T]", "def peekFrontOpt: Option[T]", "Returns Some(front) or None if empty (alias: headOption)."},
+	{"peekBack", false, "", "T", "def peekBack: T", "Returns the back element without removing it (aliases: last, back)."},
+	{"peekBackOpt", false, "", "Option[T]", "def peekBackOpt: Option[T]", "Returns Some(back) or None if empty (alias: lastOption)."},
+	{"apply", true, "(index: Int)", "T", "def apply(index: Int): T", "Random-access lookup at 0-based index (alias: get)."},
+	{"rotate", true, "(steps: Int)", "Deque[T]", "def rotate(steps: Int): Deque[T]", "Rotates elements left (positive) or right (negative) by steps."},
+	{"clear", true, "()", "Unit", "def clear(): Unit", "Removes all elements from the deque."},
+	{"reverse", false, "", "Deque[T]", "def reverse: Deque[T]", "Returns a new Deque[T] with elements in reverse order."},
+	{"toList", false, "", "List[T]", "def toList: List[T]", "Copies elements in front-to-back order into a List[T]."},
+	{"toArray", false, "", "Array[T]", "def toArray: Array[T]", "Copies elements in front-to-back order into an Array[T]."},
+}
+
+PRIORITY_QUEUE_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"size", false, "", "Int", "def size: Int", "Number of elements currently in the heap (alias: length)."},
+	{"isEmpty", false, "", "Boolean", "def isEmpty: Boolean", "True if the priority queue is empty."},
+	{"nonEmpty", false, "", "Boolean", "def nonEmpty: Boolean", "True if the priority queue is non-empty."},
+	{"push", true, "(elem: T)", "PriorityQueue[T]", "def push(elem: T): PriorityQueue[T]", "Inserts elem into the binary heap in O(log n) time (alias: enqueue)."},
+	{"pop", true, "()", "T", "def pop(): T", "Removes and returns the highest-priority element (alias: dequeue)."},
+	{"popOpt", true, "()", "Option[T]", "def popOpt(): Option[T]", "Removes and returns Some(top), or None if empty (alias: dequeueOpt)."},
+	{"peek", false, "", "T", "def peek: T", "Returns the highest-priority element without removing it (alias: head)."},
+	{"peekOpt", false, "", "Option[T]", "def peekOpt: Option[T]", "Returns Some(top) or None if empty (alias: headOption)."},
+	{"clear", true, "()", "Unit", "def clear(): Unit", "Removes all elements from the priority queue."},
+	{"toList", false, "", "List[T]", "def toList: List[T]", "Returns elements drained in priority order as a List[T]."},
+	{"toArray", false, "", "Array[T]", "def toArray: Array[T]", "Returns elements drained in priority order as an Array[T]."},
 }
 
 // ============================================================================
@@ -414,6 +551,7 @@ OPTION_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"isEmpty", false, "", "Boolean", "def isEmpty: Boolean", "Returns true if this Option is None."},
 	{"nonEmpty", false, "", "Boolean", "def nonEmpty: Boolean", "Returns true if this Option is Some(_)."},
 	{"get", true, "()", "T", "def get(): T", "Unwraps Some(v) or panics on None."},
+	{"unwrap", true, "()", "T", "def unwrap(): T", "Unwraps Some(v) or panics on None (alias for get)."},
 	{"getOrElse", true, "(fallback: T)", "T", "def getOrElse(fallback: T): T", "Returns inner value if Some, otherwise fallback."},
 	{"orElse", true, "(alt: Option[T])", "Option[T]", "def orElse(alt: Option[T]): Option[T]", "Returns this Option if Some, otherwise alt."},
 	{"map", true, "(fn: T => U)", "Option[U]", "def map[U](fn: T => U): Option[U]", "Transforms inner value with fn if Some."},
@@ -1165,8 +1303,13 @@ get_stdlib_module_members :: proc(mod_name: string) -> []StdMemberInfo {
 	case "Bytes":         return BYTES_MODULE_MEMBERS[:]
 	case "StringBuilder": return STRING_BUILDER_MODULE_MEMBERS[:]
 	case "Assert":        return ASSERT_MODULE_MEMBERS[:]
-	case "StdIn", "StdOut", "StdErr", "Console":
-		return IO_STREAM_MEMBERS[:]
+	case "StdIn":         return STDIN_MODULE_MEMBERS[:]
+	case "StdOut", "StdErr":
+		return STDOUT_MODULE_MEMBERS[:]
+	case "Console":       return CONSOLE_MODULE_MEMBERS[:]
+	case "SeekFrom":      return SEEK_FROM_MODULE_MEMBERS[:]
+	case "IoError":       return IO_ERROR_MODULE_MEMBERS[:]
+	case "NetError":      return NET_ERROR_MODULE_MEMBERS[:]
 	case "Iterator", "View":
 		return ITERATOR_MODULE_MEMBERS[:]
 	case "Ordering":
@@ -1185,6 +1328,10 @@ get_stdlib_instance_members :: proc(type_head: string) -> []StdMemberInfo {
 		return SEQ_INSTANCE_MEMBERS[:]
 	case "ArrayBuffer":
 		return SEQ_INSTANCE_MEMBERS[:]
+	case "Deque":
+		return DEQUE_INSTANCE_MEMBERS[:]
+	case "PriorityQueue":
+		return PRIORITY_QUEUE_INSTANCE_MEMBERS[:]
 	case "Option":
 		return OPTION_INSTANCE_MEMBERS[:]
 	case "Iterator", "View":
@@ -1193,6 +1340,8 @@ get_stdlib_instance_members :: proc(type_head: string) -> []StdMemberInfo {
 		return ORDERING_INSTANCE_MEMBERS[:]
 	case "Result":
 		return RESULT_INSTANCE_MEMBERS[:]
+	case "IoError", "NetError":
+		return STD_ERROR_INSTANCE_MEMBERS[:]
 	case "Map":
 		return MAP_INSTANCE_MEMBERS[:]
 	case "MutableMap":
@@ -1205,6 +1354,10 @@ get_stdlib_instance_members :: proc(type_head: string) -> []StdMemberInfo {
 		return STRING_BUILDER_INSTANCE_MEMBERS[:]
 	case "File":
 		return FILE_INSTANCE_MEMBERS[:]
+	case "FileStat":
+		return FILE_STAT_INSTANCE_MEMBERS[:]
+	case "DirEntry":
+		return DIR_ENTRY_INSTANCE_MEMBERS[:]
 	case "Regex":
 		return REGEX_INSTANCE_MEMBERS[:]
 	case "RegexMatch":
@@ -1292,6 +1445,266 @@ lookup_prelude_function :: proc(name: string) -> (StdMemberInfo, bool) {
 	for m in PRELUDE_FUNCTIONS {
 		if m.name == name {
 			return m, true
+		}
+	}
+	return {}, false
+}
+
+// ============================================================================
+// Built-in Receiver Type Docs & Per-Import Module Breakdowns (for REPL `:doc` & Hover)
+// ============================================================================
+
+STDLIB_BUILTIN_TYPE_DOCS := [?]StdModuleDoc{
+	{"File", "std.fs", "class File", "Streaming OS file or pipe handle returned by Fs.open, Fs.withFile, and ChildProcess streams."},
+	{"FileStat", "std.fs", "case class FileStat", "Filesystem metadata record (name, path, size, modifiedUnixMs, isDir, isFile, isSymlink, mode) returned by Fs.stat."},
+	{"DirEntry", "std.fs", "case class DirEntry", "Directory entry record (name, path, isDir, isFile, isSymlink) returned by Fs.listDir."},
+	{"ProcessResult", "std.process", "case class ProcessResult", "Completed subprocess outcome (exitCode, stdout, stderr, ok) returned by Process.run / Process.shell / ChildProcess.communicate."},
+	{"ChildProcess", "std.process", "class ChildProcess", "Asynchronous spawned subprocess handle with piped stdin/stdout/stderr File handles, non-blocking poll/communicate, and signal control."},
+	{"RegexMatch", "std.regex", "case class RegexMatch", "Regular expression match span (matched, start, end, groups, group(i)) returned by Regex.findFirst / Regex.findAll."},
+	{"ParsedUrl", "std.encoding", "case class ParsedUrl", "Parsed RFC 3986 URL record (scheme, host, port, effectivePort, path, query, fragment, userInfo, origin, queryParams) returned by Url.parse."},
+	{"CliSpec", "std.cli", "class CliSpec", "Declarative CLI parser builder supporting flags, typed options, positionals, subcommands, and automatic --help generation."},
+	{"ParsedArgs", "std.cli", "class ParsedArgs", "Parsed CLI arguments result queried for flags, typed options, positionals, and matched subcommands."},
+	{"TcpStream", "std.net", "class TcpStream", "Connected TCP or TLS 1.3 client/accepted socket stream supporting buffered, exact, line-oriented, and timeout-bounded I/O."},
+	{"TcpListener", "std.net", "class TcpListener", "Bound TCP server listening socket accepting incoming TcpStream connections."},
+	{"UdpSocket", "std.net", "class UdpSocket", "Bound connectionless UDP datagram socket supporting sendTo / recvFrom / recvStringFrom."},
+	{"HttpResponse", "std.http", "case class HttpResponse", "HTTP/1.1 & HTTPS response record (status, statusText, url, headers, body, bodyBytes, isOk, header, json)."},
+	{"DynLib", "std.ffi", "class DynLib", "Loaded native shared library handle (.so / .dylib / .dll) supporting symbol lookup and C-ABI function binding."},
+	{"FfiFn", "std.ffi", "class FfiFn", "Bound native C ABI function callable via fn(args...) or fn.call(args...)."},
+	{"CPtr", "std.ffi", "class CPtr", "Raw 64-bit C memory pointer supporting pointer arithmetic and typed primitive/string/byte reads and writes."},
+	{"String", "std.text", "class String", "Immutable UTF-8 string supporting slicing, searching, case conversion, regex compilation, and safe numeric parsing."},
+	{"Int", "std.math", "type Int", "Signed 64-bit integer primitive (alias: Long)."},
+	{"Double", "std.math", "type Double", "64-bit IEEE-754 floating-point primitive (alias: Float)."},
+	{"Char", "std.text", "type Char", "Unicode scalar value (32-bit rune) supporting character classification and case conversion."},
+	{"Boolean", "std.result", "type Boolean", "Logical truth value: true or false."},
+}
+
+lookup_stdlib_type_doc :: proc(type_name: string) -> (StdModuleDoc, bool) {
+	for td in STDLIB_BUILTIN_TYPE_DOCS {
+		if td.name == type_name {
+			return td, true
+		}
+	}
+	return {}, false
+}
+
+StdImportItem :: struct {
+	name:          string,
+	decl_head:     string,
+	summary:       string,
+	module_owner:  string, // non-empty => get_stdlib_module_members(module_owner)
+	instance_type: string, // non-empty => get_stdlib_extra_instance_members + get_stdlib_instance_members
+}
+
+StdImportOverview :: struct {
+	name:           string, // canonical dotted import path, e.g. "std.fs"
+	slash_path:     string, // e.g. "std/fs"
+	description:    string,
+	default_alias:  string, // e.g. "fs" when `import std.fs` binds `fs`, or "" for multi-symbol namespace modules
+	wildcard_owner: string, // e.g. "Fs" when `import std.fs.*` brings `Fs.*` methods directly into scope
+	items:          []StdImportItem,
+}
+
+STD_IO_ITEMS := [?]StdImportItem{
+	{"StdIn", "object StdIn", "Standard input line, token, and typed numeric readers (+ StdIn.fromString)", "StdIn", ""},
+	{"StdOut", "object StdOut", "Buffered standard output writer, printf/format, and ANSI styling", "StdOut", ""},
+	{"StdErr", "object StdErr", "Standard error writer (same stream methods as StdOut)", "", ""},
+	{"Console", "object Console", "Interactive console prompts (readLine(prompt)) and ANSI styling", "Console", ""},
+}
+
+STD_FS_ITEMS := [?]StdImportItem{
+	{"Fs", "object Fs", "Filesystem reading, writing, streaming File handles, directory traversal, and metadata", "Fs", ""},
+	{"File", "class File", "Streaming OS file/pipe handle returned by Fs.open and Fs.withFile", "", "File"},
+	{"SeekFrom", "enum SeekFrom", "File seek origin: Start(pos: Int) | Current(delta: Int) | End(delta: Int)", "SeekFrom", ""},
+	{"FileStat", "case class FileStat", "File metadata record returned by Fs.stat", "", "FileStat"},
+	{"DirEntry", "case class DirEntry", "Directory entry record returned by Fs.listDir", "", "DirEntry"},
+}
+
+STD_PATH_ITEMS := [?]StdImportItem{
+	{"Path", "object Path", "Comptime-safe lexical path joining, normalization, extensions, relative paths, and glob matching", "Path", ""},
+}
+
+STD_COLLECTIONS_ITEMS := [?]StdImportItem{
+	{"List", "class List[T] / object List", "Immutable singly-linked sequence", "List", "List"},
+	{"Array", "class Array[T] / object Array", "Fixed-length mutable contiguous sequence (shares Seq combinators with List)", "", ""},
+	{"ArrayBuffer", "class ArrayBuffer[T] / object ArrayBuffer", "Growable mutable contiguous sequence (+ append, push, pop, insert, removeAt, clear)", "", "ArrayBuffer"},
+	{"Deque", "class Deque[T] / object Deque", "Double-ended O(1) ring-buffer queue", "", "Deque"},
+	{"PriorityQueue", "class PriorityQueue[T] / object PriorityQueue", "Binary min/max/custom-comparator heap priority queue", "", "PriorityQueue"},
+	{"Map", "class Map[K, V] / object Map", "Immutable structural hash map", "", "Map"},
+	{"MutableMap", "class MutableMap[K, V] / object MutableMap", "In-place mutable structural hash map (+ put, remove, getOrUpdate, clear, toMap)", "", "MutableMap"},
+	{"Set", "class Set[T] / object Set", "Immutable structural hash set (also MutableSet[T] for in-place mutation)", "", "Set"},
+	{"Iterator", "class Iterator[T] / object Iterator", "Lazy O(1)-memory streaming pipeline (alias: View)", "Iterator", "Iterator"},
+	{"Ordering", "class Ordering[T] / object Ordering", "Composable comparators for sorting and PriorityQueue", "Ordering", "Ordering"},
+}
+
+STD_TEXT_ITEMS := [?]StdImportItem{
+	{"StringBuilder", "class StringBuilder / object StringBuilder", "Growable mutable UTF-8 text builder", "StringBuilder", "StringBuilder"},
+	{"String", "class String", "Built-in immutable UTF-8 text methods (trim, split, linesIter, slice, replace, toIntOpt, ...)", "", "String"},
+	{"Char", "type Char", "Unicode code point predicates & case conversions (isDigit, isLetter, isWhitespace, toUpper, ...)", "", "Char"},
+}
+
+STD_BYTES_ITEMS := [?]StdImportItem{
+	{"Bytes", "class Bytes / object Bytes", "Dense u8 byte buffer with UTF-8/Hex/Base64 codecs and little/big-endian binary readers & writers", "Bytes", "Bytes"},
+}
+
+STD_REGEX_ITEMS := [?]StdImportItem{
+	{"Regex", "class Regex / object Regex", "Compiled regular expression engine supporting matching, capture groups, replacement, and splitting", "Regex", "Regex"},
+	{"RegexMatch", "case class RegexMatch", "Match span & capture groups returned by Regex.findFirst and Regex.findAll", "", "RegexMatch"},
+}
+
+STD_MATH_ITEMS := [?]StdImportItem{
+	{"Math", "object Math", "Constants (PI, E, TAU), trigonometry, rounding, number theory, and Euclidean floorDiv/floorMod", "Math", ""},
+	{"ULong", "type ULong / object ULong", "Unsigned 64-bit integer operations, parsing, radix formatting, and unsigned ordering", "ULong", ""},
+}
+
+STD_OS_ITEMS := [?]StdImportItem{
+	{"Sys", "object Sys", "CLI args, environment variables, working directory, standard paths, OS signals, and host metadata", "Sys", ""},
+}
+
+STD_PROCESS_ITEMS := [?]StdImportItem{
+	{"Process", "object Process", "Synchronous subprocess execution (run, shell) and asynchronous ChildProcess spawning", "Process", ""},
+	{"ProcessResult", "case class ProcessResult", "Completed subprocess exit code, stdout, and stderr", "", "ProcessResult"},
+	{"ChildProcess", "class ChildProcess", "Piped child process handle with non-blocking communicate, poll, wait, and signal control", "", "ChildProcess"},
+}
+
+STD_TIME_ITEMS := [?]StdImportItem{
+	{"Time", "object Time", "Monotonic high-resolution timers, Unix clocks, sleep, and Time.measure / measureDuration", "Time", ""},
+	{"DateTime", "class DateTime / object DateTime", "Comptime-safe UTC/offset date-time construction, ISO-8601 & pattern formatting, and calendar math", "DateTime", "DateTime"},
+	{"Duration", "class Duration / object Duration", "Signed nanosecond time span with ISO-8601 & human duration parsing and arithmetic", "Duration", "Duration"},
+}
+
+STD_NET_ITEMS := [?]StdImportItem{
+	{"Net", "object Net", "DNS resolution, TCP client/server connections, TLS 1.3 encrypted streams, and UDP sockets", "Net", ""},
+	{"TcpStream", "class TcpStream", "Connected TCP or TLS 1.3 byte/line stream", "", "TcpStream"},
+	{"TcpListener", "class TcpListener", "Listening TCP server socket accepting TcpStream connections", "", "TcpListener"},
+	{"UdpSocket", "class UdpSocket", "Bound connectionless UDP datagram socket", "", "UdpSocket"},
+	{"NetError", "enum NetError", "Typed network failure ADT (ConnectionRefused, TimedOut, DnsFailed, TlsFailed, ...)", "", ""},
+}
+
+STD_HTTP_ITEMS := [?]StdImportItem{
+	{"Http", "object Http", "HTTP/1.1 & HTTPS client (get, post, postJson, put, putJson, patch, delete, head, request)", "Http", ""},
+	{"HttpResponse", "case class HttpResponse", "HTTP response status, headers, UTF-8/raw body, and .json() decoder", "", "HttpResponse"},
+	{"NetError", "enum NetError", "Typed network/HTTP error ADT returned in Result[HttpResponse, NetError]", "", ""},
+}
+
+STD_JSON_ITEMS := [?]StdImportItem{
+	{"Json", "enum Json / object Json", "RFC 8259 JSON ADT (Null, Bool, Num, Str, Arr, Obj), parser, serializer, and typed Json.decode[T]", "Json", "Json"},
+}
+
+STD_CSV_ITEMS := [?]StdImportItem{
+	{"Csv", "object Csv", "RFC 4180 CSV row & header-map parser and formatter", "Csv", ""},
+}
+
+STD_TOML_ITEMS := [?]StdImportItem{
+	{"Toml", "object Toml", "TOML v1.0 document parser (into Json.Obj or Map) and serializer", "Toml", ""},
+}
+
+STD_ENCODING_ITEMS := [?]StdImportItem{
+	{"Base64", "object Base64", "RFC 4648 standard and URL-safe Base64 encoder and decoder", "Base64", ""},
+	{"Url", "object Url", "RFC 3986 URL parser, percent-encoder, form-encoder, and query-string codec", "Url", ""},
+	{"ParsedUrl", "case class ParsedUrl", "Structured URL record returned by Url.parse", "", "ParsedUrl"},
+}
+
+STD_CLI_ITEMS := [?]StdImportItem{
+	{"Cli", "object Cli (alias: Args)", "Schemaless CLI parser (parse, parseSys) and declarative schema builder (Cli.spec)", "Cli", ""},
+	{"CliSpec", "class CliSpec", "Declarative CLI flags, typed options, positionals, subcommands, and --help builder", "", "CliSpec"},
+	{"ParsedArgs", "class ParsedArgs", "Parsed flags, typed option getters, positionals, and subcommand results", "", "ParsedArgs"},
+}
+
+STD_CRYPTO_ITEMS := [?]StdImportItem{
+	{"Crypto", "object Crypto", "OS CSPRNG randomness/UUIDs, CRC32/Adler32, SHA-2/SHA-3/BLAKE2b/BLAKE3 digests, HMACs, and constantTimeEquals", "Crypto", ""},
+}
+
+STD_CONCURRENT_ITEMS := [?]StdImportItem{
+	{"Task", "object Task (alias: Future)", "Multi-core isolated worker-VM task spawning and work-stealing Task.parMap / parForeach", "Task", ""},
+	{"Future", "class Future[T]", "Asynchronous worker result handle (await, awaitResult, awaitTimeout, poll, isDone)", "", "Future"},
+	{"Channel", "class Channel[T] / object Channel", "Thread-safe unbounded, bounded, and rendezvous MPMC channels + Channel.select", "Channel", "Channel"},
+	{"Poll", "object Poll", "Non-blocking readiness multiplexer across File pipes and TCP/UDP sockets", "Poll", ""},
+}
+
+STD_SYNC_ITEMS := [?]StdImportItem{
+	{"Mutex", "class Mutex / object Mutex", "Mutual exclusion lock with RAII-style Mutex.withLock", "Mutex", "Mutex"},
+	{"AtomicInt", "class AtomicInt / object AtomicInt", "Lock-free 64-bit atomic integer with CAS and fetch-add intrinsics", "AtomicInt", "AtomicInt"},
+}
+
+STD_SIGNAL_ITEMS := [?]StdImportItem{
+	{"Signal", "object Signal", "Async-signal-safe OS signal callbacks, synchronous trapping/polling, and process signal delivery", "Signal", ""},
+}
+
+STD_FFI_ITEMS := [?]StdImportItem{
+	{"Ffi", "object Ffi", "Cross-platform dynamic C library loader (open, libc, libm) and raw C memory helpers", "Ffi", ""},
+	{"DynLib", "class DynLib", "Loaded shared library handle (.so / .dylib / .dll) supporting symbol and bind", "", "DynLib"},
+	{"FfiFn", "class FfiFn", "Bound native C ABI function handle", "", "FfiFn"},
+	{"CPtr", "class CPtr", "Raw 64-bit C memory pointer with typed primitive, string, and byte accessors", "", "CPtr"},
+}
+
+STD_RESULT_ITEMS := [?]StdImportItem{
+	{"Option", "enum Option[T]", "Some(value: T) | None — optional value container supporting '?' propagation and for-comprehensions", "", "Option"},
+	{"Result", "enum Result[T, E]", "Ok(value: T) | Err(error: E) — recoverable error container supporting '?' propagation and for-comprehensions", "", "Result"},
+}
+
+STD_ERRORS_ITEMS := [?]StdImportItem{
+	{"IoError", "enum IoError", "Structured filesystem, pipe, and subprocess error ADT", "IoError", "IoError"},
+	{"NetError", "enum NetError", "Structured DNS, TCP, TLS, UDP, and HTTP error ADT", "NetError", "NetError"},
+}
+
+STD_TEST_ITEMS := [?]StdImportItem{
+	{"Assert", "object Assert", "Structural @test assertions brought directly into scope by `import std.test.*`", "Assert", ""},
+}
+
+STDLIB_IMPORT_OVERVIEWS := [?]StdImportOverview{
+	{"std.io", "std/io", "Standard I/O streams (StdIn, StdOut, StdErr) and interactive ANSI Console utilities.", "", "", STD_IO_ITEMS[:]},
+	{"std.fs", "std/fs", "Filesystem reading, writing, streaming File handles, directory traversal, and file metadata.", "fs", "Fs", STD_FS_ITEMS[:]},
+	{"std.path", "std/path", "Comptime-safe lexical path joining, normalization, extensions, relative paths, and glob matching.", "path", "Path", STD_PATH_ITEMS[:]},
+	{"std.collections", "std/collections", "Immutable and mutable sequences, double-ended queues, priority queues, structural hash maps/sets, lazy iterators, and comparators.", "", "", STD_COLLECTIONS_ITEMS[:]},
+	{"std.text", "std/text", "UTF-8 String manipulation, Char classification, and mutable StringBuilder.", "", "", STD_TEXT_ITEMS[:]},
+	{"std.bytes", "std/bytes", "Dense u8 byte buffer (Bytes), UTF-8/Hex/Base64 codecs, and little/big-endian binary readers & writers.", "bytes", "Bytes", STD_BYTES_ITEMS[:]},
+	{"std.regex", "std/regex", "Regular expression compilation, matching, capture groups (RegexMatch), replacement, and splitting.", "regex", "Regex", STD_REGEX_ITEMS[:]},
+	{"std.math", "std/math", "Mathematical constants, trigonometry, rounding, number theory, and unsigned 64-bit ULong operations.", "math", "Math", STD_MATH_ITEMS[:]},
+	{"std.os", "std/os", "Process CLI arguments, environment variables, working directory, OS signal helpers, and host system info (Sys).", "os", "Sys", STD_OS_ITEMS[:]},
+	{"std.process", "std/process", "Synchronous subprocess execution (ProcessResult) and asynchronous piped ChildProcess management.", "process", "Process", STD_PROCESS_ITEMS[:]},
+	{"std.time", "std/time", "Monotonic timers, epoch clocks, Duration spans, sleeping, and ISO-8601 DateTime calendar arithmetic.", "time", "Time", STD_TIME_ITEMS[:]},
+	{"std.net", "std/net", "DNS resolution, TCP client/server streams & listeners, TLS 1.3 client streams, and UDP sockets returning NetError.", "net", "Net", STD_NET_ITEMS[:]},
+	{"std.http", "std/http", "HTTP/1.1 & HTTPS client with chunked transfer decoding, redirects, JSON helpers, and HttpResponse.", "http", "Http", STD_HTTP_ITEMS[:]},
+	{"std.json", "std/json", "RFC 8259 JSON ADT (Json), parser, pretty-printer, and typed case class Json.decode[T] codec.", "json", "Json", STD_JSON_ITEMS[:]},
+	{"std.csv", "std/csv", "RFC 4180 CSV parser and formatter supporting row lists and header-keyed maps.", "csv", "Csv", STD_CSV_ITEMS[:]},
+	{"std.toml", "std/toml", "TOML v1.0 configuration parser (into Json.Obj or Map) and serializer.", "toml", "Toml", STD_TOML_ITEMS[:]},
+	{"std.encoding", "std/encoding", "RFC 4648 Base64 and RFC 3986 URL percent/form/query encoding & URL parsing (Base64, Url, ParsedUrl).", "", "", STD_ENCODING_ITEMS[:]},
+	{"std.cli", "std/cli", "Schemaless and declarative CLI argument parser with typed options, subcommands, and --help generation (Cli, Args, CliSpec, ParsedArgs).", "cli", "Cli", STD_CLI_ITEMS[:]},
+	{"std.crypto", "std/crypto", "OS CSPRNG randomness, CRC32/Adler32 checksums, SHA-2/SHA-3/BLAKE2b/BLAKE3 digests, and HMACs.", "crypto", "Crypto", STD_CRYPTO_ITEMS[:]},
+	{"std.concurrent", "std/concurrent", "Multi-core parallel worker-VM Tasks/Futures, bounded/unbounded/rendezvous MPMC Channels, and non-blocking I/O Poll multiplexing.", "", "", STD_CONCURRENT_ITEMS[:]},
+	{"std.sync", "std/sync", "Thread-safe mutual exclusion locks (Mutex) and lock-free 64-bit atomic integers (AtomicInt).", "", "", STD_SYNC_ITEMS[:]},
+	{"std.signal", "std/signal", "Async-signal-safe OS signal trapping, callbacks, synchronous polling/waiting, and delivery.", "signal", "Signal", STD_SIGNAL_ITEMS[:]},
+	{"std.ffi", "std/ffi", "Cross-platform C dynamic library loader (dlopen/dlsym), C-ABI call trampoline, and raw C memory pointer helpers (Ffi, DynLib, FfiFn, CPtr).", "", "", STD_FFI_ITEMS[:]},
+	{"std.result", "std/result", "Option[T] (Some/None) and Result[T, E] (Ok/Err) algebraic containers and combinators.", "", "", STD_RESULT_ITEMS[:]},
+	{"std.errors", "std/errors", "Structured recoverable IoError and NetError algebraic data types.", "", "", STD_ERRORS_ITEMS[:]},
+	{"std.test", "std/test", "Native @test suite assertions (Assert: assertEq, assertNe, assertTrue, assertFalse, assertApprox, assertSome, assertNone, assertOk, assertErr, fail).", "test", "Assert", STD_TEST_ITEMS[:]},
+}
+
+lookup_stdlib_import_overview :: proc(raw_path: string) -> (StdImportOverview, bool) {
+	p := strings.trim_space(raw_path)
+	if len(p) >= 2 && p[0] == '"' && p[len(p) - 1] == '"' {
+		p = p[1 : len(p) - 1]
+	}
+	if strings.has_suffix(p, ".*") || strings.has_suffix(p, "._") {
+		p = p[:len(p) - 2]
+	} else if strings.has_suffix(p, "/*") || strings.has_suffix(p, "/_") {
+		p = p[:len(p) - 2]
+	}
+	if brace := strings.index_byte(p, '{'); brace > 0 {
+		p = strings.trim_right(p[:brace], "./")
+	}
+	// Map alternate virtual paths supported by loader.odin onto canonical `std.*` modules
+	switch p {
+	case "std.sys", "std/sys":
+		p = "std.os"
+	case "std.iter", "std/iter", "std.ordering", "std/ordering":
+		p = "std.collections"
+	case "std.base64", "std/base64", "std.url", "std/url":
+		p = "std.encoding"
+	}
+	for ov in STDLIB_IMPORT_OVERVIEWS {
+		if ov.name == p || ov.slash_path == p {
+			return ov, true
 		}
 	}
 	return {}, false

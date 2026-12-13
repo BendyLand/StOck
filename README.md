@@ -109,7 +109,7 @@ Flags (`-e`/`--eval`, `-L`/`--lib`, `--emit`, `-o`/`--output`, `-d`/`--disasm`, 
 ./stock path/to/program.st [args...]
 ./stock -e 'println(Sys.args.map(_.toUpperCase))' hello world
 
-# Launch the interactive REPL (Tab completion, Ctrl+R history, :type, :doc, :disasm, :load)
+# Launch the interactive REPL (Tab completion, Ctrl+R history, :type, :doc [imports/types/members], :disasm, :load)
 ./stock repl [-L path/to/libs]
 
 # Format .st source files (prints to stdout by default; pass -w / --write to modify in place)
@@ -219,7 +219,7 @@ For contributors or anyone curious about how StOck works internally:
 - **Expressive Type & Object System:** Generic `enum` ADTs, `class` & `case class` declarations (primary/auxiliary `def this` constructors, structural equality/hashing, `.copy`, `apply`/`update` indexing sugar, companion-aware `private` visibility), generic `trait` mixins (`extends Trait[A, B] with ...` across classes, enums, singleton objects, and sub-traits with compile-time type-parameter substitution), Scala 3 `extension` methods & custom infix operators, type bounds (`[T <: Bound]`) & `Ordering`, custom `unapply` pattern extractors, singleton `object`s, tuples, and parameterized `type` aliases.
 - **Closures, Error Propagation & Control Flow:** Lexical closures with shared mutable upvalues, currying, `_` placeholder lambdas, automatic tuple untupling, postfix `?` early-return & monadic `for ... yield` over `Option`/`Result`, lazy `O(1)`-memory `Iterator` pipelines, and LIFO `defer` unwinding across normal exits, `?`, `return`, `break`, and `continue`.
 - **Sandboxed `comptime`, RTA Pruning & `.star` Linking:** Pure initializers and `comptime` blocks run during compilation and serialize primitives, structs, enum variants, closures, `List`, `Map`, `Set`, `Bytes`, `Regex`, `Duration`, and `DateTime` directly into portable little-endian `.star` constant pools. Whole-program Rapid Type Analysis (RTA) prunes unreachable code in executables while preserving full package stubs in `.star` libraries (`--info`, `--merge`, `-L`, `stock.toml`), and `stock bundle` packages `.star` payloads into standalone single-file native executables.
-- **VM Execution, Multi-Core Workers, C FFI & Diagnostics:** Stack VM with decoded superinstructions, static integer struct field slots (`0..13`), unboxed `Option`/`Result` tagged values, flat higher-order sequence continuations, and a contiguous call-frame local slab (`STOCK_MAX_CALL_DEPTH`, default 200,000); paired with a lock-free per-VM mark-and-sweep GC (`vm/gc.odin`), isolated multi-core OS worker-VM threads (`Task`, `Channel`, `Mutex`, `AtomicInt`, `Poll`, async-signal-safe `Signal`), a pure-Odin C-ABI dynamic library trampoline (`std.ffi`), and located `file:line:col` caret diagnostics.
+- **VM Execution, Multi-Core Workers, C FFI & Diagnostics:** Stack VM with decoded superinstructions, static integer struct field slots (`0..13`), unboxed `Option`/`Result` tagged values, flat higher-order sequence continuations, and a contiguous call-frame local slab (`STOCK_MAX_CALL_DEPTH`, default 200,000); paired with a lock-free per-VM mark-and-sweep GC (`vm/gc.odin`), isolated multi-core OS worker-VM threads (`Task`, `Channel`, `Mutex`, `AtomicInt`, `Poll`, async-signal-safe `Signal`), a pure-Odin C-ABI dynamic library trampoline (`std.ffi`), multi-character `file:line:col` caret diagnostics (`"did you mean"` suggestions & `= help:` notes), and `(file:line)` runtime backtraces.
 
 ### Repository Layout
 
@@ -243,7 +243,7 @@ For contributors or anyone curious about how StOck works internally:
 ├── lsp/               # Native JSON-RPC 2.0 Language Server (diagnostics, hover, rename, symbols, fmt)
 ├── editors/           # First-party Tree-sitter grammar & Helix editor queries
 ├── examples/          # Example programs, multi-file packages, error showcases & logscope.st
-├── tests/             # Odin unit suites (49 tests) & 21 StOck (.st / .star) suites (108 @test cases)
+├── tests/             # Odin unit suites (50 tests) & 21 StOck (.st / .star) suites (108 @test cases)
 └── docs/              # Beginner Markdown guides & offline HTML docs (docs/index.html)
 ```
 

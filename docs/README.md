@@ -37,3 +37,4 @@ If you like reading real code alongside the guides, check out the [`../examples/
   ```sh
   ./stock examples/logscope.st examples/logscope_sample.log
   ```
+- **[`../examples/errors/`](../examples/errors/)** — Small self-contained examples showcasing StOck's compiler error messages, `= help:` hints, and `(file:line)` runtime backtraces (`./examples/errors/show_all.sh`).

@@ -125,12 +125,18 @@ test_repl_tab_completions :: proc(t: ^testing.T) {
 	testing.expect(t, changed4, "expected extension method shoutLoud completion")
 	testing.expect_value(t, editor_line(&ed), "\"hello\".shoutLoud")
 
-	// 6. `import std.ff<Tab>` -> `import std.ffi`
+	// 6. `import std.ff<Tab>` -> `import std.ffi` and `:doc std.ff<Tab>` -> `:doc std.ffi`
 	editor_reset_line(&ed)
 	editor_insert_str(&ed, "import std.ff")
 	changed5, _ := editor_apply_tab_completion(&ed, false, context.temp_allocator)
 	testing.expect(t, changed5, "expected import std.ffi completion")
 	testing.expect_value(t, editor_line(&ed), "import std.ffi")
+
+	editor_reset_line(&ed)
+	editor_insert_str(&ed, ":doc std.ff")
+	changed6, _ := editor_apply_tab_completion(&ed, false, context.temp_allocator)
+	testing.expect(t, changed6, "expected :doc std.ffi completion")
+	testing.expect_value(t, editor_line(&ed), ":doc std.ffi")
 }
 
 @(test)
@@ -173,4 +179,70 @@ scaleVec(Vec2.unitX, loadedSeed).normSq
 	testing.expect(t, strings.contains(out, "top$scaleVec"), "expected :disasm scaleVec bytecode block")
 	testing.expect(t, strings.contains(out, "__lambda_"), "expected :disasm expression lambda block")
 	testing.expect(t, strings.contains(out, ":history 3"), "expected :history listing")
+}
+
+@(test)
+test_repl_doc_stdlib_and_user_package_import_overviews :: proc(t: ^testing.T) {
+	tdir, _ := os.temp_dir(context.temp_allocator)
+	pkg_dir := fmt.tprintf("%s/stock_repl_doc_pkg_%d", tdir, os.get_pid())
+	_ = os.make_directory(pkg_dir)
+	defer _ = os.remove_all(pkg_dir)
+
+	pkg_file := fmt.tprintf("%s/geom.st", pkg_dir)
+	pkg_src := `package geom
+
+case class Pt(x: Int, y: Int):
+	def manhattan: Int = x + y
+
+enum Axis:
+	case Horizontal
+	case Vertical
+
+object Constants:
+	val origin: Pt = Pt(0, 0)
+
+def shift(p: Pt, dx: Int): Pt =
+	Pt(p.x + dx, p.y)
+`
+	werr := os.write_entire_file(pkg_file, transmute([]u8)pkg_src)
+	testing.expect(t, werr == nil, "expected temporary package file write to succeed")
+
+	script := fmt.tprintf(
+`:doc std
+:doc std.fs
+:doc "std/ffi"
+:doc import std.test.*
+:doc CPtr
+import g %q
+:doc g
+:quit
+`, pkg_dir)
+
+	out := run_scripted_repl(script, context.temp_allocator)
+
+	// 1. `:doc std` root index
+	testing.expect(t, strings.contains(out, "Available Standard Library Imports:"), "expected :doc std index header")
+	testing.expect(t, strings.contains(out, "[Fs, File, SeekFrom, FileStat, DirEntry]"), "expected std.fs exported items in :doc std")
+
+	// 2. `:doc std.fs` explicit types & method signatures
+	testing.expect(t, strings.contains(out, "module std.fs") && strings.contains(out, "Types & Modules:"), "expected std.fs overview sections")
+	testing.expect(t, strings.contains(out, "def readString(path: String): Result[String, IoError]"), "expected Fs.readString signature in :doc std.fs")
+	testing.expect(t, strings.contains(out, "def seek(origin: SeekFrom): Result[Int, IoError]"), "expected File.seek signature in :doc std.fs")
+	testing.expect(t, strings.contains(out, "case Start(pos: Int): SeekFrom"), "expected SeekFrom variants in :doc std.fs")
+	testing.expect(t, strings.contains(out, "val modifiedUnixMs: Int"), "expected FileStat fields in :doc std.fs")
+
+	// 3. `:doc "std/ffi"` & `:doc import std.test.*` & `:doc CPtr`
+	testing.expectf(t, !strings.contains(out, "%!("), "expected zero fmt formatting artifacts in :doc output, got:\n%s", out)
+	testing.expect(t, strings.contains(out, "{Ffi, DynLib, FfiFn, CPtr}"), "expected selective import brace list in :doc \"std/ffi\"")
+	testing.expect(t, strings.contains(out, "module std.ffi") && strings.contains(out, "def libc(): Result[DynLib, IoError]"), "expected Ffi signatures in :doc \"std/ffi\"")
+	testing.expect(t, strings.contains(out, "def bind(name: String, paramTypes: List[String], retType: String): Result[FfiFn, String]"), "expected DynLib.bind signature in :doc \"std/ffi\"")
+	testing.expect(t, strings.contains(out, "def assertEq[T](actual: T, expected: T, msg: String = \"\"): Unit"), "expected Assert signatures in :doc import std.test.*")
+	testing.expect(t, strings.contains(out, "class CPtr  [import std.ffi]") && strings.contains(out, "def writeCString(text: String): Unit"), "expected full CPtr member list in :doc CPtr")
+
+	// 4. User package import `:doc g`
+	testing.expect(t, strings.contains(out, "package geom") && strings.contains(out, "Types & Objects:"), "expected package geom overview")
+	testing.expect(t, strings.contains(out, "case class Pt(x: Int, y: Int)") && strings.contains(out, "def manhattan: Int"), "expected Pt class and method in :doc g")
+	testing.expect(t, strings.contains(out, "enum Axis") && strings.contains(out, "case Horizontal"), "expected Axis enum and cases in :doc g")
+	testing.expect(t, strings.contains(out, "object Constants") && strings.contains(out, "origin"), "expected Constants object and member in :doc g")
+	testing.expect(t, strings.contains(out, "Functions & Values:") && strings.contains(out, "def shift(p: Pt, dx: Int): Pt"), "expected shift function signature in :doc g")
 }

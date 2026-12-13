@@ -1504,7 +1504,7 @@ println(<span class="st">s"Count: $count / ${limit * 2}"</span>)</code></pre>
             <span class="badge badge-comptime">Chapter 1</span>
           </div>
           <p>
-            In StOck, you can start small: any top-level statements in a <code>.st</code> file run directly from top to bottom. Put <code>#!/usr/bin/env stock</code> on line 1 for executable shell scripts, evaluate inline expressions with <code>stock -e '...'</code>, experiment in the persistent multi-turn <code>stock repl [-L &lt;lib&gt;]</code> (with context-aware <code>Tab</code> completion, persistent <code>~/.stock_history</code>, <code>Ctrl+R</code> reverse search, automatic multi-line <code>...</code> prompts, and <code>:type</code>, <code>:doc</code>, <code>:disasm</code>, <code>:load</code>, <code>:vars</code>, <code>:imports</code>, <code>:history</code>, <code>:reset</code>), or format files canonically with <code>stock fmt &lt;path&gt;</code> (stdout by default, or <code>-w</code>/<code>--write</code> in place, <code>--check</code>, <code>--stdin</code>, <code>--spaces[=4]</code>).
+            In StOck, you can start small: any top-level statements in a <code>.st</code> file run directly from top to bottom. Put <code>#!/usr/bin/env stock</code> on line 1 for executable shell scripts, evaluate inline expressions with <code>stock -e '...'</code>, experiment in the persistent multi-turn <code>stock repl [-L &lt;lib&gt;]</code> (with context-aware <code>Tab</code> completion, persistent <code>~/.stock_history</code>, <code>Ctrl+R</code> reverse search, automatic multi-line <code>...</code> prompts, and <code>:type</code>, <code>:doc</code> for symbols/types/<code>std.*</code> &amp; package import overviews, <code>:disasm</code>, <code>:load</code>, <code>:vars</code>, <code>:imports</code>, <code>:history</code>, <code>:reset</code>), or format files canonically with <code>stock fmt &lt;path&gt;</code> (prints usage with no args; outputs to stdout by default, or <code>-w</code>/<code>--write</code> in place, <code>--check</code>, <code>--stdin</code>, <code>--spaces[=4]</code>).
           </p>
           <pre><code><span class="cm">// hello.st — run with: stock hello.st  (or: stock -e 'println("Hello!")')</span>
 println(<span class="st">"Hello from StOck!"</span>)</code></pre>
@@ -2224,12 +2224,12 @@ println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 
             <p class="api-desc">Checks whether <code>opt</code> holds a value (<code>Some</code>) or is empty (<code>None</code>).</p>
           </article>
 
-          <article class="api-card" id="opt-get" data-name="Option.get" data-module="Option" data-aliases="Some.get">
+          <article class="api-card" id="opt-get" data-name="Option.get / unwrap" data-module="Option" data-aliases="Some.get Option.unwrap unwrap">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">opt.</span><span class="fn-name">get</span>: <span class="fn-ret">T</span></div>
+              <div class="api-sig"><span class="fn-owner">opt.</span><span class="fn-name">get</span>: <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="fn-owner">opt.</span><span class="fn-name">unwrap</span>: <span class="fn-ret">T</span></div>
               <div class="badges"><span class="badge badge-prop">Property / 0-arg</span></div>
             </div>
-            <p class="api-desc">Unwraps the inner value of <code>Some(v)</code>; halts if called on <code>None</code>.</p>
+            <p class="api-desc">Unwraps the inner value of <code>Some(v)</code>; halts with a located runtime backtrace if called on <code>None</code>.</p>
           </article>
 
           <article class="api-card" id="opt-getOrElse" data-name="Option.getOrElse / orElse / toList / iterator" data-module="Option" data-aliases="getOrElse orElse toList iterator">
@@ -2309,7 +2309,7 @@ println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 
               <div class="api-sig"><span class="fn-owner">res.</span><span class="fn-name">unwrap</span>: <span class="fn-ret">T</span> &nbsp;|&nbsp; <span class="fn-owner">res.</span><span class="fn-name">unwrapErr</span>: <span class="fn-ret">E</span></div>
               <div class="badges"><span class="badge badge-prop">Property / 0-arg</span></div>
             </div>
-            <p class="api-desc">Extracts the success value from <code>Ok(v)</code> or error value from <code>Err(e)</code>, halting if called on the opposite variant.</p>
+            <p class="api-desc">Extracts the success value from <code>Ok(v)</code> (also <code>res.get</code>) or error value from <code>Err(e)</code>, halting with the formatted payload and a <code>(file:line)</code> backtrace if called on the opposite variant.</p>
           </article>
 
           <article class="api-card" id="res-fallbacks" data-name="Result.getOrElse / unwrapOrElse / orElse" data-module="Result" data-aliases="getOrElse unwrapOrElse orElse">
@@ -3605,7 +3605,7 @@ println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 
         <div class="info-grid">
           <div class="info-box">
             <h4>Entrypoints, REPL, Formatter &amp; CLI</h4>
-            <p>Run <code>.st</code> files, <code>-e</code> expressions, <code>stock repl</code> (<code>Tab</code> completion, <code>Ctrl+R</code> history, <code>:type</code>, <code>:doc</code>, <code>:disasm</code>, <code>:load</code>), or <code>stock fmt &lt;path&gt;</code> (stdout by default, <code>-w</code>/<code>--write</code> in place, <code>--check</code>, <code>--stdin</code>, <code>--spaces</code>); declare <code>@main def run(args: List[String]): Unit</code> for CLI tools:</p>
+            <p>Run <code>.st</code> files, <code>-e</code> expressions, <code>stock repl</code> (<code>Tab</code> completion, <code>Ctrl+R</code> history, <code>:type</code>, <code>:doc</code> on symbols, types, <code>std.*</code> modules &amp; imported packages, <code>:disasm</code>, <code>:load</code>), or <code>stock fmt &lt;path&gt;</code> (stdout by default, <code>-w</code>/<code>--write</code> in place, <code>--check</code>, <code>--stdin</code>, <code>--spaces</code>); declare <code>@main def run(args: List[String]): Unit</code> for CLI tools:</p>
             <pre><code>stock -e 'println(1 + 2)'   <span class="cm"># inline eval</span>
 stock repl -L dist/         <span class="cm"># interactive REPL</span>
 stock fmt -w src/           <span class="cm"># format files in place</span>
