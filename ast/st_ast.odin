@@ -152,6 +152,7 @@ StImportDecl :: struct {
 	IsUsing:   bool,   // `using import "graph"` or `import pkg.*`
 	Selectors: []StImportSelector,
 	Line:      int,
+	Col:       int,
 	PathSpan:  ByteSpan,
 	Span:      ByteSpan,
 }
@@ -202,6 +203,7 @@ StValVarStmt :: struct {
 	IsVar:    bool,
 	Type:     ^StType,
 	Init:     ^StExpr,
+	Line:     int,
 	NameSpan: ByteSpan,
 	Span:     ByteSpan,
 }
@@ -461,6 +463,10 @@ box_st_expr :: proc(val: StExpr, arena: mem.Allocator) -> ^StExpr {
 	end_byte := max(pos.byte_offset + pos.byte_len, end_tok.byte_offset + end_tok.byte_len)
 	if m, is_mem := val.(StMember); is_mem && m.MemberSpan.end > end_byte {
 		end_byte = m.MemberSpan.end
+	}
+	if _, is_try := val.(StTry); is_try && end_byte > pos.byte_offset {
+		pos.byte_len = end_byte - pos.byte_offset
+		record_node_pos(res, pos)
 	}
 	record_node_full_span(res, ByteSpan{start = start_byte, end = end_byte})
 	return res

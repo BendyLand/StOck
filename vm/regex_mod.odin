@@ -52,10 +52,16 @@ handle_regex_module_invoke :: proc(
 			push(vm, alloc_ok_variant(vm, re_ref))
 			return false
 		case "of", "apply", "mustCompile":
+			if (arity != 1 && arity != 2) && comptime_abort(vm, "Regex expects (pattern[, flags])") {
+				return false
+			}
 			assert_msg(arity == 1 || arity == 2, "Regex expects (pattern[, flags])", vm, allocator)
 			pat := utils.to_string(args[0].value)
 			fl := utils.to_string(args[1].value) if arity == 2 else ""
 			re_ref, err_msg, ok_re := compile_regex_obj(vm, pat, fl, allocator)
+			if !ok_re && comptime_abort(vm, err_msg) {
+				return false
+			}
 			assert_msg(ok_re, err_msg, vm, allocator)
 			push(vm, re_ref)
 			return false

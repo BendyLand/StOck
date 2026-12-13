@@ -98,6 +98,7 @@ LocalBinding :: struct {
 	boxed:       bool,
 	type_qkey:   string,
 	static_type: ^ast.StType,
+	decl_line:   int,
 }
 
 FuncScope :: struct {
@@ -153,7 +154,7 @@ append_emitter_to_code_defs :: proc(c: ^StCompiler, sub: ^BytecodeEmitter) {
 }
 
 st_emit :: proc(c: ^StCompiler, opcode: ops.OpCode, operand: Maybe(types.Data)) {
-	instr := inst.instruction(opcode, operand, c.arena)
+	instr := inst.instruction(opcode, operand, c.arena, current_src_file, current_src_pos.line)
 	append(&c.emitter.code, instr)
 }
 

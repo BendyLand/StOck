@@ -8,6 +8,7 @@ import "core:strconv"
 import "core:strings"
 
 import "../types"
+import tok "../tokens"
 
 // ============================================================================
 // Call-Depth Limits & Stack Overflow Diagnostics
@@ -51,7 +52,7 @@ check_stack_limits :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 
 raise_stack_overflow :: proc(vm: ^VM, kind: string, limit: int, allocator: mem.Allocator) -> bool {
 	if vm.comptime_mode {
-		vm.comptime_aborted = true
+		_ = comptime_abort(vm, "maximum comptime call depth exceeded")
 		return true
 	}
 	header: string
@@ -180,7 +181,7 @@ build_function_index :: proc(vm: ^VM, allocator: mem.Allocator) -> []FuncSpan {
 	return spans[:]
 }
 
-function_name_at_pc :: proc(index: []FuncSpan, pc: int) -> string {
+function_bounds_at_pc :: proc(index: []FuncSpan, pc: int, prog_len: int) -> (name: string, start_pc: int, end_pc: int) {
 	lo, hi := 0, len(index) - 1
 	best := -1
 	for lo <= hi {
@@ -192,7 +193,56 @@ function_name_at_pc :: proc(index: []FuncSpan, pc: int) -> string {
 			hi = mid - 1
 		}
 	}
-	return index[best].name if best >= 0 else "<unknown>"
+	if best < 0 {
+		next_pc := index[0].pc if len(index) > 0 else prog_len
+		return "<unknown>", 0, next_pc
+	}
+	s_pc := index[best].pc
+	e_pc := prog_len
+	for k := best + 1; k < len(index); k += 1 {
+		if index[k].pc > s_pc {
+			e_pc = index[k].pc
+			break
+		}
+	}
+	return index[best].name, s_pc, e_pc
+}
+
+function_name_at_pc :: proc(index: []FuncSpan, pc: int) -> string {
+	name, _, _ := function_bounds_at_pc(index, pc, max(int))
+	return name
+}
+
+pc_source_location :: proc(vm: ^VM, index: []FuncSpan, pc: int) -> (string, int) {
+	if vm == nil || vm.program == nil || pc < 0 || pc >= len(vm.program) {
+		return "", 0
+	}
+	prog := vm.program^
+	if prog[pc].src_file != "" && prog[pc].src_line > 0 {
+		return prog[pc].src_file, prog[pc].src_line
+	}
+	_, start_pc, end_pc := function_bounds_at_pc(index, pc, len(prog))
+	min_p := max(start_pc, pc - 48)
+	for p := pc - 1; p >= min_p; p -= 1 {
+		if prog[p].src_file != "" && prog[p].src_line > 0 {
+			return prog[p].src_file, prog[p].src_line
+		}
+	}
+	max_p := min(end_pc - 1, pc + 24)
+	for p := pc + 1; p <= max_p; p += 1 {
+		if prog[p].src_file != "" && prog[p].src_line > 0 {
+			return prog[p].src_file, prog[p].src_line
+		}
+	}
+	return "", 0
+}
+
+format_frame_loc_suffix :: proc(vm: ^VM, index: []FuncSpan, pc: int, allocator: mem.Allocator) -> string {
+	file, line := pc_source_location(vm, index, pc)
+	if file == "" || file == "<input>" || line <= 0 {
+		return ""
+	}
+	return fmt.aprintf(" (%s:%d)", file, line, allocator = allocator)
 }
 
 // Innermost-first backtrace with consecutive recursive frames collapsed.
@@ -202,20 +252,30 @@ format_stock_backtrace :: proc(vm: ^VM, allocator: mem.Allocator) -> string {
 	n := len(vm.frames)
 	strings.write_string(&b, "Backtrace (most recent call first):\n")
 
-	// 1. Resolve one function name per live frame (innermost first).
+	// 1. Resolve one function name and source location per live frame (innermost first).
 	names := make([]string, n, allocator)
+	locs := make([]string, n, allocator)
 	for i := n - 1; i >= 0; i -= 1 {
 		name: string
+		loc: string
 		if i == n - 1 {
 			name = function_name_at_pc(index, vm.pc)
+			loc = format_frame_loc_suffix(vm, index, vm.pc, allocator)
 		} else if ret := vm.frames[i + 1].return_pc; ret > 0 && ret < len(vm.program) {
 			name = function_name_at_pc(index, ret - 1)
+			loc = format_frame_loc_suffix(vm, index, ret - 1, allocator)
 		} else if caller := vm.frames[i + 1].native_caller_pc; caller > 0 {
 			name = function_name_at_pc(index, caller - 1)
+			loc = format_frame_loc_suffix(vm, index, caller - 1, allocator)
 		} else {
 			name = "<native callback>"
 		}
+		// Omit redundant file:line on synthetic entry wrappers (`<top-level>`, `<main>`).
+		if name == "<top-level>" || name == "<main>" {
+			loc = ""
+		}
 		names[n - 1 - i] = name
+		locs[n - 1 - i] = loc
 	}
 
 	// 2. Collapse direct recursion (period 1) and mutual-recursion cycles (period <= 4).
@@ -251,16 +311,16 @@ format_stock_backtrace :: proc(vm: ^VM, allocator: mem.Allocator) -> string {
 			continue
 		}
 		if best_reps == 1 {
-			fmt.sbprintfln(&b, "  at %s", names[i])
+			fmt.sbprintfln(&b, "  at %s%s", names[i], locs[i])
 		} else if best_period == 1 {
-			fmt.sbprintfln(&b, "  at %s (recursed %d times)", names[i], best_reps)
+			fmt.sbprintfln(&b, "  at %s (recursed %d times)%s", names[i], best_reps, locs[i])
 		} else {
 			strings.write_string(&b, "  at ")
 			for k in 0 ..< best_period {
 				if k > 0 do strings.write_string(&b, " -> ")
 				strings.write_string(&b, names[i + k])
 			}
-			fmt.sbprintfln(&b, " (cycle repeated %d times)", best_reps)
+			fmt.sbprintfln(&b, " (cycle repeated %d times)%s", best_reps, locs[i])
 		}
 		emitted += 1
 		i += consumed
@@ -271,17 +331,36 @@ format_stock_backtrace :: proc(vm: ^VM, allocator: mem.Allocator) -> string {
 	return strings.to_string(b)
 }
 
-// Terminates after a fatal runtime error: flushes buffered program output, then prints a
-// StOck backtrace (the error message itself has already been written to stderr).
+comptime_abort :: proc(vm: ^VM, msg: string) -> bool {
+	if vm == nil || !vm.comptime_mode {
+		return false
+	}
+	vm.comptime_aborted = true
+	if len(vm.comptime_abort_reason) == 0 && len(msg) > 0 {
+		vm.comptime_abort_reason = strings.clone(msg)
+	}
+	return true
+}
+
+// Terminates after a fatal runtime error: flushes buffered program output, prints a source
+// excerpt when available, then prints a StOck backtrace.
 vm_fatal_exit :: proc(vm: ^VM) -> ! {
-	if vm != nil && len(vm.frames) > 0 && len(vm.program) > 0 {
+	if vm != nil && len(vm.frames) > 0 && vm.program != nil && len(vm.program) > 0 {
 		flush_all_vm_outputs(vm)
+		index := build_function_index(vm, context.temp_allocator)
+		if file, line := pc_source_location(vm, index, vm.pc); file != "" && file != "<input>" && line > 0 {
+			fmt.eprintfln("  --> %s:%d", file, line)
+			tok.print_source_excerpt(file, line, 0)
+		}
 		fmt.eprint(format_stock_backtrace(vm, context.temp_allocator))
 	}
 	os.exit(1)
 }
 
 record_user_assertion_failure :: proc(vm: ^VM, msg: string, allocator: mem.Allocator) {
+	if comptime_abort(vm, msg) {
+		return
+	}
 	if vm.test_mode {
 		if !vm.test_failed {
 			vm.test_failed = true
@@ -298,8 +377,8 @@ assert_msg :: proc(cond: bool, msg: string, vm: ^VM, arena: mem.Allocator) {
 	if cond {
 		return
 	}
-	if vm.comptime_mode {
-		vm.comptime_aborted = true
+	if comptime_abort(vm, msg) {
+		return
 	}
 	flush_all_vm_outputs(vm)
 	fmt.eprintfln("RuntimeError: %s", msg)
@@ -320,7 +399,12 @@ assert_msg :: proc(cond: bool, msg: string, vm: ^VM, arena: mem.Allocator) {
 }
 
 pop :: proc(vm: ^VM, arena: mem.Allocator) -> types.Data {
-	assert_msg(vm.sp > 0, "Nothing to pop.", vm, arena)
+	if vm.sp <= 0 {
+		if comptime_abort(vm, "Nothing to pop.") {
+			return types.Data{}
+		}
+		assert_msg(false, "Nothing to pop.", vm, arena)
+	}
 	vm.sp -= 1
 	return vm.stack[vm.sp]
 }

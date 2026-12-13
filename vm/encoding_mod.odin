@@ -1697,17 +1697,30 @@ handle_json_variant_invoke :: proc(
 			return false
 		case "apply":
 			if args[0].kind == string {
-				assert_msg(v.tag == "Json#Obj", "Json(key) requires a Json.Obj", vm, allocator)
+				if v.tag != "Json#Obj" {
+					if comptime_abort(vm, "Json(key) requires a Json.Obj") do return false
+					assert_msg(false, "Json(key) requires a Json.Obj", vm, allocator)
+				}
 				m, _ := heap_at(vm, i64(v.fields[0].value.(types.ref))).(^heap.Map)
 				found, ok_f := map_get_opt(vm, m, args[0])
-				assert_msg(ok_f, fmt.aprintf("Key '%s' not found in Json.Obj", args[0].value.(string), allocator = allocator), vm, allocator)
+				if !ok_f {
+					emsg := fmt.aprintf("Key '%s' not found in Json.Obj", args[0].value.(string), allocator = allocator)
+					if comptime_abort(vm, emsg) do return false
+					assert_msg(false, emsg, vm, allocator)
+				}
 				push(vm, found)
 				return false
 			}
 			idx := int(utils.to_int(args[0].value))
-			assert_msg(v.tag == "Json#Arr", "Json(index) requires a Json.Arr", vm, allocator)
+			if v.tag != "Json#Arr" {
+				if comptime_abort(vm, "Json(index) requires a Json.Arr") do return false
+				assert_msg(false, "Json(index) requires a Json.Arr", vm, allocator)
+			}
 			elems := extract_seq_slice(vm, v.fields[0], allocator)
-			assert_msg(idx >= 0 && idx < len(elems), "Json.Arr index out of bounds", vm, allocator)
+			if idx < 0 || idx >= len(elems) {
+				if comptime_abort(vm, "Json.Arr index out of bounds") do return false
+				assert_msg(false, "Json.Arr index out of bounds", vm, allocator)
+			}
 			push(vm, elems[idx])
 			return false
 		case "get":

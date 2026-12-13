@@ -2024,4 +2024,57 @@ test_error_showcase_examples_rejected_leak_free :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, err_count > 0, "Expected '%s' to produce at least 1 compile error diagnostic, got 0", rel)
 	}
+
+	// Runtime error showcase (`13`): speculative comptime folding must abort cleanly without
+	// calling os.exit(1) or emitting bogus static compile errors.
+	rt_rel := "examples/errors/13_runtime_errors_and_backtrace.st"
+	testing.expectf(t, os.exists(rt_rel), "Missing runtime error showcase '%s'", rt_rel)
+	rt_snap := compile.analyze_entry_for_lsp(rt_rel, h.alloc)
+	rt_errs := 0
+	for _, dlist in rt_snap.diagnostics {
+		for d in dlist {
+			if d.severity == .Error do rt_errs += 1
+		}
+	}
+	testing.expect_value(t, rt_errs, 0)
+
+	// Verify key diagnostic precision improvements (line numbers, suggestions, syntax hints).
+	DiagExpect :: struct {
+		rel:      string,
+		min_line: int,
+		max_line: int,
+		substr:   string,
+	}
+	precise_cases := []DiagExpect{
+		{"examples/errors/02_lexer_unterminated_interp.st", 10, 10, "Unterminated '${...}'"},
+		{"examples/errors/03_parser_python_if_colon.st", 10, 10, "Expected 'then' after 'if' condition"},
+		{"examples/errors/05_undefined_ident_typo.st", 9, 9, "did you mean 'lineTotal'?"},
+		{"examples/errors/07_try_operator_mismatch.st", 7, 7, "'?' on 'Option' requires enclosing function to return 'Option[...]'"},
+		{"examples/errors/10_immutability_and_privacy.st", 13, 13, "declared as immutable 'val' at line 10"},
+		{"examples/errors/11_missing_import.st", 4, 4, "Cannot find imported package"},
+		{"examples/errors/12_comptime_io_error.st", 8, 8, "Comptime evaluation error: performs runtime I/O ('Fs')"},
+	}
+	for pc in precise_cases {
+		snap := compile.analyze_entry_for_lsp(pc.rel, h.alloc)
+		found := false
+		for _, dlist in snap.diagnostics {
+			for d in dlist {
+				dline := d.range.start.line + 1
+				if dline >= pc.min_line && dline <= pc.max_line && strings.contains(d.message, pc.substr) {
+					found = true
+					break
+				}
+			}
+		}
+		testing.expectf(
+			t,
+			found,
+			"Expected '%s' diagnostic on lines %d..%d containing '%s', got: %v",
+			pc.rel,
+			pc.min_line,
+			pc.max_line,
+			pc.substr,
+			snap.diagnostics,
+		)
+	}
 }

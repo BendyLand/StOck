@@ -111,7 +111,10 @@ try_start_seq_hoc :: proc(
 
 		// Validate callable upfront even on empty sequences
 		if op == .SeqReduce {
-			assert_msg(n > 0, "reduce on empty sequence", vm, allocator)
+			if n <= 0 {
+				if comptime_abort(vm, "reduce on empty sequence") do return false, true
+				assert_msg(false, "reduce on empty sequence", vm, allocator)
+			}
 			if n == 1 {
 				_, _ = resolve_hoc_callable(vm, args[0], allocator)
 				push(vm, elems_in[0])

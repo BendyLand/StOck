@@ -300,7 +300,7 @@ exec_vm_until :: proc(
 	comptime := vm.comptime_mode
 	profiling := vm.profile_vm
 
-	for len(vm.frames) > min_frame_depth && vm.pc < stop_pc {
+	for len(vm.frames) > min_frame_depth && vm.pc < stop_pc && !vm.comptime_aborted {
 		if len(vm.frames) > vm.max_call_depth || vm.sp > vm.max_operand_depth {
 			if check_stack_limits(vm, allocator) {
 				return
@@ -311,9 +311,9 @@ exec_vm_until :: proc(
 		}
 		di := &decoded[vm.pc]
 		if comptime {
-			vm.executed_steps += int(di.fused_steps)
+				vm.executed_steps += int(di.fused_steps)
 			if vm.executed_steps > vm.effective_step_limit {
-				vm.comptime_aborted = true
+				_ = comptime_abort(vm, "comptime step limit exceeded")
 				return
 			}
 		}
@@ -1270,15 +1270,17 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			}
 			res, ok := handle_values(lhs, rhs, op, allocator, vm.comptime_mode)
 			if !ok {
-				if vm.comptime_mode {
-					vm.comptime_aborted = true
+				is_div_zero := (op == .Div || op == .Mod) && (lhs.kind == i64 || lhs.kind == rune) && (rhs.kind == i64 || rhs.kind == rune) && (i64(utils.to_char(rhs.value)) if rhs.kind == rune else utils.to_int(rhs.value)) == 0
+				emsg := "integer division by zero" if is_div_zero else fmt.aprintf("Type mismatch in '%v' between %v and %v", op, lhs.kind, rhs.kind, allocator = allocator)
+				if comptime_abort(vm, emsg) {
 					return true
 				}
 				if vm.test_mode {
-					record_user_assertion_failure(vm, fmt.aprintf("Type mismatch in '%v' between %v and %v", op, lhs.kind, rhs.kind, allocator = allocator), allocator)
+					record_user_assertion_failure(vm, emsg, allocator)
 					return true
 				}
-				vm_fatal_exit(vm)
+				assert_msg(false, emsg, vm, allocator)
+				return true
 			}
 			push(vm, res)
 		case .Sqrt:
@@ -1747,18 +1749,23 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			case ^heap.Array:
 				index := utils.to_int(head)
 				if index < 0 || index >= i64(len(x)) {
-					fmt.eprintfln("Array index out of bounds: %d", index)
+					emsg := fmt.aprintf("Array index out of bounds: %d", index, allocator = allocator)
+					if comptime_abort(vm, emsg) do return true
+					fmt.eprintln(emsg)
 					vm_fatal_exit(vm)
 				}
 				push(vm, x[index])
 			case ^heap.List:
 				index := utils.to_int(head)
 				if index < 0 || index >= i64(len(x)) {
-					fmt.eprintfln("List index out of bounds: %d", index)
+					emsg := fmt.aprintf("List index out of bounds: %d", index, allocator = allocator)
+					if comptime_abort(vm, emsg) do return true
+					fmt.eprintln(emsg)
 					vm_fatal_exit(vm)
 				}
 				push(vm, x[index])
 			case:
+				if comptime_abort(vm, "Invalid field access") do return true
 				fmt.eprintln("Invalid field access")
 				vm_fatal_exit(vm)
 			}
@@ -1853,61 +1860,80 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			if target.kind == string {
 				s := utils.to_string(target.value)
 				if index < 0 || index >= len(s) {
-					fmt.eprintfln("String index out of bounds: %d", index)
+					emsg := fmt.aprintf("String index out of bounds: %d", index, allocator = allocator)
+					if comptime_abort(vm, emsg) do return true
+					fmt.eprintln(emsg)
 					vm_fatal_exit(vm)
 				}
 				push(vm, types.data(rune(s[index]), nil))
 			} else {
 				ref, ok := utils.to_ref(target.value)
+				if !ok && comptime_abort(vm, "GetIndex target is not indexable") do return true
 				assert_msg(ok, "GetIndex target is not indexable", vm, allocator)
 				obj, exists := heap_lookup(vm, ref)
+				if !exists && comptime_abort(vm, "GetIndex invalid heap reference") do return true
 				assert_msg(exists, "GetIndex invalid heap reference", vm, allocator)
 				#partial switch x in obj {
 				case ^heap.Array:
 					if index < 0 || index >= len(x) {
-						fmt.eprintfln("Array index out of bounds: %d", index)
+						emsg := fmt.aprintf("Array index out of bounds: %d", index, allocator = allocator)
+						if comptime_abort(vm, emsg) do return true
+						fmt.eprintln(emsg)
 						vm_fatal_exit(vm)
 					}
 					push(vm, x[index])
 				case ^heap.List:
 					if index < 0 || index >= len(x) {
-						fmt.eprintfln("List index out of bounds: %d", index)
+						emsg := fmt.aprintf("List index out of bounds: %d", index, allocator = allocator)
+						if comptime_abort(vm, emsg) do return true
+						fmt.eprintln(emsg)
 						vm_fatal_exit(vm)
 					}
 					push(vm, x[index])
 				case ^heap.Bytes:
 					if index < 0 || index >= len(x) {
-						fmt.eprintfln("Bytes index out of bounds: %d", index)
+						emsg := fmt.aprintf("Bytes index out of bounds: %d", index, allocator = allocator)
+						if comptime_abort(vm, emsg) do return true
+						fmt.eprintln(emsg)
 						vm_fatal_exit(vm)
 					}
 					push(vm, types.data(i64(x[index]), nil))
 				case ^heap.ArrayBuffer:
 					if index < 0 || index >= len(x.elems) {
-						fmt.eprintfln("ArrayBuffer index out of bounds: %d", index)
+						emsg := fmt.aprintf("ArrayBuffer index out of bounds: %d", index, allocator = allocator)
+						if comptime_abort(vm, emsg) do return true
+						fmt.eprintln(emsg)
 						vm_fatal_exit(vm)
 					}
 					push(vm, x.elems[index])
 				case ^heap.Deque:
 					if index < 0 || index >= x.count {
-						fmt.eprintfln("Deque index out of bounds: %d", index)
+						emsg := fmt.aprintf("Deque index out of bounds: %d", index, allocator = allocator)
+						if comptime_abort(vm, emsg) do return true
+						fmt.eprintln(emsg)
 						vm_fatal_exit(vm)
 					}
 					push(vm, deque_get(x, index))
 				case ^heap.Set:
 					set_ensure_dense(vm, x)
 					if index < 0 || index >= len(x.elems) {
-						fmt.eprintfln("Set index out of bounds: %d", index)
+						emsg := fmt.aprintf("Set index out of bounds: %d", index, allocator = allocator)
+						if comptime_abort(vm, emsg) do return true
+						fmt.eprintln(emsg)
 						vm_fatal_exit(vm)
 					}
 					push(vm, x.elems[index].elem)
 				case ^heap.Map:
 					map_ensure_dense(vm, x)
 					if index < 0 || index >= len(x.entries) {
-						fmt.eprintfln("Map index out of bounds: %d", index)
+						emsg := fmt.aprintf("Map index out of bounds: %d", index, allocator = allocator)
+						if comptime_abort(vm, emsg) do return true
+						fmt.eprintln(emsg)
 						vm_fatal_exit(vm)
 					}
 					push(vm, alloc_tuple2(vm, x.entries[index].key, x.entries[index].value))
 				case:
+					if comptime_abort(vm, "GetIndex unsupported heap object") do return true
 					fmt.eprintln("GetIndex unsupported heap object")
 					vm_fatal_exit(vm)
 				}
@@ -2092,8 +2118,20 @@ handle_int_opcode :: proc(a, b: i64, op: ops.OpCode) -> (bool, i64) {
 	case .Mult:
 		result = a * b
 	case .Div:
+		if b == 0 {
+			return false, 0
+		}
+		if a == min(i64) && b == -1 {
+			return true, min(i64)
+		}
 		result = a / b
 	case .Mod:
+		if b == 0 {
+			return false, 0
+		}
+		if a == min(i64) && b == -1 {
+			return true, 0
+		}
 		result = a % b
 	case:
 		return false, i64(0)
@@ -2162,18 +2200,20 @@ handle_values :: proc(a, b: types.Data, op: ops.OpCode, arena: mem.Allocator, qu
 		a_int := utils.to_int(a.value)
 		b_int := utils.to_int(b.value)
 		ok, temp := handle_opcode(a_int, b_int, op)
-		if ok {
-			res.value = temp
-			res.kind = i64
+		if !ok {
+			return types.Data{}, false
 		}
+		res.value = temp
+		res.kind = i64
 	} else if a.kind == f64 {
 		a_float := utils.to_float(a.value)
 		b_float := utils.to_float(b.value)
 		ok, temp := handle_opcode(a_float, b_float, op)
-		if ok {
-			res.value = temp
-			res.kind = f64
+		if !ok {
+			return types.Data{}, false
 		}
+		res.value = temp
+		res.kind = f64
 	} else {
 		if !quiet {
 			fmt.eprintfln("Unsupported operation '%v' on type '%v'", op, a.kind)

@@ -115,7 +115,11 @@ check_field_mutability :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: strin
 		for f in cls.Fields {
 			if f.Name == member {
 				if !f.IsVar {
-					compile_error(fs.filepath, "Compile error: cannot reassign immutable 'val' field '%s' on '%s'", member, disp)
+					compile_error_with_note(
+						fs.filepath,
+						fmt.tprintf("help: declare 'var %s' instead of 'val %s' on '%s' to allow mutation", member, member, disp),
+						"Compile error: cannot reassign immutable 'val' field '%s' on '%s'", member, disp,
+					)
 				}
 				return
 			}
@@ -123,14 +127,22 @@ check_field_mutability :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: strin
 		for p in cls.Params {
 			if p.Name == member {
 				if !p.IsVar {
-					compile_error(fs.filepath, "Compile error: cannot reassign immutable 'val' field '%s' on '%s'", member, disp)
+					compile_error_with_note(
+						fs.filepath,
+						fmt.tprintf("help: declare constructor parameter 'var %s' on '%s' (or use '.copy(%s = ...)' on a case class)", member, disp, member),
+						"Compile error: cannot reassign immutable 'val' field '%s' on '%s'", member, disp,
+					)
 				}
 				return
 			}
 		}
 		if tr_site_f, ok_tf := find_field_in_traits(c, cls, owner_qkey, member); ok_tf {
 			if !tr_site_f.IsVar {
-				compile_error(fs.filepath, "Compile error: cannot reassign immutable trait 'val' field '%s' on '%s'", member, disp)
+				compile_error_with_note(
+					fs.filepath,
+					fmt.tprintf("help: declare 'var %s' on the trait if '%s' needs to be mutable", member, member),
+					"Compile error: cannot reassign immutable trait 'val' field '%s' on '%s'", member, disp,
+				)
 			}
 		}
 	}
@@ -139,7 +151,11 @@ check_field_mutability :: proc(c: ^StCompiler, fs: ^FuncScope, owner_qkey: strin
 		for f in obj.Fields {
 			if f.Name == member {
 				if !f.IsVar {
-					compile_error(fs.filepath, "Compile error: cannot reassign immutable 'val' field '%s' on object '%s'", member, disp)
+					compile_error_with_note(
+						fs.filepath,
+						fmt.tprintf("help: declare 'var %s' instead of 'val %s' on object '%s'", member, member, disp),
+						"Compile error: cannot reassign immutable 'val' field '%s' on object '%s'", member, disp,
+					)
 				}
 				return
 			}
@@ -183,7 +199,13 @@ validate_variant_pattern :: proc(c: ^StCompiler, fs: ^FuncScope, pat: ast.StVari
 				if emap, ok := c.enums[qen]; ok {
 					ec, has_ec := emap[pat.TagName]
 					if !has_ec {
-						compile_error(fs.filepath, "Compile error: unknown case '%s' on enum '%s'", pat.TagName, enum_name)
+						ec_names := make([dynamic]string, 0, len(emap), c.arena)
+						for cn in emap do append(&ec_names, cn)
+						if sug, ok_s := best_fuzzy_suggestion(pat.TagName, ec_names[:]); ok_s {
+							compile_error(fs.filepath, "Compile error: unknown case '%s' on enum '%s'; did you mean '%s'?", pat.TagName, enum_name, sug)
+						} else {
+							compile_error(fs.filepath, "Compile error: unknown case '%s' on enum '%s'", pat.TagName, enum_name)
+						}
 						return
 					}
 					if pat.HasParens && len(pat.SubPatterns) != len(ec.Params) {
@@ -207,7 +229,13 @@ validate_variant_pattern :: proc(c: ^StCompiler, fs: ^FuncScope, pat: ast.StVari
 		if _, emap, is_en := resolve_pkg_enum(c, fs, pat.EnumName); is_en {
 			ec, has_ec := emap[pat.TagName]
 			if !has_ec {
-				compile_error(fs.filepath, "Compile error: unknown case '%s' on enum '%s'", pat.TagName, pat.EnumName)
+				ec_names := make([dynamic]string, 0, len(emap), c.arena)
+				for cn in emap do append(&ec_names, cn)
+				if sug, ok_s := best_fuzzy_suggestion(pat.TagName, ec_names[:]); ok_s {
+					compile_error(fs.filepath, "Compile error: unknown case '%s' on enum '%s'; did you mean '%s'?", pat.TagName, pat.EnumName, sug)
+				} else {
+					compile_error(fs.filepath, "Compile error: unknown case '%s' on enum '%s'", pat.TagName, pat.EnumName)
+				}
 			} else if pat.HasParens && len(pat.SubPatterns) != len(ec.Params) {
 				compile_error(fs.filepath, "Compile error: pattern '%s.%s' expects %d field(s), got %d", pat.EnumName, pat.TagName, len(ec.Params), len(pat.SubPatterns))
 			}
@@ -356,15 +384,31 @@ check_match_exhaustiveness :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatc
 	}
 
 	en_decl := c.enum_decls[scrut_qtype]
+	missing := make([dynamic]string, 0, len(en_decl.Cases), c.arena)
 	for ec in en_decl.Cases {
 		if !covered[ec.Name] {
-			compile_error(
-				fs.filepath,
+			append(&missing, ec.Name)
+		}
+	}
+	if len(missing) > 0 {
+		note := "help: handle all enum variants or add a wildcard arm 'case _ => ...'"
+		if len(missing) == 1 {
+			compile_error_with_note(
+				fs.filepath, note,
 				"Compile error: non-exhaustive match on enum '%s' (missing case '%s')",
-				en_decl.Name,
-				ec.Name,
+				en_decl.Name, missing[0],
 			)
-			return
+		} else {
+			b := strings.builder_make(c.arena)
+			for mn, idx in missing {
+				if idx > 0 do strings.write_string(&b, ", ")
+				fmt.sbprintf(&b, "'%s'", mn)
+			}
+			compile_error_with_note(
+				fs.filepath, note,
+				"Compile error: non-exhaustive match on enum '%s' (missing cases %s)",
+				en_decl.Name, strings.to_string(b),
+			)
 		}
 	}
 }
@@ -634,6 +678,8 @@ merge_branch_types :: proc(c: ^StCompiler, fs: ^FuncScope, a: ^ast.StType, b: ^a
 
 infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr, emit_diagnostics: bool = true) -> ^ast.StType {
 	if expr == nil do return nil
+	saved_pos := enter_node(expr)
+	defer current_src_pos = saved_pos
 	#partial switch e in expr^ {
 	case ast.StIntLit:
 		return make_named_type("ULong" if e.IsUnsigned else "Int", nil, c.arena)
@@ -687,13 +733,14 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 				if emit_diagnostics && fs.return_type != nil {
 					ret_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, fs.return_type)
 					if ret_r != nil {
+						opt_note := "help: convert the 'Option' (e.g. via 'match' or '.getOrElse(...)') or change the enclosing function's return type to 'Option[...]'"
 						if rnt, is_rnt := ret_r^.(ast.StNamedType); is_rnt {
 							rhead := canonicalize_type_head(c, fs, rnt.Name)
 							if rhead != "Option" && rhead != "Any" && !is_active_type_param(fs, rnt.Name) {
-								compile_error(fs.filepath, "Type error: '?' on 'Option' requires enclosing function to return 'Option[...]', not '%s'", format_st_type(ret_r, c.arena))
+								compile_error_with_note(fs.filepath, opt_note, "Type error: '?' on 'Option' requires enclosing function to return 'Option[...]', not '%s'", format_st_type(ret_r, c.arena))
 							}
 						} else {
-							compile_error(fs.filepath, "Type error: '?' on 'Option' requires enclosing function to return 'Option[...]', not '%s'", format_st_type(ret_r, c.arena))
+							compile_error_with_note(fs.filepath, opt_note, "Type error: '?' on 'Option' requires enclosing function to return 'Option[...]', not '%s'", format_st_type(ret_r, c.arena))
 						}
 					}
 				}
@@ -704,14 +751,16 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 				if emit_diagnostics && fs.return_type != nil {
 					ret_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, fs.return_type)
 					if ret_r != nil {
+						res_note := "help: convert the 'Result' (e.g. via 'match' or '.toOption') or change the enclosing function's return type to 'Result[..., ...]'"
 						if rnt, is_rnt := ret_r^.(ast.StNamedType); is_rnt {
 							rhead := canonicalize_type_head(c, fs, rnt.Name)
 							if rhead != "Result" && rhead != "Any" && !is_active_type_param(fs, rnt.Name) {
-								compile_error(fs.filepath, "Type error: '?' on 'Result' requires enclosing function to return 'Result[..., ...]', not '%s'", format_st_type(ret_r, c.arena))
+								compile_error_with_note(fs.filepath, res_note, "Type error: '?' on 'Result' requires enclosing function to return 'Result[..., ...]', not '%s'", format_st_type(ret_r, c.arena))
 							} else if rhead == "Result" && len(rnt.TypeArgs) >= 2 && len(nt.TypeArgs) >= 2 {
 								if !are_types_compatible(c, fs, rnt.TypeArgs[1], nt.TypeArgs[1]) {
-									compile_error(
+									compile_error_with_note(
 										fs.filepath,
+										"help: use '.mapErr(err => ...)' before '?' so the error type matches the enclosing function",
 										"Type error: '?' error type '%s' is not compatible with enclosing return error type '%s'",
 										format_st_type(nt.TypeArgs[1], c.arena),
 										format_st_type(rnt.TypeArgs[1], c.arena),
@@ -719,7 +768,7 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 								}
 							}
 						} else {
-							compile_error(fs.filepath, "Type error: '?' on 'Result' requires enclosing function to return 'Result[..., ...]', not '%s'", format_st_type(ret_r, c.arena))
+							compile_error_with_note(fs.filepath, res_note, "Type error: '?' on 'Result' requires enclosing function to return 'Result[..., ...]', not '%s'", format_st_type(ret_r, c.arena))
 						}
 					}
 				}
@@ -3322,13 +3371,20 @@ check_type_bounds :: proc(
 		q_bound := qualify_def_site_type(c, eff_site, tb.Bound)
 		inst_bound := substitute_type_params(q_bound, bindings, c.arena)
 		if !does_type_satisfy_bound(c, caller_fs, actual_t, inst_bound) {
-			compile_error(
+			act_disp := format_st_type(actual_t, c.arena)
+			bnd_disp := format_st_type(inst_bound, c.arena)
+			bnd_note := fmt.tprintf("help: ensure '%s' extends '%s'", act_disp, bnd_disp)
+			if bnd_disp == "Comparable" || bnd_disp == "Ordered" || bnd_disp == "Ordering" {
+				bnd_note = fmt.tprintf("help: implement 'def compare(other: %s): Int' on '%s' (or sort with 'Ordering.by(...)')", act_disp, act_disp)
+			}
+			compile_error_with_note(
 				caller_fs.filepath,
+				bnd_note,
 				"Type error in call to '%s': type argument '%s' for '%s' does not satisfy bound '%s'",
 				short_qkey_display(callee_name),
-				format_st_type(actual_t, c.arena),
+				act_disp,
 				tb.Param,
-				format_st_type(inst_bound, c.arena),
+				bnd_disp,
 			)
 		}
 	}

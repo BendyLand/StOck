@@ -193,7 +193,10 @@ materialize_const_rec :: proc(
 	case .Regex:
 		fl_str := utils.to_string(e.prim.value) if e.prim.kind == string else ""
 		re_ref, err_msg, ok_re := compile_regex_obj(vm, e.str_name, fl_str, allocator)
-		assert_msg(ok_re, err_msg, vm, allocator)
+		if !ok_re {
+			if comptime_abort(vm, err_msg) do return types.Data{}
+			assert_msg(false, err_msg, vm, allocator)
+		}
 		materialized[const_idx] = re_ref
 		return re_ref
 	}

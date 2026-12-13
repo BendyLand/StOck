@@ -10,14 +10,15 @@ import "../ast"
 import tok "../tokens"
 
 Parser :: struct {
-	tokens:           ^[]tok.Token,
-	current:          int,
-	arena:            mem.Allocator,
-	filepath:         string,
-	placeholder_seen: int,
-	ph_counter:       int,
-	panic_mode:       bool,
-	panic_line:       int,
+	tokens:             ^[]tok.Token,
+	current:            int,
+	arena:              mem.Allocator,
+	filepath:           string,
+	placeholder_seen:   int,
+	ph_counter:         int,
+	panic_mode:         bool,
+	panic_line:         int,
+	disallow_colon_arg: bool,
 }
 
 tok_span :: proc(t: tok.Token) -> ast.ByteSpan {
@@ -178,43 +179,46 @@ parse_import_selector_brace :: proc(p: ^Parser) -> ([]ast.StImportSelector, bool
 parse_single_import_spec :: proc(p: ^Parser, is_using: bool) -> ast.StImportDecl {
 	start_tok := peek(p)
 	imp_line := start_tok.line
+	imp_col := start_tok.col
 	spec_start := start_tok.byte_offset
 	// `import "path"`
 	if check(p, .StringLit) {
 		ptok := advance(p)
 		ps := tok_span(ptok)
-		return ast.StImportDecl{Path = ptok.lexeme, Alias = "", IsUsing = is_using, Line = imp_line, PathSpan = ps, Span = decl_full_span(p, spec_start, ps)}
+		return ast.StImportDecl{Path = ptok.lexeme, Alias = "", IsUsing = is_using, Line = imp_line, Col = ptok.col, PathSpan = ps, Span = decl_full_span(p, spec_start, ps)}
 	}
 	// `import alias "path"` or `import alias pkg` or `import pkg.sub.{A, B}`
 	first_tok := consume(p, .Ident, "Expected package name or string path after 'import'")
 	first_id := first_tok.lexeme
+	imp_col = first_tok.col
 	path_span := tok_span(first_tok)
 	if p.panic_mode {
-		return ast.StImportDecl{Path = first_id, IsUsing = is_using, Line = imp_line, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
+		return ast.StImportDecl{Path = first_id, IsUsing = is_using, Line = imp_line, Col = imp_col, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
 	}
 	if check(p, .StringLit) {
 		ptok := advance(p)
 		ps := tok_span(ptok)
-		return ast.StImportDecl{Path = ptok.lexeme, Alias = first_id, IsUsing = is_using, Line = imp_line, PathSpan = ps, Span = decl_full_span(p, spec_start, ps)}
+		return ast.StImportDecl{Path = ptok.lexeme, Alias = first_id, IsUsing = is_using, Line = imp_line, Col = ptok.col, PathSpan = ps, Span = decl_full_span(p, spec_start, ps)}
 	}
 	if check(p, .Ident) && peek(p).lexeme == "as" {
 		advance(p)
 		alias_name := consume(p, .Ident, "Expected alias name after 'as'").lexeme
-		return ast.StImportDecl{Path = first_id, Alias = alias_name, IsUsing = is_using, Line = imp_line, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
+		return ast.StImportDecl{Path = first_id, Alias = alias_name, IsUsing = is_using, Line = imp_line, Col = imp_col, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
 	}
 	if check(p, .Ident) {
-		t_start := peek(p).byte_offset
+		t_tok := peek(p)
+		t_start := t_tok.byte_offset
 		target := parse_dotted_ident(p, "Expected package path after import alias")
 		ps := ast.ByteSpan{start = t_start, end = current_token_end(p, t_start)}
-		return ast.StImportDecl{Path = target, Alias = first_id, IsUsing = is_using, Line = imp_line, PathSpan = ps, Span = decl_full_span(p, spec_start, ps)}
+		return ast.StImportDecl{Path = target, Alias = first_id, IsUsing = is_using, Line = imp_line, Col = t_tok.col, PathSpan = ps, Span = decl_full_span(p, spec_start, ps)}
 	}
 	if match(p, .Dot) {
 		if match(p, .Star) {
-			return ast.StImportDecl{Path = first_id, Alias = "", IsUsing = true, Line = imp_line, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
+			return ast.StImportDecl{Path = first_id, Alias = "", IsUsing = true, Line = imp_line, Col = imp_col, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
 		}
 		if check(p, .Ident) && peek(p).lexeme == "_" {
 			advance(p)
-			return ast.StImportDecl{Path = first_id, Alias = "", IsUsing = true, Line = imp_line, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
+			return ast.StImportDecl{Path = first_id, Alias = "", IsUsing = true, Line = imp_line, Col = imp_col, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
 		}
 		if match(p, .LBrace) {
 			sels, has_wild := parse_import_selector_brace(p)
@@ -223,6 +227,7 @@ parse_single_import_spec :: proc(p: ^Parser, is_using: bool) -> ast.StImportDecl
 				IsUsing   = is_using || has_wild,
 				Selectors = sels,
 				Line      = imp_line,
+				Col       = imp_col,
 				PathSpan  = path_span,
 				Span      = decl_full_span(p, spec_start, path_span),
 			}
@@ -230,7 +235,7 @@ parse_single_import_spec :: proc(p: ^Parser, is_using: bool) -> ast.StImportDecl
 		if tok.is_diagnostic_capture_mode() && (!check(p, .Ident) || peek(p).line > imp_line) {
 			syntax_error(p, "Expected identifier, '*', or '{' after '.' in import")
 			p.panic_mode = false
-			return ast.StImportDecl{Path = first_id, Alias = "", IsUsing = is_using, Line = imp_line, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
+			return ast.StImportDecl{Path = first_id, Alias = "", IsUsing = is_using, Line = imp_line, Col = imp_col, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
 		}
 
 		b := strings.builder_make(p.arena)
@@ -241,11 +246,11 @@ parse_single_import_spec :: proc(p: ^Parser, is_using: bool) -> ast.StImportDecl
 		path_span.end = max(path_span.end, seg_tok.byte_offset + seg_tok.byte_len)
 		for match(p, .Dot) {
 			if match(p, .Star) {
-				return ast.StImportDecl{Path = strings.to_string(b), Alias = "", IsUsing = true, Line = imp_line, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
+				return ast.StImportDecl{Path = strings.to_string(b), Alias = "", IsUsing = true, Line = imp_line, Col = imp_col, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
 			}
 			if check(p, .Ident) && peek(p).lexeme == "_" {
 				advance(p)
-				return ast.StImportDecl{Path = strings.to_string(b), Alias = "", IsUsing = true, Line = imp_line, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
+				return ast.StImportDecl{Path = strings.to_string(b), Alias = "", IsUsing = true, Line = imp_line, Col = imp_col, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
 			}
 			if match(p, .LBrace) {
 				sels, has_wild := parse_import_selector_brace(p)
@@ -254,6 +259,7 @@ parse_single_import_spec :: proc(p: ^Parser, is_using: bool) -> ast.StImportDecl
 					IsUsing   = is_using || has_wild,
 					Selectors = sels,
 					Line      = imp_line,
+					Col       = imp_col,
 					PathSpan  = path_span,
 					Span      = decl_full_span(p, spec_start, path_span),
 				}
@@ -273,9 +279,9 @@ parse_single_import_spec :: proc(p: ^Parser, is_using: bool) -> ast.StImportDecl
 			advance(p)
 			alias_override = consume(p, .Ident, "Expected alias after 'as'").lexeme
 		}
-		return ast.StImportDecl{Path = strings.to_string(b), Alias = alias_override, IsUsing = is_using, Line = imp_line, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
+		return ast.StImportDecl{Path = strings.to_string(b), Alias = alias_override, IsUsing = is_using, Line = imp_line, Col = imp_col, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
 	}
-	return ast.StImportDecl{Path = first_id, Alias = "", IsUsing = is_using, Line = imp_line, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
+	return ast.StImportDecl{Path = first_id, Alias = "", IsUsing = is_using, Line = imp_line, Col = imp_col, PathSpan = path_span, Span = decl_full_span(p, spec_start, path_span)}
 }
 
 current_token_end :: proc(p: ^Parser, fallback: int) -> int {
@@ -1189,6 +1195,7 @@ parse_st_stmt :: proc(p: ^Parser) -> ast.StStmt {
 	is_private := match(p, .KwPrivate)
 	is_override := match(p, .KwOverride)
 	if check(p, .KwVal) || check(p, .KwVar) || check(p, .KeywordLet) {
+		kw_line := peek(p).line
 		fd := parse_field_decl(p, is_private)
 		return ast.StValVarStmt {
 			Name     = fd.Name,
@@ -1196,6 +1203,7 @@ parse_st_stmt :: proc(p: ^Parser) -> ast.StStmt {
 			IsVar    = fd.IsVar,
 			Type     = fd.Type,
 			Init     = fd.Init,
+			Line     = kw_line,
 			NameSpan = fd.NameSpan,
 			Span     = fd.Span,
 		}
@@ -1251,16 +1259,32 @@ parse_st_expr :: proc(p: ^Parser) -> ^ast.StExpr {
 		return ast.box_st_expr(ast.StLambda{Params = params[:], Body = body}, p.arena)
 	}
 	if match(p, .KwComptime) {
+		ct_tok := previous(p)
 		_ = match(p, .Colon)
 		body := parse_suite_or_expr(p)
-		return ast.box_st_expr(ast.StComptime{Body = body}, p.arena)
+		res := ast.box_st_expr(ast.StComptime{Body = body}, p.arena)
+		ast.record_node_pos(res, ast.SrcPos{
+			line        = ct_tok.line,
+			col         = ct_tok.col,
+			byte_offset = ct_tok.byte_offset,
+			byte_len    = ct_tok.byte_len,
+		})
+		return res
 	}
 	if match(p, .KwIf) {
 		return parse_if_expr(p)
 	}
 	if match(p, .KwWhile) {
+		saved_no_colon := p.disallow_colon_arg
+		p.disallow_colon_arg = true
 		cond := parse_st_expr(p)
-		consume(p, .KwDo, "Expected 'do' after while condition")
+		p.disallow_colon_arg = saved_no_colon
+		if check(p, .Colon) {
+			syntax_error(p, "Expected 'do' after 'while' condition; use 'while <cond> do'")
+			advance(p)
+		} else {
+			consume(p, .KwDo, "Expected 'do' after while condition")
+		}
 		body := parse_suite_or_expr(p)
 		return ast.box_st_expr(ast.StWhile{Cond = cond, Body = body}, p.arena)
 	}
@@ -1414,12 +1438,23 @@ is_for_paren_clauses_ahead :: proc(p: ^Parser) -> bool {
 }
 
 parse_if_expr :: proc(p: ^Parser) -> ^ast.StExpr {
+	had_lparen := check(p, .LParen)
+	saved_no_colon := p.disallow_colon_arg
+	p.disallow_colon_arg = true
 	cond := parse_st_expr(p)
+	p.disallow_colon_arg = saved_no_colon
 	then_br: ^ast.StExpr = nil
 	if match(p, .KwThen) {
 		then_br = parse_suite_or_expr(p)
-	} else {
+	} else if check(p, .Colon) {
+		syntax_error(p, "Expected 'then' after 'if' condition; use 'if <cond> then'")
+		advance(p)
+		then_br = parse_suite_or_expr(p)
+	} else if had_lparen {
 		// Also accept parenthesized `if (cond) expr`
+		then_br = parse_suite_or_expr(p)
+	} else {
+		consume(p, .KwThen, "Expected 'then' after 'if' condition")
 		then_br = parse_suite_or_expr(p)
 	}
 	else_br: ^ast.StExpr = nil
@@ -1834,6 +1869,10 @@ parse_st_pow :: proc(p: ^Parser) -> ^ast.StExpr {
 }
 
 parse_call_arguments :: proc(p: ^Parser, callee: ^ast.StExpr, targs: []^ast.StType) -> ^ast.StExpr {
+	saved_no_colon := p.disallow_colon_arg
+	p.disallow_colon_arg = false
+	defer p.disallow_colon_arg = saved_no_colon
+
 	args := make([dynamic]^ast.StExpr, 0, p.arena)
 	arg_names := make([dynamic]string, 0, p.arena)
 	has_named := false
@@ -1924,7 +1963,7 @@ parse_st_postfix :: proc(p: ^Parser) -> ^ast.StExpr {
 			consume(p, .RBracket, "Expected ']' after type arguments")
 			if match(p, .LParen) {
 				expr = parse_call_arguments(p, expr, targs[:])
-			} else if check(p, .Colon) && is_colon_arg_ahead(p) {
+			} else if !p.disallow_colon_arg && can_take_colon_arg(expr) && check(p, .Colon) && is_colon_arg_ahead(p) {
 				advance(p)
 				arg := parse_suite_or_expr(p)
 				args := make([]^ast.StExpr, 1, p.arena)
@@ -1933,7 +1972,7 @@ parse_st_postfix :: proc(p: ^Parser) -> ^ast.StExpr {
 			}
 		} else if match(p, .LParen) {
 			expr = parse_call_arguments(p, expr, nil)
-		} else if check(p, .Colon) && is_colon_arg_ahead(p) {
+		} else if !p.disallow_colon_arg && can_take_colon_arg(expr) && check(p, .Colon) && is_colon_arg_ahead(p) {
 			advance(p) // consume ':'
 			arg := parse_suite_or_expr(p)
 			args := make([]^ast.StExpr, 1, p.arena)
@@ -2081,8 +2120,14 @@ parse_st_primary :: proc(p: ^Parser) -> ^ast.StExpr {
 		}
 		return ast.box_st_expr(ast.StIdent{Name = tok_cur.lexeme}, p.arena)
 	case .LBrace:
+		saved_no_colon := p.disallow_colon_arg
+		p.disallow_colon_arg = false
+		defer p.disallow_colon_arg = saved_no_colon
 		return parse_stmt_block_until(p, .RBrace, "Expected '}' to close block expression")
 	case .LParen:
+		saved_no_colon := p.disallow_colon_arg
+		p.disallow_colon_arg = false
+		defer p.disallow_colon_arg = saved_no_colon
 		if match(p, .RParen) {
 			return ast.box_st_expr(ast.StBlock{Stmts = nil}, p.arena)
 		}
@@ -2145,6 +2190,15 @@ is_paren_lambda_ahead :: proc(p: ^Parser) -> bool {
 			return false
 		}
 		idx += 1
+	}
+	return false
+}
+
+can_take_colon_arg :: proc(expr: ^ast.StExpr) -> bool {
+	if expr == nil do return false
+	#partial switch _ in expr^ {
+	case ast.StIdent, ast.StMember, ast.StCall:
+		return true
 	}
 	return false
 }

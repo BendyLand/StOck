@@ -172,6 +172,12 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt, disca
 				continue
 			}
 
+			dline := s.Line if s.Line > 0 else current_src_pos.line
+			if s.Line <= 0 && s.Init != nil {
+				if ip, has_ip := ast.node_pos(s.Init); has_ip && ip.line > 0 {
+					dline = ip.line
+				}
+			}
 			if s.Type != nil {
 				check_type_assignable(c, fs, s.Type, s.Init, fmt.aprintf("declaration of '%s'", s.Name, allocator = c.arena))
 			}
@@ -180,7 +186,7 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt, disca
 			if !s.IsVar && !c.in_comptime_eval && c.eval_comptime_fn != nil {
 				if cidx, ok := c.eval_comptime_fn(c, fs, s.Init, false); ok {
 					st_emit(c, .PushConst, types.data(i64(cidx), nil))
-					slot := bind_local(fs, s.Name, false, false, inferred_tq, eff_type)
+					slot := bind_local(fs, s.Name, false, false, inferred_tq, eff_type, dline)
 					st_emit(c, .StoreLocal, types.data(i64(slot), nil))
 					if is_const_deeply_immutable(c, cidx) {
 						bind_comptime_local(fs, s.Name, cidx)
@@ -196,7 +202,7 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt, disca
 			if boxed {
 				st_emit(c, .MakeCell, nil)
 			}
-			slot := bind_local(fs, s.Name, s.IsVar, boxed, inferred_tq, eff_type)
+			slot := bind_local(fs, s.Name, s.IsVar, boxed, inferred_tq, eff_type, dline)
 			st_emit(c, .StoreLocal, types.data(i64(slot), nil))
 			if push_unit {
 				st_emit(c, .Push, types.data(nil, nil))
@@ -660,6 +666,11 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		st_emit(c, .Push, types.data(nil, nil))
 		return
 	}
+	saved_file := current_src_file
+	if fs != nil && fs.filepath != "" {
+		current_src_file = fs.filepath
+	}
+	defer current_src_file = saved_file
 	saved_pos := enter_node(expr)
 	defer current_src_pos = saved_pos
 	switch e in expr^ {
@@ -998,6 +1009,11 @@ emit_st_void_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 	if expr == nil {
 		return
 	}
+	saved_file := current_src_file
+	if fs != nil && fs.filepath != "" {
+		current_src_file = fs.filepath
+	}
+	defer current_src_file = saved_file
 	saved_pos := enter_node(expr)
 	defer current_src_pos = saved_pos
 
@@ -1285,7 +1301,11 @@ emit_ident_read :: proc(c: ^StCompiler, fs: ^FuncScope, name: string) {
 		st_emit(c, .Push, types.data(nil, nil))
 		return
 	}
-	compile_error(fs.filepath, "Compile error: undefined identifier '%s'", name)
+	if sug, has_sug := suggest_identifier_in_scope(c, fs, name); has_sug {
+		compile_error(fs.filepath, "Compile error: undefined identifier '%s'; did you mean '%s'?", name, sug)
+	} else {
+		compile_error(fs.filepath, "Compile error: undefined identifier '%s'", name)
+	}
 	st_emit(c, .Push, types.data(nil, nil))
 }
 
@@ -1333,7 +1353,11 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 				emit_top_func_eta(c, fs, q, md)
 				return
 			}
-			compile_error(fs.filepath, "Compile error: '%s' not found in package '%s'", m.Member, id.Name)
+			if sug, has_sug := suggest_member_in_package(c, fs.pkg_id, target_pkg, m.Member); has_sug {
+				compile_error(fs.filepath, "Compile error: '%s' not found in package '%s'; did you mean '%s'?", m.Member, id.Name, sug)
+			} else {
+				compile_error(fs.filepath, "Compile error: '%s' not found in package '%s'", m.Member, id.Name)
+			}
 			st_emit(c, .Push, types.data(nil, nil))
 			return
 		}
@@ -1771,7 +1795,11 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 			st_emit(c, .Push, types.data(nil, nil))
 			return
 		}
-		compile_error(fs.filepath, "Compile error: unknown function or constructor '%s'", name)
+		if sug, has_sug := suggest_identifier_in_scope(c, fs, name); has_sug {
+			compile_error(fs.filepath, "Compile error: unknown function or constructor '%s'; did you mean '%s'?", name, sug)
+		} else {
+			compile_error(fs.filepath, "Compile error: unknown function or constructor '%s'", name)
+		}
 		for arg in call.Args {
 			emit_st_expr(c, fs, arg)
 			st_emit(c, .Pop, nil)
@@ -1825,7 +1853,11 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 					st_emit(c, .CallValue, types.data(i64(len(call.Args)), nil))
 					return
 				}
-				compile_error(fs.filepath, "Compile error: unknown function or class '%s' in package '%s'", mem_callee.Member, id.Name)
+				if sug, has_sug := suggest_member_in_package(c, fs.pkg_id, target_pkg, mem_callee.Member); has_sug {
+					compile_error(fs.filepath, "Compile error: unknown function or class '%s' in package '%s'; did you mean '%s'?", mem_callee.Member, id.Name, sug)
+				} else {
+					compile_error(fs.filepath, "Compile error: unknown function or class '%s' in package '%s'", mem_callee.Member, id.Name)
+				}
 				for arg in call.Args {
 					emit_st_expr(c, fs, arg)
 					st_emit(c, .Pop, nil)
@@ -2034,7 +2066,8 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign, discard_res
 		name := t.Name
 		if b, ok := lookup_local(fs, name); ok {
 			if !b.is_var {
-				compile_error(fs.filepath, "Compile error: cannot reassign immutable 'val' '%s'", name)
+				note := fmt.tprintf("help: '%s' was declared as immutable 'val' at line %d; change 'val' to 'var' to allow reassignment", name, b.decl_line) if b.decl_line > 0 else fmt.tprintf("help: change 'val %s' to 'var %s' to allow reassignment", name, name)
+				compile_error_with_note(fs.filepath, note, "Compile error: cannot reassign immutable 'val' '%s'", name)
 			}
 			if b.static_type != nil && a.Op == "=" {
 				check_type_assignable(c, fs, b.static_type, a.Value, fmt.aprintf("assignment to '%s'", name, allocator = c.arena))
@@ -2117,7 +2150,11 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign, discard_res
 		}
 		if qvar, vd, ok := resolve_pkg_var(c, fs, name); ok {
 			if !vd.IsVar {
-				compile_error(fs.filepath, "Compile error: cannot reassign immutable 'val' '%s'", name)
+				compile_error_with_note(
+					fs.filepath,
+					fmt.tprintf("help: declare 'var %s' instead of 'val %s' to allow reassignment", name, name),
+					"Compile error: cannot reassign immutable 'val' '%s'", name,
+				)
 			}
 			gname := fmt.aprintf("topvar$%s", qvar, allocator = c.arena)
 			if a.Op == "=" {
@@ -2151,7 +2188,11 @@ emit_assign :: proc(c: ^StCompiler, fs: ^FuncScope, a: ast.StAssign, discard_res
 				check_pkg_visibility(c, fs, target_pkg, qvar, t.Member)
 				if vd_pkg, is_tv := c.top_vars[qvar]; is_tv {
 					if !vd_pkg.IsVar {
-						compile_error(fs.filepath, "Compile error: cannot reassign immutable 'val' '%s'", t.Member)
+						compile_error_with_note(
+							fs.filepath,
+							fmt.tprintf("help: declare 'var %s' instead of 'val %s' in package '%s' to allow reassignment", t.Member, t.Member, id.Name),
+							"Compile error: cannot reassign immutable 'val' '%s'", t.Member,
+						)
 					}
 					gname := fmt.aprintf("topvar$%s", qvar, allocator = c.arena)
 					if a.Op == "=" {
@@ -2760,8 +2801,21 @@ emit_resolved_args :: proc(
 	}
 
 	if !can_match_params(params, call.Args, call.ArgNames) {
-		compile_error(
+		sig_b := strings.builder_make(c.arena)
+		for p, pi in params {
+			if pi > 0 do strings.write_string(&sig_b, ", ")
+			strings.write_string(&sig_b, p.Name)
+			if p.Type != nil {
+				strings.write_string(&sig_b, ": ")
+				strings.write_string(&sig_b, format_st_type(p.Type, c.arena))
+			}
+			if p.Default != nil {
+				strings.write_string(&sig_b, " = ...")
+			}
+		}
+		compile_error_with_note(
 			caller_fs.filepath,
+			fmt.tprintf("help: expected parameters (%s)", strings.to_string(sig_b)),
 			"Compile error: invalid arguments in call to '%s' (got %d, expected up to %d)",
 			callee_name, len(call.Args), len(params),
 		)

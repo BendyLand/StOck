@@ -263,7 +263,10 @@ handle_map_invoke_method :: proc(
 		switch method_name {
 		case "apply":
 			v, found := map_get_opt(vm, m, args[0])
-			assert_msg(found, "Map key not found", vm, allocator)
+			if !found {
+				if comptime_abort(vm, "Map key not found") do return false
+				assert_msg(false, "Map key not found", vm, allocator)
+			}
 			push(vm, v)
 			return false
 		case "get":

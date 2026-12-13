@@ -78,6 +78,7 @@ collect_free_mentions :: proc(
 	bound: map[string]bool,
 	out: ^map[string]bool,
 	arena: mem.Allocator,
+	out_nodes: ^map[string]^ast.StExpr = nil,
 ) {
 	if expr == nil do return
 	switch e in expr^ {
@@ -85,49 +86,54 @@ collect_free_mentions :: proc(
 		return
 	case ast.StTupleExpr:
 		for el in e.Elems {
-			collect_free_mentions(el, bound, out, arena)
+			collect_free_mentions(el, bound, out, arena, out_nodes)
 		}
 	case ast.StRange:
-		collect_free_mentions(e.Start, bound, out, arena)
-		collect_free_mentions(e.End, bound, out, arena)
-		collect_free_mentions(e.Step, bound, out, arena)
+		collect_free_mentions(e.Start, bound, out, arena, out_nodes)
+		collect_free_mentions(e.End, bound, out, arena, out_nodes)
+		collect_free_mentions(e.Step, bound, out, arena, out_nodes)
 	case ast.StIdent:
 		if !bound[e.Name] {
 			out[e.Name] = true
+			if out_nodes != nil {
+				if _, exists := out_nodes[e.Name]; !exists {
+					out_nodes[e.Name] = expr
+				}
+			}
 		}
 	case ast.StUnary:
-		collect_free_mentions(e.Operand, bound, out, arena)
+		collect_free_mentions(e.Operand, bound, out, arena, out_nodes)
 	case ast.StTry:
-		collect_free_mentions(e.Operand, bound, out, arena)
+		collect_free_mentions(e.Operand, bound, out, arena, out_nodes)
 	case ast.StBinary:
-		collect_free_mentions(e.Left, bound, out, arena)
-		collect_free_mentions(e.Right, bound, out, arena)
+		collect_free_mentions(e.Left, bound, out, arena, out_nodes)
+		collect_free_mentions(e.Right, bound, out, arena, out_nodes)
 	case ast.StAssign:
-		collect_free_mentions(e.Target, bound, out, arena)
-		collect_free_mentions(e.Value, bound, out, arena)
+		collect_free_mentions(e.Target, bound, out, arena, out_nodes)
+		collect_free_mentions(e.Value, bound, out, arena, out_nodes)
 	case ast.StMember:
-		collect_free_mentions(e.Object, bound, out, arena)
+		collect_free_mentions(e.Object, bound, out, arena, out_nodes)
 	case ast.StCall:
-		collect_free_mentions(e.Callee, bound, out, arena)
+		collect_free_mentions(e.Callee, bound, out, arena, out_nodes)
 		for arg in e.Args {
-			collect_free_mentions(arg, bound, out, arena)
+			collect_free_mentions(arg, bound, out, arena, out_nodes)
 		}
 	case ast.StNewArray:
-		collect_free_mentions(e.Size, bound, out, arena)
+		collect_free_mentions(e.Size, bound, out, arena, out_nodes)
 	case ast.StIf:
-		collect_free_mentions(e.Cond, bound, out, arena)
-		collect_free_mentions(e.ThenBranch, bound, out, arena)
-		collect_free_mentions(e.ElseBranch, bound, out, arena)
+		collect_free_mentions(e.Cond, bound, out, arena, out_nodes)
+		collect_free_mentions(e.ThenBranch, bound, out, arena, out_nodes)
+		collect_free_mentions(e.ElseBranch, bound, out, arena, out_nodes)
 	case ast.StWhile:
-		collect_free_mentions(e.Cond, bound, out, arena)
-		collect_free_mentions(e.Body, bound, out, arena)
+		collect_free_mentions(e.Cond, bound, out, arena, out_nodes)
+		collect_free_mentions(e.Body, bound, out, arena, out_nodes)
 	case ast.StFor:
 		inner := clone_bool_map(bound, arena)
 		for cl in e.Clauses {
 			if cl.Pattern != nil {
 				collect_pattern_free_mentions(cl.Pattern^, inner, out, arena)
 			}
-			collect_free_mentions(cl.Expr, inner, out, arena)
+			collect_free_mentions(cl.Expr, inner, out, arena, out_nodes)
 			if cl.VarName != "" {
 				inner[cl.VarName] = true
 			}
@@ -135,26 +141,26 @@ collect_free_mentions :: proc(
 				collect_pattern_bindings(cl.Pattern^, &inner)
 			}
 		}
-		collect_free_mentions(e.Body, inner, out, arena)
+		collect_free_mentions(e.Body, inner, out, arena, out_nodes)
 	case ast.StMatch:
-		collect_free_mentions(e.Scrutinee, bound, out, arena)
+		collect_free_mentions(e.Scrutinee, bound, out, arena, out_nodes)
 		for mc in e.Cases {
 			collect_pattern_free_mentions(mc.Pattern, bound, out, arena)
 			inner := clone_bool_map(bound, arena)
 			collect_pattern_bindings(mc.Pattern, &inner)
-			collect_free_mentions(mc.Guard, inner, out, arena)
-			collect_free_mentions(mc.Body, inner, out, arena)
+			collect_free_mentions(mc.Guard, inner, out, arena, out_nodes)
+			collect_free_mentions(mc.Body, inner, out, arena, out_nodes)
 		}
 	case ast.StLambda:
 		inner := clone_bool_map(bound, arena)
 		for p in e.Params {
 			inner[p] = true
 		}
-		collect_free_mentions(e.Body, inner, out, arena)
+		collect_free_mentions(e.Body, inner, out, arena, out_nodes)
 	case ast.StComptime:
-		collect_free_mentions(e.Body, bound, out, arena)
+		collect_free_mentions(e.Body, bound, out, arena, out_nodes)
 	case ast.StReturn:
-		collect_free_mentions(e.Value, bound, out, arena)
+		collect_free_mentions(e.Value, bound, out, arena, out_nodes)
 	case ast.StBlock:
 		inner := clone_bool_map(bound, arena)
 		for stmt in e.Stmts {
@@ -165,7 +171,7 @@ collect_free_mentions :: proc(
 		for stmt in e.Stmts {
 			switch s in stmt {
 			case ast.StValVarStmt:
-				collect_free_mentions(s.Init, inner, out, arena)
+				collect_free_mentions(s.Init, inner, out, arena, out_nodes)
 				if s.Pattern != nil {
 					collect_pattern_free_mentions(s.Pattern^, inner, out, arena)
 					collect_pattern_bindings(s.Pattern^, &inner)
@@ -175,15 +181,15 @@ collect_free_mentions :: proc(
 			case ast.StLocalDefStmt:
 				def_inner := clone_bool_map(inner, arena)
 				for p in s.Method.Params {
-					collect_free_mentions(p.Default, def_inner, out, arena)
+					collect_free_mentions(p.Default, def_inner, out, arena, out_nodes)
 					def_inner[p.Name] = true
 				}
-				collect_free_mentions(s.Method.Body, def_inner, out, arena)
+				collect_free_mentions(s.Method.Body, def_inner, out, arena, out_nodes)
 			case ast.StTypeAliasStmt:
 			case ast.StDeferStmt:
-				collect_free_mentions(s.Body, inner, out, arena)
+				collect_free_mentions(s.Body, inner, out, arena, out_nodes)
 			case ast.StExprStmt:
-				collect_free_mentions(s.Expr, inner, out, arena)
+				collect_free_mentions(s.Expr, inner, out, arena, out_nodes)
 			}
 		}
 	}

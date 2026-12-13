@@ -165,6 +165,7 @@ VM :: struct {
 	const_pool:            []heap.ConstEntry,
 	comptime_mode:         bool,
 	comptime_aborted:      bool,
+	comptime_abort_reason: string,
 	is_worker:             bool,
 	in_signal_handler:     bool,
 	comptime_step_limit:   int,

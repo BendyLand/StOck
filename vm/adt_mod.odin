@@ -22,8 +22,14 @@ eval_option_property :: proc(
 		return types.data(is_some, nil), true
 	case "isEmpty":
 		return types.data(!is_some, nil), true
-	case "get":
-		assert_msg(is_some, "Option.get on None", vm, allocator)
+	case "get", "unwrap":
+		if !is_some {
+			emsg := fmt.aprintf("Option.%s called on None", member, allocator = allocator)
+			if comptime_abort(vm, emsg) {
+				return types.Data{}, true
+			}
+			assert_msg(false, emsg, vm, allocator)
+		}
 		return payload, true
 	case "toList":
 		if is_some {
@@ -99,7 +105,11 @@ handle_option_invoke_method :: proc(
 			return false
 		}
 	}
-	fmt.eprintfln("Unknown Option method: %s/%d", method_name, arity)
+	emsg := fmt.aprintf("Unknown Option method: %s/%d", method_name, arity, allocator = allocator)
+	if comptime_abort(vm, emsg) {
+		return false
+	}
+	fmt.eprintln(emsg)
 	vm_fatal_exit(vm)
 }
 
@@ -117,10 +127,24 @@ eval_result_property :: proc(
 	case "isErr", "isFailure":
 		return types.data(!is_ok, nil), true
 	case "get", "unwrap":
-		assert_msg(is_ok, "Result.unwrap called on Err", vm, allocator)
+		if !is_ok {
+			p_str := format_data(vm, payload, allocator)
+			emsg := fmt.aprintf("Result.%s called on Err(%s)", member, p_str, allocator = allocator)
+			if comptime_abort(vm, emsg) {
+				return types.Data{}, true
+			}
+			assert_msg(false, emsg, vm, allocator)
+		}
 		return payload, true
 	case "unwrapErr":
-		assert_msg(!is_ok, "Result.unwrapErr called on Ok", vm, allocator)
+		if is_ok {
+			p_str := format_data(vm, payload, allocator)
+			emsg := fmt.aprintf("Result.unwrapErr called on Ok(%s)", p_str, allocator = allocator)
+			if comptime_abort(vm, emsg) {
+				return types.Data{}, true
+			}
+			assert_msg(false, emsg, vm, allocator)
+		}
 		return payload, true
 	case "toOption":
 		if is_ok {
@@ -211,7 +235,11 @@ handle_result_invoke_method :: proc(
 		return start_single_hoc(vm, .ResPassthrough, args[1 if is_ok else 0], payload, types.Data{}, allocator)
 	}
 
-	fmt.eprintfln("Unknown Result method: %s/%d", method_name, arity)
+	emsg := fmt.aprintf("Unknown Result method: %s/%d", method_name, arity, allocator = allocator)
+	if comptime_abort(vm, emsg) {
+		return false
+	}
+	fmt.eprintln(emsg)
 	vm_fatal_exit(vm)
 }
 

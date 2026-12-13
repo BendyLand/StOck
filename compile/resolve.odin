@@ -92,7 +92,15 @@ alloc_slot :: proc(fs: ^FuncScope) -> int {
 	return s
 }
 
-bind_local :: proc(fs: ^FuncScope, name: string, is_var: bool, boxed: bool, type_qkey: string = "", static_type: ^ast.StType = nil) -> int {
+bind_local :: proc(
+	fs: ^FuncScope,
+	name: string,
+	is_var: bool,
+	boxed: bool,
+	type_qkey: string = "",
+	static_type: ^ast.StType = nil,
+	decl_line: int = 0,
+) -> int {
 	slot := alloc_slot(fs)
 	fs.scopes[len(fs.scopes) - 1][name] = LocalBinding {
 		slot        = slot,
@@ -100,6 +108,7 @@ bind_local :: proc(fs: ^FuncScope, name: string, is_var: bool, boxed: bool, type
 		boxed       = boxed,
 		type_qkey   = type_qkey,
 		static_type = static_type,
+		decl_line   = decl_line if decl_line > 0 else current_src_pos.line,
 	}
 	return slot
 }
@@ -1596,5 +1605,123 @@ resolve_unapply_extractor :: proc(
 		}
 	}
 	return "", ast.StMethodDecl{}, false
+}
+
+// ============================================================================
+// Fuzzy `"did you mean '...'?"` Scope & Package Symbol Suggestions
+// ============================================================================
+
+append_qkey_short_if_visible :: proc(
+	c: ^StCompiler,
+	pkg_id: string,
+	visible_pkgs: map[string]bool,
+	qkey: string,
+	out: ^[dynamic]string,
+) {
+	if c.private_syms[qkey] && !strings.has_prefix(qkey, pkg_id) {
+		return
+	}
+	slash := strings.last_index_byte(qkey, '/')
+	owner_pkg := qkey[:slash] if slash >= 0 else ""
+	short_nm := qkey[slash + 1:] if slash >= 0 else qkey
+	if owner_pkg == pkg_id || visible_pkgs[owner_pkg] {
+		append(out, short_nm)
+	}
+}
+
+suggest_identifier_in_scope :: proc(c: ^StCompiler, fs: ^FuncScope, target: string) -> (string, bool) {
+	if fs == nil || len(target) <= 2 do return "", false
+	cands := make([dynamic]string, 0, 64, c.arena)
+
+	for sc in fs.scopes {
+		for k in sc do append(&cands, k)
+	}
+	for lsc in fs.local_defs {
+		for k in lsc do append(&cands, k)
+	}
+	for csc in fs.comptime_locals {
+		for k in csc do append(&cands, k)
+	}
+	for k in fs.upvalues {
+		append(&cands, k)
+	}
+
+	if fs.has_this {
+		if fs.enclosing_class != "" {
+			if cls, ok := c.classes[fs.enclosing_class]; ok {
+				for p in cls.Params do append(&cands, p.Name)
+				for f in cls.Fields do append(&cands, f.Name)
+				for m in cls.Methods do append(&cands, m.Name)
+			}
+		}
+		if fs.enclosing_object != "" {
+			if obj, ok := c.objects[fs.enclosing_object]; ok {
+				for f in obj.Fields do append(&cands, f.Name)
+				for m in obj.Methods do append(&cands, m.Name)
+			}
+		}
+		if fs.enclosing_enum != "" {
+			if en, ok := c.enum_decls[fs.enclosing_enum]; ok {
+				for ec in en.Cases do append(&cands, ec.Name)
+				for f in en.Fields do append(&cands, f.Name)
+				for m in en.Methods do append(&cands, m.Name)
+			}
+		}
+	}
+
+	visible_pkgs := make(map[string]bool, allocator = c.arena)
+	visible_pkgs[fs.pkg_id] = true
+	if fs.file_imports != nil {
+		for up in fs.file_imports.using_pkgs do visible_pkgs[up] = true
+		for alias in fs.file_imports.aliases do append(&cands, alias)
+		for local_nm in fs.file_imports.selective_syms do append(&cands, local_nm)
+		for local_nm in fs.file_imports.selective_members do append(&cands, local_nm)
+		for uo in fs.file_imports.using_owners {
+			if emap, is_en := c.enums[uo]; is_en {
+				for ec_nm in emap do append(&cands, ec_nm)
+			}
+			if obj, is_ob := c.objects[uo]; is_ob {
+				for f in obj.Fields {
+					if !f.IsPrivate do append(&cands, f.Name)
+				}
+				for m in obj.Methods {
+					if !m.IsPrivate do append(&cands, m.Name)
+				}
+			}
+		}
+	}
+
+	for q in c.top_vars do append_qkey_short_if_visible(c, fs.pkg_id, visible_pkgs, q, &cands)
+	for q in c.top_funcs do append_qkey_short_if_visible(c, fs.pkg_id, visible_pkgs, q, &cands)
+	for q in c.classes do append_qkey_short_if_visible(c, fs.pkg_id, visible_pkgs, q, &cands)
+	for q in c.objects do append_qkey_short_if_visible(c, fs.pkg_id, visible_pkgs, q, &cands)
+	for q in c.enums do append_qkey_short_if_visible(c, fs.pkg_id, visible_pkgs, q, &cands)
+
+	prelude := []string{
+		"println", "print", "printf", "eprintln", "eprint", "eprintf", "readLine", "assert",
+		"Some", "None", "Ok", "Err", "Option", "Result", "List", "Array", "ArrayBuffer",
+		"Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet", "Iterator",
+		"View", "Ordering", "Bytes", "StringBuilder", "Regex", "Path", "Fs", "Sys",
+		"Process", "Time", "DateTime", "Duration", "Math", "Json", "Csv", "Toml",
+		"Base64", "Url", "Cli", "Args", "Net", "Http", "Crypto", "Task", "Future",
+		"Channel", "Poll", "Mutex", "AtomicInt", "Signal", "Ffi", "StdIn", "StdOut",
+		"StdErr", "Console", "ULong",
+	}
+	for p in prelude do append(&cands, p)
+
+	return best_fuzzy_suggestion(target, cands[:])
+}
+
+suggest_member_in_package :: proc(c: ^StCompiler, caller_pkg: string, target_pkg: string, target: string) -> (string, bool) {
+	if len(target) <= 2 do return "", false
+	cands := make([dynamic]string, 0, 32, c.arena)
+	vis := make(map[string]bool, allocator = c.arena)
+	vis[target_pkg] = true
+	for q in c.top_vars do append_qkey_short_if_visible(c, caller_pkg, vis, q, &cands)
+	for q in c.top_funcs do append_qkey_short_if_visible(c, caller_pkg, vis, q, &cands)
+	for q in c.classes do append_qkey_short_if_visible(c, caller_pkg, vis, q, &cands)
+	for q in c.objects do append_qkey_short_if_visible(c, caller_pkg, vis, q, &cands)
+	for q in c.enums do append_qkey_short_if_visible(c, caller_pkg, vis, q, &cands)
+	return best_fuzzy_suggestion(target, cands[:])
 }
 

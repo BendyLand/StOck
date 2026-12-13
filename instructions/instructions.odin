@@ -9,8 +9,10 @@ import "../ops"
 import "../types"
 
 Instruction :: struct {
-	opcode:  ops.OpCode,
-	operand: Maybe(types.Data),
+	opcode:   ops.OpCode,
+	operand:  Maybe(types.Data),
+	src_file: string,
+	src_line: int,
 }
 
 LabeledInstruction :: union {
@@ -18,11 +20,19 @@ LabeledInstruction :: union {
 	string,
 }
 
-instruction :: proc(code: ops.OpCode, val: Maybe(types.Data), arena: mem.Allocator) -> ^LabeledInstruction {
+instruction :: proc(
+	code: ops.OpCode,
+	val: Maybe(types.Data),
+	arena: mem.Allocator,
+	src_file: string = "",
+	src_line: int = 0,
+) -> ^LabeledInstruction {
 	res := new(LabeledInstruction, arena)
 	inst := new(Instruction, arena)
 	inst.opcode = code
 	inst.operand = val
+	inst.src_file = src_file
+	inst.src_line = src_line
 	res^ = inst
 	return res
 }
@@ -102,6 +112,8 @@ resolve_labels_checked :: proc(
 					patched := new(Instruction, arena)
 					patched.opcode = instr.opcode
 					patched.operand = types.data(i64(val), nil)
+					patched.src_file = instr.src_file
+					patched.src_line = instr.src_line
 					resolved[i] = patched
 					if instr.opcode == .MakeClosure {
 						pc_to_closure_lbl[val] = label_name

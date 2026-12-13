@@ -22,13 +22,21 @@ lex_error :: proc(filepath: string, line, col: int, msg: string, byte_offset: in
 	} else {
 		fmt.eprintfln("%s:%d: %s", filepath, line, msg)
 	}
-	print_source_excerpt(filepath, line, col)
+	print_source_excerpt(filepath, line, col, byte_offset, byte_len)
 	os.exit(1)
 }
 
-// Best-effort excerpt of `filepath` at `line`, with a caret under `col` (1-based).
+// Best-effort excerpt of `filepath` at `line`, with a caret (or multi-character `^^^` underline)
+// under `col` (1-based) and an optional secondary `= help:` / `= note:` line.
 // Leading indentation counts tabs as 4 columns, matching the lexer's column numbering.
-print_source_excerpt :: proc(filepath: string, line: int, col: int) {
+print_source_excerpt :: proc(
+	filepath: string,
+	line: int,
+	col: int,
+	byte_offset: int = -1,
+	byte_len: int = 0,
+	note: string = "",
+) {
 	if filepath == "" || filepath == "<input>" || line <= 0 {
 		return
 	}
@@ -66,11 +74,24 @@ print_source_excerpt :: proc(filepath: string, line: int, col: int) {
 		return
 	}
 	gutter := fmt.tprintf("%d", line)
+	pad := strings.repeat(" ", len(gutter), context.temp_allocator)
 	fmt.eprintfln(" %s | %s", gutter, text)
 	if col > 0 {
-		pad := strings.repeat(" ", len(gutter), context.temp_allocator)
-		caret_pad := strings.repeat(" ", min(col - 1, len(text)), context.temp_allocator)
-		fmt.eprintfln(" %s | %s^", pad, caret_pad)
+		caret_start := min(col - 1, len(text))
+		max_avail := max(1, len(text) - caret_start)
+		span_cols := 1
+		if byte_offset >= start && byte_offset < end && byte_len > 1 {
+			span_end := min(byte_offset + byte_len, end)
+			span_cols = clamp(utf8.rune_count_in_string(src[byte_offset:span_end]), 1, max_avail)
+		} else if byte_len > 1 {
+			span_cols = clamp(byte_len, 1, max_avail)
+		}
+		caret_pad := strings.repeat(" ", caret_start, context.temp_allocator)
+		carets := strings.repeat("^", span_cols, context.temp_allocator)
+		fmt.eprintfln(" %s | %s%s", pad, caret_pad, carets)
+	}
+	if len(note) > 0 {
+		fmt.eprintfln(" %s = %s", pad, note)
 	}
 }
 
@@ -757,7 +778,7 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 			if peek(source, i) == '"' && peek(source, i + 1) == '"' {
 				i += 2
 				col += 2
-				str_val := lex_raw_triple_string(source, &i, &line, &col, arena, filepath)
+				str_val := lex_raw_triple_string(source, &i, &line, &col, start_col, tok_start, arena, filepath)
 				append(tokens, Token{kind = .StringLit, lexeme = str_val, line = line, col = start_col, byte_offset = tok_start, byte_len = i - tok_start})
 			} else {
 				str_val := lex_string_literal(source, &i, &line, &col, arena, start_col)
@@ -1020,6 +1041,8 @@ lex_raw_triple_string :: proc(
 	i: ^int,
 	line: ^int,
 	col: ^int,
+	start_col: int,
+	start_byte: int,
 	arena: mem.Allocator,
 	filepath: string,
 ) -> string {
@@ -1049,7 +1072,7 @@ lex_raw_triple_string :: proc(
 		}
 		strings.write_byte(&b, ch)
 	}
-	lex_error(filepath, start_line, 0, "Unterminated triple-quoted string literal (missing closing \"\"\")")
+	lex_error(filepath, start_line, max(start_col, 1), "Unterminated triple-quoted string literal (missing closing \"\"\")", start_byte, 3)
 	return strings.to_string(b)
 }
 
@@ -1058,8 +1081,10 @@ scan_interpolation_expr :: proc(
 	i: ^int,
 	line: ^int,
 	col: ^int,
+	open_col: int,
+	open_byte: int,
 	filepath: string,
-) -> string {
+) -> (string, bool) {
 	start_line := line^
 	expr_start := i^
 	brace_depth := 1
@@ -1128,9 +1153,11 @@ scan_interpolation_expr :: proc(
 							continue
 						}
 						if peek(source, i^ + 1) == '{' {
+							nested_col := col^
+							nested_byte := i^
 							i^ += 2
 							col^ += 2
-							_ = scan_interpolation_expr(source, i, line, col, filepath)
+							_, _ = scan_interpolation_expr(source, i, line, col, nested_col, nested_byte, filepath)
 							continue
 						}
 					}
@@ -1145,7 +1172,7 @@ scan_interpolation_expr :: proc(
 			}
 			i^ += 1
 			col^ += 1
-			for i^ < len(source) && source[i^] != '"' {
+			for i^ < len(source) && source[i^] != '"' && source[i^] != '\n' {
 				if source[i^] == '\\' {
 					i^ += 2
 					col^ += 2
@@ -1158,15 +1185,13 @@ scan_interpolation_expr :: proc(
 						continue
 					}
 					if peek(source, i^ + 1) == '{' {
+						nested_col := col^
+						nested_byte := i^
 						i^ += 2
 						col^ += 2
-						_ = scan_interpolation_expr(source, i, line, col, filepath)
+						_, _ = scan_interpolation_expr(source, i, line, col, nested_col, nested_byte, filepath)
 						continue
 					}
-				}
-				if source[i^] == '\n' {
-					line^ += 1
-					col^ = 0
 				}
 				i^ += 1
 				col^ += 1
@@ -1189,7 +1214,7 @@ scan_interpolation_expr :: proc(
 				res := source[expr_start:i^]
 				i^ += 1 // consume closing '}'
 				col^ += 1
-				return res
+				return res, true
 			}
 			i^ += 1
 			col^ += 1
@@ -1205,8 +1230,8 @@ scan_interpolation_expr :: proc(
 		col^ += 1
 	}
 
-	lex_error(filepath, start_line, 0, "Unterminated '${...}' in string interpolation (missing '}')")
-	return source[expr_start:i^]
+	lex_error(filepath, start_line, max(open_col, 1), "Unterminated '${...}' in string interpolation (missing '}')", open_byte, 2)
+	return source[expr_start:i^], false
 }
 
 lex_interpolated_string :: proc(
@@ -1224,6 +1249,7 @@ lex_interpolated_string :: proc(
 	append(tokens, Token{kind = .LParen, lexeme = "(", line = line^, col = start_col})
 	lit := strings.builder_make(arena)
 	part_count := 0
+	reported_unclosed_interp := false
 
 	flush_lit :: proc(
 		lit: ^strings.Builder,
@@ -1288,14 +1314,20 @@ lex_interpolated_string :: proc(
 			}
 			if peek(source, i^) == '{' {
 				flush_lit(&lit, &part_count, line^, col^, arena, tokens)
-				if part_count > 0 {
-					append(tokens, Token{kind = .Plus, lexeme = "+", line = line^, col = col^})
-				}
+				open_interp_col := max(col^ - 1, 1)
+				open_interp_byte := max(i^ - 1, 0)
 				i^ += 1 // skip '{'
 				col^ += 1
 				expr_byte_start := i^
 				expr_line, expr_col := line^, col^
-				inner_src := scan_interpolation_expr(source, i, line, col, filepath)
+				inner_src, interp_closed := scan_interpolation_expr(source, i, line, col, open_interp_col, open_interp_byte, filepath)
+				if !interp_closed {
+					reported_unclosed_interp = true
+					break
+				}
+				if part_count > 0 {
+					append(tokens, Token{kind = .Plus, lexeme = "+", line = line^, col = col^})
+				}
 
 				append(tokens, Token{kind = .Ident, lexeme = "__str", line = line^, col = col^})
 				append(tokens, Token{kind = .LParen, lexeme = "(", line = line^, col = col^})
@@ -1346,7 +1378,9 @@ lex_interpolated_string :: proc(
 		}
 		strings.write_byte(&lit, ch)
 	}
-	lex_error(filepath, start_line, start_col, "Unterminated interpolated string")
+	if !reported_unclosed_interp {
+		lex_error(filepath, start_line, start_col, "Unterminated interpolated string")
+	}
 	flush_lit(&lit, &part_count, line^, col^, arena, tokens)
 	if part_count == 0 {
 		append(tokens, Token{kind = .StringLit, lexeme = "", line = line^, col = col^})

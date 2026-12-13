@@ -351,8 +351,12 @@ eval_bytes_property :: proc(
 	return types.Data{}, false
 }
 
-check_bytes_span :: proc(b: ^heap.Bytes, offset: int, width: int, vm: ^VM, allocator: mem.Allocator) {
-	assert_msg(offset >= 0 && offset + width <= len(b), "Bytes binary read/write out of bounds", vm, allocator)
+check_bytes_span :: proc(b: ^heap.Bytes, offset: int, width: int, vm: ^VM, allocator: mem.Allocator) -> bool {
+	if offset < 0 || offset + width > len(b) {
+		if comptime_abort(vm, "Bytes binary read/write out of bounds") do return false
+		assert_msg(false, "Bytes binary read/write out of bounds", vm, allocator)
+	}
+	return true
 }
 
 read_u16_le :: proc(raw: []u8) -> u16 {
@@ -453,7 +457,10 @@ handle_bytes_invoke_method :: proc(
 		switch method_name {
 		case "apply", "get":
 			idx := int(utils.to_int(args[0].value))
-			assert_msg(idx >= 0 && idx < len(b), "Bytes index out of bounds", vm, allocator)
+			if idx < 0 || idx >= len(b) {
+				if comptime_abort(vm, "Bytes index out of bounds") do return false
+				assert_msg(false, "Bytes index out of bounds", vm, allocator)
+			}
 			push(vm, types.data(i64(b[idx]), nil))
 			return false
 		case "contains":
@@ -512,82 +519,82 @@ handle_bytes_invoke_method :: proc(
 			return false
 		case "readU8":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 1, vm, allocator)
+			if !check_bytes_span(b, off, 1, vm, allocator) do return false
 			push(vm, types.data(i64(b[off]), nil))
 			return false
 		case "readI8":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 1, vm, allocator)
+			if !check_bytes_span(b, off, 1, vm, allocator) do return false
 			push(vm, types.data(i64(transmute(i8)b[off]), nil))
 			return false
 		case "readU16LE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 2, vm, allocator)
+			if !check_bytes_span(b, off, 2, vm, allocator) do return false
 			push(vm, types.data(i64(read_u16_le(b[off : off + 2])), nil))
 			return false
 		case "readU16BE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 2, vm, allocator)
+			if !check_bytes_span(b, off, 2, vm, allocator) do return false
 			push(vm, types.data(i64(read_u16_be(b[off : off + 2])), nil))
 			return false
 		case "readI16LE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 2, vm, allocator)
+			if !check_bytes_span(b, off, 2, vm, allocator) do return false
 			push(vm, types.data(i64(transmute(i16)read_u16_le(b[off : off + 2])), nil))
 			return false
 		case "readI16BE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 2, vm, allocator)
+			if !check_bytes_span(b, off, 2, vm, allocator) do return false
 			push(vm, types.data(i64(transmute(i16)read_u16_be(b[off : off + 2])), nil))
 			return false
 		case "readU32LE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 4, vm, allocator)
+			if !check_bytes_span(b, off, 4, vm, allocator) do return false
 			push(vm, types.data(i64(read_u32_le(b[off : off + 4])), nil))
 			return false
 		case "readU32BE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 4, vm, allocator)
+			if !check_bytes_span(b, off, 4, vm, allocator) do return false
 			push(vm, types.data(i64(read_u32_be(b[off : off + 4])), nil))
 			return false
 		case "readI32LE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 4, vm, allocator)
+			if !check_bytes_span(b, off, 4, vm, allocator) do return false
 			push(vm, types.data(i64(transmute(i32)read_u32_le(b[off : off + 4])), nil))
 			return false
 		case "readI32BE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 4, vm, allocator)
+			if !check_bytes_span(b, off, 4, vm, allocator) do return false
 			push(vm, types.data(i64(transmute(i32)read_u32_be(b[off : off + 4])), nil))
 			return false
 		case "readI64LE", "readU64LE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 8, vm, allocator)
+			if !check_bytes_span(b, off, 8, vm, allocator) do return false
 			push(vm, types.data(transmute(i64)read_u64_le(b[off : off + 8]), nil))
 			return false
 		case "readI64BE", "readU64BE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 8, vm, allocator)
+			if !check_bytes_span(b, off, 8, vm, allocator) do return false
 			push(vm, types.data(transmute(i64)read_u64_be(b[off : off + 8]), nil))
 			return false
 		case "readF32LE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 4, vm, allocator)
+			if !check_bytes_span(b, off, 4, vm, allocator) do return false
 			push(vm, types.data(f64(transmute(f32)read_u32_le(b[off : off + 4])), nil))
 			return false
 		case "readF32BE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 4, vm, allocator)
+			if !check_bytes_span(b, off, 4, vm, allocator) do return false
 			push(vm, types.data(f64(transmute(f32)read_u32_be(b[off : off + 4])), nil))
 			return false
 		case "readF64LE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 8, vm, allocator)
+			if !check_bytes_span(b, off, 8, vm, allocator) do return false
 			push(vm, types.data(transmute(f64)read_u64_le(b[off : off + 8]), nil))
 			return false
 		case "readF64BE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 8, vm, allocator)
+			if !check_bytes_span(b, off, 8, vm, allocator) do return false
 			push(vm, types.data(transmute(f64)read_u64_be(b[off : off + 8]), nil))
 			return false
 		}
@@ -598,72 +605,75 @@ handle_bytes_invoke_method :: proc(
 		case "slice":
 			start_i := int(utils.to_int(args[0].value))
 			end_i := int(utils.to_int(args[1].value))
-			assert_msg(start_i >= 0 && end_i >= start_i && end_i <= len(b), "Bytes.slice out of bounds", vm, allocator)
+			if start_i < 0 || end_i < start_i || end_i > len(b) {
+				if comptime_abort(vm, "Bytes.slice out of bounds") do return false
+				assert_msg(false, "Bytes.slice out of bounds", vm, allocator)
+			}
 			push(vm, make_bytes_from_slice(vm, b[start_i:end_i]))
 			return false
 		case "writeU8", "writeI8", "set", "update":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 1, vm, allocator)
+			if !check_bytes_span(b, off, 1, vm, allocator) do return false
 			b[off] = coerce_byte_val(args[1])
 			push(vm, types.data(nil, nil))
 			return false
 		case "writeU16LE", "writeI16LE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 2, vm, allocator)
+			if !check_bytes_span(b, off, 2, vm, allocator) do return false
 			write_u16_le(b[off : off + 2], u16(utils.to_int(args[1].value) & 0xFFFF))
 			push(vm, types.data(nil, nil))
 			return false
 		case "writeU16BE", "writeI16BE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 2, vm, allocator)
+			if !check_bytes_span(b, off, 2, vm, allocator) do return false
 			write_u16_be(b[off : off + 2], u16(utils.to_int(args[1].value) & 0xFFFF))
 			push(vm, types.data(nil, nil))
 			return false
 		case "writeU32LE", "writeI32LE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 4, vm, allocator)
+			if !check_bytes_span(b, off, 4, vm, allocator) do return false
 			write_u32_le(b[off : off + 4], u32(transmute(u64)utils.to_int(args[1].value) & 0xFFFFFFFF))
 			push(vm, types.data(nil, nil))
 			return false
 		case "writeU32BE", "writeI32BE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 4, vm, allocator)
+			if !check_bytes_span(b, off, 4, vm, allocator) do return false
 			write_u32_be(b[off : off + 4], u32(transmute(u64)utils.to_int(args[1].value) & 0xFFFFFFFF))
 			push(vm, types.data(nil, nil))
 			return false
 		case "writeI64LE", "writeU64LE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 8, vm, allocator)
+			if !check_bytes_span(b, off, 8, vm, allocator) do return false
 			write_u64_le(b[off : off + 8], transmute(u64)utils.to_int(args[1].value))
 			push(vm, types.data(nil, nil))
 			return false
 		case "writeI64BE", "writeU64BE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 8, vm, allocator)
+			if !check_bytes_span(b, off, 8, vm, allocator) do return false
 			write_u64_be(b[off : off + 8], transmute(u64)utils.to_int(args[1].value))
 			push(vm, types.data(nil, nil))
 			return false
 		case "writeF32LE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 4, vm, allocator)
+			if !check_bytes_span(b, off, 4, vm, allocator) do return false
 			write_u32_le(b[off : off + 4], transmute(u32)f32(to_math_f64(args[1])))
 			push(vm, types.data(nil, nil))
 			return false
 		case "writeF32BE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 4, vm, allocator)
+			if !check_bytes_span(b, off, 4, vm, allocator) do return false
 			write_u32_be(b[off : off + 4], transmute(u32)f32(to_math_f64(args[1])))
 			push(vm, types.data(nil, nil))
 			return false
 		case "writeF64LE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 8, vm, allocator)
+			if !check_bytes_span(b, off, 8, vm, allocator) do return false
 			write_u64_le(b[off : off + 8], transmute(u64)to_math_f64(args[1]))
 			push(vm, types.data(nil, nil))
 			return false
 		case "writeF64BE":
 			off := int(utils.to_int(args[0].value))
-			check_bytes_span(b, off, 8, vm, allocator)
+			if !check_bytes_span(b, off, 8, vm, allocator) do return false
 			write_u64_be(b[off : off + 8], transmute(u64)to_math_f64(args[1]))
 			push(vm, types.data(nil, nil))
 			return false
@@ -842,13 +852,19 @@ handle_ulong_module_invoke :: proc(
 		case "divide", "div":
 			ua := transmute(u64)utils.to_int(args[0].value)
 			ub := transmute(u64)utils.to_int(args[1].value)
-			assert_msg(ub != 0, "ULong division by zero", vm, allocator)
+			if ub == 0 {
+				if comptime_abort(vm, "ULong division by zero") do return false
+				assert_msg(false, "ULong division by zero", vm, allocator)
+			}
 			push(vm, types.data(transmute(i64)(ua / ub), nil))
 			return false
 		case "remainder", "rem", "mod":
 			ua := transmute(u64)utils.to_int(args[0].value)
 			ub := transmute(u64)utils.to_int(args[1].value)
-			assert_msg(ub != 0, "ULong remainder by zero", vm, allocator)
+			if ub == 0 {
+				if comptime_abort(vm, "ULong remainder by zero") do return false
+				assert_msg(false, "ULong remainder by zero", vm, allocator)
+			}
 			push(vm, types.data(transmute(i64)(ua % ub), nil))
 			return false
 		case "toString":

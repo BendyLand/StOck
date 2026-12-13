@@ -273,31 +273,33 @@ has_nonlocal_exit :: proc(expr: ^ast.StExpr, in_loop: bool = false) -> bool {
 	return false
 }
 
-check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) -> (map[string]int, string, bool) {
+check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) -> (map[string]int, string, ^ast.StExpr, bool) {
 	if has_nonlocal_exit(expr) {
-		return nil, "performs early return from enclosing function", false
+		return nil, "performs early return from enclosing function", expr, false
 	}
 	mentions := make(map[string]bool, allocator = c.arena)
+	mention_nodes := make(map[string]^ast.StExpr, allocator = c.arena)
 	empty_bound := make(map[string]bool, allocator = c.arena)
-	collect_free_mentions(expr, empty_bound, &mentions, c.arena)
+	collect_free_mentions(expr, empty_bound, &mentions, c.arena, &mention_nodes)
 
 	if has_external_mutation(expr, empty_bound, c.arena) {
-		return nil, "mutates outer state", false
+		return nil, "mutates outer state", expr, false
 	}
 	if uses_mutable_pkg_var(c, fs, expr) {
-		return nil, "references runtime mutable package state", false
+		return nil, "references runtime mutable package state", expr, false
 	}
 
 	captured_consts := make(map[string]int, allocator = c.arena)
 
 	for name in mentions {
+		mnode := mention_nodes[name] if mention_nodes[name] != nil else expr
 		switch name {
 		case "println", "print", "printf", "eprintln", "eprint", "eprintf", "readLine",
 		     "StdIn", "StdOut", "StdErr", "Console", "Fs", "Process", "Net", "Http",
 		     "Task", "Future", "Channel", "Mutex", "AtomicInt", "Poll", "Signal", "Ffi", "Assert",
 		     "assertEq", "assertNe", "assertApprox", "assertTrue", "assertFalse",
 		     "assertSome", "assertNone", "assertOk", "assertErr", "fail":
-			return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), false
+			return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), mnode, false
 		}
 		if name == "__str" || name == "Math" || name == "ULong" || name == "List" || name == "Array" || name == "Some" || name == "None" ||
 		   name == "Ok" || name == "Err" || name == "Result" || name == "IoError" || name == "NetError" ||
@@ -313,7 +315,7 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		}
 		if bowner, bmem, is_bm := resolve_imported_stdlib_member(fs, name); is_bm && !strings.has_prefix(bowner, "IO#") {
 			if bowner == "Math#Module" && (bmem == "random" || bmem == "randomInt" || bmem == "randomBetween" || bmem == "setSeed") {
-				return nil, fmt.aprintf("performs non-deterministic PRNG ('%s')", name, allocator = c.arena), false
+				return nil, fmt.aprintf("performs non-deterministic PRNG ('%s')", name, allocator = c.arena), mnode, false
 			}
 			continue
 		}
@@ -322,17 +324,17 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 				captured_consts[name] = cidx
 				continue
 			}
-			return nil, fmt.aprintf("depends on runtime binding '%s'", name, allocator = c.arena), false
+			return nil, fmt.aprintf("depends on runtime binding '%s'", name, allocator = c.arena), mnode, false
 		}
 		if _, is_uv := fs.upvalues[name]; is_uv {
-			return nil, fmt.aprintf("depends on runtime closure upvalue '%s'", name, allocator = c.arena), false
+			return nil, fmt.aprintf("depends on runtime closure upvalue '%s'", name, allocator = c.arena), mnode, false
 		}
 		if fs.has_this {
 			if name == "this" || owner_has_field(c, fs, name) {
-				return nil, fmt.aprintf("depends on runtime instance member '%s'", name, allocator = c.arena), false
+				return nil, fmt.aprintf("depends on runtime instance member '%s'", name, allocator = c.arena), mnode, false
 			}
 			if _, _, has_m := owner_find_method(c, fs, name); has_m {
-				return nil, fmt.aprintf("depends on runtime instance method '%s'", name, allocator = c.arena), false
+				return nil, fmt.aprintf("depends on runtime instance method '%s'", name, allocator = c.arena), mnode, false
 			}
 		}
 		if _, is_pkg := resolve_import_alias(c, fs, name); is_pkg {
@@ -340,10 +342,10 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		}
 		if qvar, vd, is_tv := resolve_pkg_var(c, fs, name); is_tv {
 			if vd.IsVar {
-				return nil, fmt.aprintf("depends on mutable variable '%s'", name, allocator = c.arena), false
+				return nil, fmt.aprintf("depends on mutable variable '%s'", name, allocator = c.arena), mnode, false
 			}
 			if _, has_ct := c.comptime_vars[qvar]; !has_ct {
-				return nil, fmt.aprintf("depends on runtime value '%s'", name, allocator = c.arena), false
+				return nil, fmt.aprintf("depends on runtime value '%s'", name, allocator = c.arena), mnode, false
 			}
 			continue
 		}
@@ -351,7 +353,7 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 			obj_decl := c.objects[qobj]
 			if len(obj_decl.Fields) > 0 {
 				if _, is_pure := c.pure_objects[qobj]; !is_pure {
-					return nil, fmt.aprintf("depends on stateful object '%s'", name, allocator = c.arena), false
+					return nil, fmt.aprintf("depends on stateful object '%s'", name, allocator = c.arena), mnode, false
 				}
 			}
 			continue
@@ -368,7 +370,7 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		if qowner, _, is_om := resolve_imported_obj_member(c, fs, name); is_om {
 			if obj_decl, ok := c.objects[qowner]; ok && len(obj_decl.Fields) > 0 {
 				if _, is_pure := c.pure_objects[qowner]; !is_pure {
-					return nil, fmt.aprintf("depends on stateful imported object '%s'", qowner, allocator = c.arena), false
+					return nil, fmt.aprintf("depends on stateful imported object '%s'", qowner, allocator = c.arena), mnode, false
 				}
 			}
 			continue
@@ -376,10 +378,10 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		if _, _, is_tf := resolve_pkg_func(c, fs, name); is_tf {
 			continue
 		}
-		return nil, fmt.aprintf("undefined or non-comptime identifier '%s'", name, allocator = c.arena), false
+		return nil, fmt.aprintf("undefined or non-comptime identifier '%s'", name, allocator = c.arena), mnode, false
 	}
 
-	return captured_consts, "", true
+	return captured_consts, "", expr, true
 }
 
 // Compiles `expr` into a temporary bytecode chunk, runs it on a fresh VM instance at
@@ -394,10 +396,19 @@ try_eval_comptime_expr :: proc(
 		return -1, false
 	}
 
-	captured_consts, reason, eligible := check_comptime_eligible(c, parent_fs, expr)
+	saved_pos := enter_node(expr)
+	defer current_src_pos = saved_pos
+
+	captured_consts, reason, blame_node, eligible := check_comptime_eligible(c, parent_fs, expr)
 	if !eligible {
 		if must_succeed {
-			compile_error(parent_fs.filepath, "Comptime evaluation error: %s", reason)
+			saved_blame := enter_node(blame_node)
+			defer current_src_pos = saved_blame
+			compile_error_with_note(
+				parent_fs.filepath,
+				"help: 'comptime' blocks run in a deterministic compile-time sandbox; move runtime I/O or mutable state access outside 'comptime'",
+				"Comptime evaluation error: %s", reason,
+			)
 		}
 		return -1, false
 	}
@@ -491,7 +502,11 @@ try_eval_comptime_expr :: proc(
 
 	if temp_vm.comptime_aborted || temp_vm.sp < 1 {
 		if must_succeed {
-			compile_error(parent_fs.filepath, "Comptime evaluation aborted (performed runtime I/O or exceeded step limit)")
+			if len(temp_vm.comptime_abort_reason) > 0 {
+				compile_error(parent_fs.filepath, "Comptime evaluation aborted: %s", temp_vm.comptime_abort_reason)
+			} else {
+				compile_error(parent_fs.filepath, "Comptime evaluation aborted (performed runtime I/O or exceeded step limit)")
+			}
 		}
 		return -1, false
 	}

@@ -24,18 +24,21 @@ handle_seq_property :: proc(vm: ^VM, elems: []types.Data, kind: SeqKind, member:
 		return types.data(n > 0, nil), true
 	case "head":
 		if n == 0 {
+			if comptime_abort(vm, "head on empty sequence") do return types.Data{}, true
 			fmt.eprintln("head on empty sequence")
 			vm_fatal_exit(vm)
 		}
 		return elems[0], true
 	case "last":
 		if n == 0 {
+			if comptime_abort(vm, "last on empty sequence") do return types.Data{}, true
 			fmt.eprintln("last on empty sequence")
 			vm_fatal_exit(vm)
 		}
 		return elems[n - 1], true
 	case "tail":
 		if n == 0 {
+			if comptime_abort(vm, "tail on empty sequence") do return types.Data{}, true
 			fmt.eprintln("tail on empty sequence")
 			vm_fatal_exit(vm)
 		}
@@ -56,6 +59,7 @@ handle_seq_property :: proc(vm: ^VM, elems: []types.Data, kind: SeqKind, member:
 		return alloc_some_variant(vm, elems[n - 1]) if n > 0 else alloc_none_variant(vm), true
 	case "init":
 		if n == 0 {
+			if comptime_abort(vm, "init on empty sequence") do return types.Data{}, true
 			fmt.eprintln("init on empty sequence")
 			vm_fatal_exit(vm)
 		}
@@ -93,7 +97,10 @@ invoke_seq_method :: proc(
 		switch method_name {
 		case "apply":
 			idx := int(utils.to_int(args[0].value))
-			assert_msg(idx >= 0 && idx < len(elems), "Sequence index out of bounds", vm, allocator)
+			if idx < 0 || idx >= len(elems) {
+				if comptime_abort(vm, "Sequence index out of bounds") do return types.Data{}, true
+				assert_msg(false, "Sequence index out of bounds", vm, allocator)
+			}
 			return elems[idx], true
 		case "contains":
 			for el in elems {
@@ -198,7 +205,10 @@ invoke_seq_method :: proc(
 			}
 			return types.data(nil, nil), true
 		case "reduce":
-			assert_msg(len(elems) > 0, "reduce on empty sequence", vm, allocator)
+			if len(elems) == 0 {
+				if comptime_abort(vm, "reduce on empty sequence") do return types.Data{}, true
+				assert_msg(false, "reduce on empty sequence", vm, allocator)
+			}
 			rm := gc_mark_root_point(vm)
 			defer gc_restore_roots(vm, rm)
 			acc := elems[0]
@@ -636,7 +646,10 @@ handle_array_buffer_invoke :: proc(
 			return false
 		case "removeAt", "remove":
 			idx := int(utils.to_int(args[0].value))
-			assert_msg(idx >= 0 && idx < len(ab.elems), "ArrayBuffer.removeAt out of bounds", vm, allocator)
+			if idx < 0 || idx >= len(ab.elems) {
+				if comptime_abort(vm, "ArrayBuffer.removeAt out of bounds") do return false
+				assert_msg(false, "ArrayBuffer.removeAt out of bounds", vm, allocator)
+			}
 			removed := ab.elems[idx]
 			ordered_remove(&ab.elems, idx)
 			push(vm, removed)
@@ -646,7 +659,10 @@ handle_array_buffer_invoke :: proc(
 
 	if arity == 2 && method_name == "insert" {
 		idx := int(utils.to_int(args[0].value))
-		assert_msg(idx >= 0 && idx <= len(ab.elems), "ArrayBuffer.insert out of bounds", vm, allocator)
+		if idx < 0 || idx > len(ab.elems) {
+			if comptime_abort(vm, "ArrayBuffer.insert out of bounds") do return false
+			assert_msg(false, "ArrayBuffer.insert out of bounds", vm, allocator)
+		}
 		inject_at(&ab.elems, idx, args[1])
 		push(vm, types.data(nil, nil))
 		return false

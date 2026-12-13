@@ -55,7 +55,13 @@ math_cbrt_f64 :: proc(x: f64) -> f64 {
 }
 
 math_floor_div :: proc(a, b: i64, vm: ^VM, allocator: mem.Allocator) -> i64 {
-	assert_msg(b != 0, "Math.floorDiv division by zero", vm, allocator)
+	if b == 0 {
+		if comptime_abort(vm, "Math.floorDiv division by zero") do return 0
+		assert_msg(false, "Math.floorDiv division by zero", vm, allocator)
+	}
+	if a == min(i64) && b == -1 {
+		return min(i64)
+	}
 	q := a / b
 	r := a % b
 	if r != 0 && ((a ~ b) < 0) {
@@ -65,7 +71,10 @@ math_floor_div :: proc(a, b: i64, vm: ^VM, allocator: mem.Allocator) -> i64 {
 }
 
 math_floor_mod :: proc(a, b: i64, vm: ^VM, allocator: mem.Allocator) -> i64 {
-	assert_msg(b != 0, "Math.floorMod division by zero", vm, allocator)
+	if b == 0 {
+		if comptime_abort(vm, "Math.floorMod division by zero") do return 0
+		assert_msg(false, "Math.floorMod division by zero", vm, allocator)
+	}
 	return a - math_floor_div(a, b, vm, allocator) * b
 }
 

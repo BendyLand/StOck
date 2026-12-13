@@ -155,13 +155,19 @@ eval_deque_property :: proc(
 	case "nonEmpty":
 		return types.data(dq.count > 0, nil), true
 	case "peekFront", "head", "front":
-		assert_msg(dq.count > 0, "Deque.peekFront on empty Deque", vm, allocator)
+		if dq.count <= 0 {
+			if comptime_abort(vm, "Deque.peekFront on empty Deque") do return types.Data{}, true
+			assert_msg(false, "Deque.peekFront on empty Deque", vm, allocator)
+		}
 		return deque_get(dq, 0), true
 	case "peekFrontOpt", "headOption", "frontOpt":
 		if dq.count == 0 do return alloc_none_variant(vm), true
 		return alloc_some_variant(vm, deque_get(dq, 0)), true
 	case "peekBack", "last", "back":
-		assert_msg(dq.count > 0, "Deque.peekBack on empty Deque", vm, allocator)
+		if dq.count <= 0 {
+			if comptime_abort(vm, "Deque.peekBack on empty Deque") do return types.Data{}, true
+			assert_msg(false, "Deque.peekBack on empty Deque", vm, allocator)
+		}
 		return deque_get(dq, dq.count - 1), true
 	case "peekBackOpt", "lastOption", "backOpt":
 		if dq.count == 0 do return alloc_none_variant(vm), true
@@ -252,7 +258,10 @@ handle_deque_invoke_method :: proc(
 			return false
 		case "apply", "get":
 			idx := int(utils.to_int(args[0].value))
-			assert_msg(idx >= 0 && idx < dq.count, "Deque index out of bounds", vm, allocator)
+			if idx < 0 || idx >= dq.count {
+				if comptime_abort(vm, "Deque index out of bounds") do return false
+				assert_msg(false, "Deque index out of bounds", vm, allocator)
+			}
 			push(vm, deque_get(dq, idx))
 			return false
 		case "rotate":
@@ -426,7 +435,10 @@ eval_priority_queue_property :: proc(
 	case "nonEmpty":
 		return types.data(len(pq.elems) > 0, nil), true
 	case "peek", "head":
-		assert_msg(len(pq.elems) > 0, "PriorityQueue.peek on empty queue", vm, allocator)
+		if len(pq.elems) == 0 {
+			if comptime_abort(vm, "PriorityQueue.peek on empty queue") do return types.Data{}, true
+			assert_msg(false, "PriorityQueue.peek on empty queue", vm, allocator)
+		}
 		return pq.elems[0], true
 	case "peekOpt", "headOption":
 		if len(pq.elems) == 0 do return alloc_none_variant(vm), true
@@ -468,7 +480,10 @@ handle_priority_queue_invoke :: proc(
 		}
 		switch method_name {
 		case "pop", "dequeue":
-			assert_msg(len(pq.elems) > 0, "PriorityQueue.pop on empty queue", vm, allocator)
+			if len(pq.elems) == 0 {
+				if comptime_abort(vm, "PriorityQueue.pop on empty queue") do return false
+				assert_msg(false, "PriorityQueue.pop on empty queue", vm, allocator)
+			}
 			v, _, ok := pq_pop(vm, pq, allocator)
 			if !ok do return false
 			push(vm, v)

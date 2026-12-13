@@ -253,68 +253,88 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 			vm.pc = pc_addr
 			return true
 		}
-		fmt.eprintfln("Struct %s does not define 'apply'", x.type_name)
+		emsg := fmt.aprintf("Struct %s does not define 'apply'", x.type_name, allocator = allocator)
+		if comptime_abort(vm, emsg) do return false
+		fmt.eprintln(emsg)
 		vm_fatal_exit(vm)
 	case ^heap.Array:
+		if arity != 1 && comptime_abort(vm, "Array indexing expects 1 argument") do return false
 		assert_msg(arity == 1, "Array indexing expects 1 argument", vm, allocator)
 		idx := int(utils.to_int(pop(vm, allocator).value))
 		_ = pop(vm, allocator)
 		if idx < 0 || idx >= len(x) {
-			fmt.eprintfln("Array index out of bounds: %d", idx)
+			emsg := fmt.aprintf("Array index out of bounds: %d", idx, allocator = allocator)
+			if comptime_abort(vm, emsg) do return false
+			fmt.eprintln(emsg)
 			vm_fatal_exit(vm)
 		}
 		push(vm, x[idx])
 		return false
 	case ^heap.List:
+		if arity != 1 && comptime_abort(vm, "List indexing expects 1 argument") do return false
 		assert_msg(arity == 1, "List indexing expects 1 argument", vm, allocator)
 		idx := int(utils.to_int(pop(vm, allocator).value))
 		_ = pop(vm, allocator)
 		if idx < 0 || idx >= len(x) {
-			fmt.eprintfln("List index out of bounds: %d", idx)
+			emsg := fmt.aprintf("List index out of bounds: %d", idx, allocator = allocator)
+			if comptime_abort(vm, emsg) do return false
+			fmt.eprintln(emsg)
 			vm_fatal_exit(vm)
 		}
 		push(vm, x[idx])
 		return false
 	case ^heap.Bytes:
+		if arity != 1 && comptime_abort(vm, "Bytes indexing expects 1 argument") do return false
 		assert_msg(arity == 1, "Bytes indexing expects 1 argument", vm, allocator)
 		idx := int(utils.to_int(pop(vm, allocator).value))
 		_ = pop(vm, allocator)
 		if idx < 0 || idx >= len(x) {
-			fmt.eprintfln("Bytes index out of bounds: %d", idx)
+			emsg := fmt.aprintf("Bytes index out of bounds: %d", idx, allocator = allocator)
+			if comptime_abort(vm, emsg) do return false
+			fmt.eprintln(emsg)
 			vm_fatal_exit(vm)
 		}
 		push(vm, types.data(i64(x[idx]), nil))
 		return false
 	case ^heap.ArrayBuffer:
+		if arity != 1 && comptime_abort(vm, "ArrayBuffer indexing expects 1 argument") do return false
 		assert_msg(arity == 1, "ArrayBuffer indexing expects 1 argument", vm, allocator)
 		idx := int(utils.to_int(pop(vm, allocator).value))
 		_ = pop(vm, allocator)
 		if idx < 0 || idx >= len(x.elems) {
-			fmt.eprintfln("ArrayBuffer index out of bounds: %d", idx)
+			emsg := fmt.aprintf("ArrayBuffer index out of bounds: %d", idx, allocator = allocator)
+			if comptime_abort(vm, emsg) do return false
+			fmt.eprintln(emsg)
 			vm_fatal_exit(vm)
 		}
 		push(vm, x.elems[idx])
 		return false
 	case ^heap.Map:
+		if arity != 1 && comptime_abort(vm, "Map lookup expects 1 key argument") do return false
 		assert_msg(arity == 1, "Map lookup expects 1 key argument", vm, allocator)
 		k := pop(vm, allocator)
 		_ = pop(vm, allocator)
 		val, found := map_get_opt(vm, x, k)
+		if !found && comptime_abort(vm, "Map key not found") do return false
 		assert_msg(found, "Map key not found", vm, allocator)
 		push(vm, val)
 		return false
 	case ^heap.Set:
+		if arity != 1 && comptime_abort(vm, "Set lookup expects 1 element argument") do return false
 		assert_msg(arity == 1, "Set lookup expects 1 element argument", vm, allocator)
 		el := pop(vm, allocator)
 		_ = pop(vm, allocator)
 		push(vm, types.data(set_contains(vm, x, el), nil))
 		return false
 	case ^heap.Deque:
+		if arity != 1 && comptime_abort(vm, "Deque indexing expects 1 argument") do return false
 		assert_msg(arity == 1, "Deque indexing expects 1 argument", vm, allocator)
 		idx := int(utils.to_int(pop(vm, allocator).value))
 		_ = pop(vm, allocator)
 		if idx < 0 || idx >= x.count {
-			fmt.eprintfln("Deque index out of bounds: %d", idx)
+			emsg := fmt.aprintf("Deque index out of bounds: %d", idx, allocator = allocator)
+			if comptime_abort(vm, emsg) do return false
+			fmt.eprintln(emsg)
 			vm_fatal_exit(vm)
 		}
 		push(vm, deque_get(x, idx))
@@ -590,7 +610,9 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 			return false
 		}
-		fmt.eprintfln("Unknown Variant member '%s' on Option", member)
+		emsg := fmt.aprintf("Unknown Variant member '%s' on Option", member, allocator = allocator)
+		if comptime_abort(vm, emsg) do return false
+		fmt.eprintln(emsg)
 		vm_fatal_exit(vm)
 	}
 	if types.is_unboxed_result(receiver.kind) {
@@ -604,7 +626,9 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			push(vm, rval)
 			return false
 		}
-		fmt.eprintfln("Unknown Result member '%s'", member)
+		emsg := fmt.aprintf("Unknown Result member '%s'", member, allocator = allocator)
+		if comptime_abort(vm, emsg) do return false
+		fmt.eprintln(emsg)
 		vm_fatal_exit(vm)
 	}
 	if conv, ok := convert_primitive_member(vm, receiver, member, allocator); ok {
@@ -652,7 +676,9 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			push(vm, sprop)
 			return false
 		}
-		fmt.eprintfln("Unknown String member: %s", member)
+		emsg := fmt.aprintf("Unknown String member: %s", member, allocator = allocator)
+		if comptime_abort(vm, emsg) do return false
+		fmt.eprintln(emsg)
 		vm_fatal_exit(vm)
 	}
 	if receiver.kind == types.ref {
@@ -855,7 +881,9 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 				return false
 			}
-			fmt.eprintfln("Unknown member '%s' on %s", member, x.type_name)
+			emsg := fmt.aprintf("Unknown member '%s' on %s", member, x.type_name, allocator = allocator)
+			if comptime_abort(vm, emsg) do return false
+			fmt.eprintln(emsg)
 			vm_fatal_exit(vm)
 		case ^heap.Variant:
 			if is_ordering_instance_tag(x.tag) {
@@ -889,7 +917,9 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 					push(vm, rval)
 					return false
 				}
-				fmt.eprintfln("Unknown Result member '%s'", member)
+				emsg := fmt.aprintf("Unknown Result member '%s'", member, allocator = allocator)
+				if comptime_abort(vm, emsg) do return false
+				fmt.eprintln(emsg)
 				vm_fatal_exit(vm)
 			}
 			// 1. Tuple `._1`, `._2`, ...
@@ -897,6 +927,9 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				if len(member) >= 2 && member[0] == '_' {
 					if idx_1based, ok_i := strconv.parse_int(member[1:]); ok_i {
 						idx := idx_1based - 1
+						if (idx < 0 || idx >= len(x.fields)) && comptime_abort(vm, "Tuple element index out of bounds") {
+							return false
+						}
 						assert_msg(idx >= 0 && idx < len(x.fields), "Tuple element index out of bounds", vm, allocator)
 						push(vm, x.fields[idx])
 						return false
@@ -940,14 +973,18 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 				return false
 			}
-			fmt.eprintfln("Unknown Variant member '%s' on %s", member, x.tag)
+			emsg := fmt.aprintf("Unknown Variant member '%s' on %s", member, x.tag, allocator = allocator)
+			if comptime_abort(vm, emsg) do return false
+			fmt.eprintln(emsg)
 			vm_fatal_exit(vm)
 		case:
 			if member == "toString" {
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 				return false
 			}
-			fmt.eprintfln("Unsupported GetMember '%s'", member)
+			emsg := fmt.aprintf("Unsupported GetMember '%s'", member, allocator = allocator)
+			if comptime_abort(vm, emsg) do return false
+			fmt.eprintln(emsg)
 			vm_fatal_exit(vm)
 		}
 	}
@@ -955,7 +992,9 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 		push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 		return false
 	}
-	fmt.eprintfln("Cannot access member '%s' on '%v'", member, receiver.kind)
+	emsg := fmt.aprintf("Cannot access member '%s' on '%v'", member, receiver.kind, allocator = allocator)
+	if comptime_abort(vm, emsg) do return false
+	fmt.eprintln(emsg)
 	vm_fatal_exit(vm)
 }
 
@@ -1316,7 +1355,9 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			push(vm, sres)
 			return false
 		}
-		fmt.eprintfln("Unknown String method: %s/%d", method_name, arity)
+		emsg := fmt.aprintf("Unknown String method: %s/%d", method_name, arity, allocator = allocator)
+		if comptime_abort(vm, emsg) do return false
+		fmt.eprintln(emsg)
 		vm_fatal_exit(vm)
 	}
 
@@ -1336,7 +1377,9 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 		return false
 	}
 
-	fmt.eprintfln("Cannot invoke method '%s'/%d on '%v'", method_name, arity, rec.kind)
+	emsg := fmt.aprintf("Cannot invoke method '%s'/%d on '%v'", method_name, arity, rec.kind, allocator = allocator)
+	if comptime_abort(vm, emsg) do return false
+	fmt.eprintln(emsg)
 	vm_fatal_exit(vm)
 }
 

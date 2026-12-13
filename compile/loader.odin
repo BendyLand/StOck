@@ -685,9 +685,22 @@ resolve_import_location :: proc(
 	imp: ast.StImportDecl,
 	arena: mem.Allocator,
 ) -> (canon_key: string, kind: ImportResolutionKind, matched_files: []string, ok: bool) {
+	p_len := max(imp.PathSpan.end - imp.PathSpan.start, 1)
+	if strings.trim_right(imp.Path, "/") == "" {
+		loader_error_span(
+			importer_file, imp.Line, imp.Col, imp.PathSpan.start, p_len,
+			"help: provide a non-empty package path, e.g. import \"my_pkg\" or import std.test.*",
+			"Empty import path",
+		)
+		return "", .Directory, nil, false
+	}
 	ck, k, mf, found := try_resolve_import_location(importer_file, importer_dir, imp.Path, imp.Line, arena)
 	if !found {
-		loader_error(importer_file, imp.Line, 0, "Cannot find imported package '%s'", imp.Path)
+		loader_error_span(
+			importer_file, imp.Line, imp.Col, imp.PathSpan.start, p_len,
+			"help: check the package directory/.star path, [dependencies] in stock.toml, or pass -L <lib_dir>",
+			"Cannot find imported package '%s'", imp.Path,
+		)
 		return "", .Directory, nil, false
 	}
 	return ck, k, mf, true
@@ -717,8 +730,13 @@ load_or_get_imported_package :: proc(
 		}
 	}
 
+	imp_p_len := max(imp.PathSpan.end - imp.PathSpan.start, 1)
 	if state, seen := loader.visit_state[dedupe_key]; seen && state == 1 {
-		loader_error(importer_file, imp.Line, 0, "Import cycle detected involving package '%s'", canon_key)
+		loader_error_span(
+			importer_file, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+			"help: move shared declarations into a third leaf package imported by both packages",
+			"Import cycle detected involving package '%s'", canon_key,
+		)
 		return nil
 	}
 	if existing, ok := loader.by_key[dedupe_key]; ok {
@@ -738,7 +756,11 @@ load_or_get_imported_package :: proc(
 		unit.dir_path = canon_key
 		st_files := list_st_files_in_dir(canon_key, arena)
 		if len(st_files) == 0 {
-			loader_error(importer_file, imp.Line, 0, "Imported directory '%s' contains no .st files", canon_key)
+			loader_error_span(
+				importer_file, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+				"",
+				"Imported directory '%s' contains no .st files", canon_key,
+			)
 			return nil
 		}
 		pkg_name := ""
@@ -788,7 +810,7 @@ load_or_get_imported_package :: proc(
 	case .StarArchive:
 		bc, raw_methods, consts, meta, rerr, rok := inst.try_read_star_file_with_meta(canon_key, arena)
 		if !rok {
-			loader_error(importer_file, imp.Line, 0, "%s", rerr)
+			loader_error_span(importer_file, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len, "", "%s", rerr)
 			return nil
 		}
 		arena_methods := make(map[string]int, len(raw_methods), arena)
@@ -798,8 +820,9 @@ load_or_get_imported_package :: proc(
 		delete(raw_methods)
 
 		if !meta.has_meta || len(meta.packages) == 0 {
-			loader_error(
-				importer_file, imp.Line, 0,
+			loader_error_span(
+				importer_file, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+				"help: recompile the library archive with 'stock --emit <pkg_dir> -o <lib.star>'",
 				"Cannot import legacy .star archive '%s' without module interface metadata (recompile it with 'stock --emit')",
 				canon_key,
 			)

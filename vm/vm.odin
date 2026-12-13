@@ -68,6 +68,10 @@ destroy_vm_state :: proc(vm: ^VM) {
 		delete(vm.captured_stdout)
 		vm.captured_stdout = {}
 	}
+	if len(vm.comptime_abort_reason) > 0 {
+		delete(vm.comptime_abort_reason)
+		vm.comptime_abort_reason = ""
+	}
 	delete(vm.frames)
 	delete(vm.locals)
 	delete(vm.hoc_stack)
