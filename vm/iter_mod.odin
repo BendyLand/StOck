@@ -1421,7 +1421,7 @@ is_ordering_instance_tag :: proc(tag: string) -> bool {
 
 handle_ordering_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 	switch member {
-	case "natural":
+	case "natural", "apply", "of":
 		push(vm, alloc_ordering_variant(vm, "Ordering#Natural", nil))
 		return false
 	case "reverse":
@@ -1455,7 +1455,7 @@ handle_ordering_module_invoke :: proc(
 		case "reverse":
 			push(vm, alloc_ordering_variant(vm, "Ordering#Reverse", args[:1]))
 			return false
-		case "fromLessThan":
+		case "fromLessThan", "apply", "of":
 			push(vm, alloc_ordering_variant(vm, "Ordering#FromLess", args[:1]))
 			return false
 		}

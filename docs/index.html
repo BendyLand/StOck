@@ -2928,11 +2928,11 @@ println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 
         <p class="section-desc">Composable multi-key comparators accepted directly by <code>seq.sorted(ord)</code> and usable with type bounds (<code>[T &lt;: Comparable]</code>, <code>[T &lt;: Numeric]</code>).</p>
 
         <div class="api-grid">
-          <article class="api-card" id="ord-factories" data-name="Ordering.natural / reverse / by / fromLessThan / compare" data-module="Ordering" data-aliases="Ordering.by Ordering.natural Ordering.reverse Ordering.fromLessThan Comparable">
+          <article class="api-card" id="ord-factories" data-name="Ordering() / Ordering(ltFn) / Ordering.natural / reverse / by / fromLessThan / compare" data-module="Ordering" data-aliases="Ordering.by Ordering.natural Ordering.reverse Ordering.fromLessThan Comparable">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">Ordering.</span><span class="fn-name">natural</span> &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">reverse</span>([ord]) &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">by</span>(keyFn[, ord]) &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">fromLessThan</span>(ltFn) &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">compare</span>(a, b): <span class="fn-ret">Int</span></div>
+              <div class="api-sig"><span class="fn-name">Ordering</span>([ltFn]) &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">natural</span> &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">reverse</span>([ord]) &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">by</span>(keyFn[, ord]) &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">fromLessThan</span>(ltFn) &nbsp;|&nbsp; <span class="fn-owner">Ordering.</span><span class="fn-name">compare</span>(a, b): <span class="fn-ret">Int</span></div>
             </div>
-            <p class="api-desc">Builds natural ascending, descending, key-projected, or custom predicate orderings (honoring custom <code>compareTo</code> methods on user classes).</p>
+            <p class="api-desc">Builds natural ascending (<code>Ordering()</code> or <code>Ordering.natural</code>), descending, key-projected, or custom predicate (<code>Ordering((a, b) =&gt; a &lt; b)</code>) orderings (honoring custom <code>compareTo</code> methods on user classes).</p>
           </article>
 
           <article class="api-card" id="ord-combinators" data-name="Ordering.thenBy / andThen / reverse / compare / lt / le / gt / ge / min / max" data-module="Ordering" data-aliases="thenBy andThen lt gt min max">
@@ -3188,11 +3188,11 @@ println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 
             <p class="api-desc">Creates/truncates or appends text and raw byte buffers to <code>p</code>.</p>
           </article>
 
-          <article class="api-card" id="fs-open-with" data-name="Fs.open / withFile" data-module="Fs" data-aliases="open withFile">
+          <article class="api-card" id="fs-open-with" data-name="File / File.open / Fs.open / withFile" data-module="Fs" data-aliases="File open withFile">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">Fs.</span><span class="fn-name">open</span>(path[, mode = "r"]): <span class="fn-ret">Result[File, IoError]</span> &nbsp;|&nbsp; <span class="fn-owner">Fs.</span><span class="fn-name">withFile</span>(path[, mode], fn: File =&gt; T): <span class="fn-ret">Result[T, IoError]</span></div>
+              <div class="api-sig"><span class="fn-name">File</span>(path[, mode = "r"]) / <span class="fn-owner">Fs.</span><span class="fn-name">open</span>(path[, mode = "r"]): <span class="fn-ret">Result[File, IoError]</span> &nbsp;|&nbsp; <span class="fn-owner">Fs.</span><span class="fn-name">withFile</span>(path[, mode], fn: File =&gt; T): <span class="fn-ret">Result[T, IoError]</span></div>
             </div>
-            <p class="api-desc">Opens a streaming <code>File</code> handle with mode <code>"r"</code>, <code>"w"</code>, <code>"wx"</code>, <code>"a"</code>, <code>"r+"</code>, <code>"w+"</code>, or <code>"a+"</code>. <code>withFile</code> guarantees closing the handle on return.</p>
+            <p class="api-desc">Opens a streaming <code>File</code> handle directly via <code>File(path[, mode])</code>, <code>File.open</code>, or <code>Fs.open</code> with mode <code>"r"</code>, <code>"w"</code>, <code>"wx"</code>, <code>"a"</code>, <code>"r+"</code>, <code>"w+"</code>, or <code>"a+"</code>. <code>withFile</code> guarantees closing the handle on return.</p>
           </article>
 
           <article class="api-card" id="fs-checks-stat" data-name="Fs.exists / isFile / isDir / isSymlink / stat / lstat" data-module="Fs" data-aliases="isDirectory FileStat">
@@ -3398,11 +3398,11 @@ println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 
           <div class="badges"><span class="badge badge-comptime">First-Party CLI Parser</span></div>
         </div>
         <div class="api-grid">
-          <article class="api-card" id="cli-spec-api" data-name="Cli.spec / Args.parse / Args.parseSys / CliSpec / ParsedArgs" data-module="Cli" data-aliases="flag option intOption doubleOption multiOption positional subcommand helpText hasFlag getIntOrElse">
+          <article class="api-card" id="cli-spec-api" data-name="CliSpec / Cli.spec / Args.parse / Args.parseSys / ParsedArgs" data-module="Cli" data-aliases="CliSpec flag option intOption doubleOption multiOption positional subcommand helpText hasFlag getIntOrElse">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">Cli.</span><span class="fn-name">spec</span>(name[, desc]).<span class="fn-name">flag</span> / <span class="fn-name">option</span> / <span class="fn-name">intOption</span> / <span class="fn-name">multiOption</span> / <span class="fn-name">positional</span> / <span class="fn-name">subcommand</span>.<span class="fn-name">parse</span>(args): <span class="fn-ret">Result[ParsedArgs, String]</span></div>
+              <div class="api-sig"><span class="fn-name">CliSpec</span>(name[, desc]) / <span class="fn-owner">Cli.</span><span class="fn-name">spec</span>(name[, desc]).<span class="fn-name">flag</span> / <span class="fn-name">option</span> / <span class="fn-name">intOption</span> / <span class="fn-name">multiOption</span> / <span class="fn-name">positional</span> / <span class="fn-name">subcommand</span>.<span class="fn-name">parse</span>(args): <span class="fn-ret">Result[ParsedArgs, String]</span></div>
             </div>
-            <p class="api-desc">Declarative CLI parser supporting short flag clusters (<code>-vf</code>), <code>--key val</code> &amp; <code>--key=val</code>, typed options, repeatable options, subcommands, automatic <code>--help</code> / <code>--version</code> text, and schemaless <code>Args.parse(args)</code> / <code>Args.parseSys()</code>.</p>
+            <p class="api-desc">Declarative CLI parser (constructible via <code>CliSpec(name[, desc])</code> or <code>Cli.spec(name[, desc])</code>) supporting short flag clusters (<code>-vf</code>), <code>--key val</code> &amp; <code>--key=val</code>, typed options, repeatable options, subcommands, automatic <code>--help</code> / <code>--version</code> text, and schemaless <code>Args.parse(args)</code> / <code>Args.parseSys()</code>.</p>
           </article>
         </div>
       </section>
@@ -3467,12 +3467,12 @@ println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 
 
         <h3 class="subsection-title">Type <code>DateTime</code> — Constructors &amp; Fields</h3>
         <div class="api-grid">
-          <article class="api-card" id="datetime-ctors" data-name="DateTime.of / fromUnixMillis / fromUnixSeconds / parseIso8601" data-module="DateTime" data-aliases="Time.parseIso8601 Time.fromUnixMillis">
+          <article class="api-card" id="datetime-ctors" data-name="DateTime / DateTime.of / fromUnixMillis / fromUnixSeconds / parseIso8601" data-module="DateTime" data-aliases="Time.parseIso8601 Time.fromUnixMillis">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">DateTime.</span><span class="fn-name">of</span>(y, m, d[, h, min, s, ms, offsetMin]): <span class="fn-ret">Result[DateTime, String]</span> &nbsp;|&nbsp; <span class="fn-name">fromUnixMillis</span>(ms[, offsetMin]): <span class="fn-ret">DateTime</span> &nbsp;|&nbsp; <span class="fn-name">parseIso8601</span>(s): <span class="fn-ret">Result[DateTime, String]</span></div>
+              <div class="api-sig"><span class="fn-name">DateTime</span>(y, m, d[, h, min, s, ms, offsetMin]) / <span class="fn-owner">DateTime.</span><span class="fn-name">of</span>(...): <span class="fn-ret">Result[DateTime, String]</span> &nbsp;|&nbsp; <span class="fn-name">fromUnixMillis</span>(ms[, offsetMin]): <span class="fn-ret">DateTime</span> &nbsp;|&nbsp; <span class="fn-name">parseIso8601</span>(s): <span class="fn-ret">Result[DateTime, String]</span></div>
               <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
             </div>
-            <p class="api-desc">Constructs validated calendar instants or parses RFC-3339 / ISO-8601 timestamps (supporting <code>Z</code> and <code>&plusmn;HH:MM</code> offsets) at compile time or runtime.</p>
+            <p class="api-desc">Constructs validated calendar instants directly via <code>DateTime(y, m, d, ...)</code> or <code>DateTime.of(...)</code>, or parses RFC-3339 / ISO-8601 timestamps (supporting <code>Z</code> and <code>&plusmn;HH:MM</code> offsets) at compile time or runtime.</p>
           </article>
 
           <article class="api-card" id="datetime-fields" data-name="DateTime.year / month / day / hour / minute / second / millis / offsetMinutes / unixMillis / weekday / toIso8601" data-module="DateTime" data-aliases="unixSeconds toIso8601">
@@ -3483,12 +3483,12 @@ println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 
             <p class="api-desc">Calendar fields, epoch conversions, ISO <code>dayOfWeek</code> (<code>1..7</code>), <code>dayOfYear</code>, <code>isLeapYear</code>, calendar arithmetic (<code>dt + dur</code>, <code>dt2 - dt1</code>, <code>plusDays</code>, <code>plusMonths</code>, <code>plusYears</code> with leap-year clamping), custom <code>dt.format(pattern)</code>, and <code>DateTime.parseFormat(str, pattern)</code>.</p>
           </article>
 
-          <article class="api-card" id="duration-api" data-name="Duration.ofNanos / ofMillis / ofSeconds / ofMinutes / ofHours / ofDays / parse / between / formatHuman / toIso8601" data-module="Duration" data-aliases="Duration Time.measureDuration toMillis toSeconds">
+          <article class="api-card" id="duration-api" data-name="Duration / Duration.ofNanos / ofMillis / ofSeconds / ofMinutes / ofHours / ofDays / parse / between / formatHuman / toIso8601" data-module="Duration" data-aliases="Duration Time.measureDuration toMillis toSeconds">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">Duration.</span><span class="fn-name">ofMillis</span> / <span class="fn-name">ofSeconds</span> / <span class="fn-name">ofMinutes</span> / <span class="fn-name">ofHours</span> / <span class="fn-name">ofDays</span>(n) &nbsp;|&nbsp; <span class="fn-name">parse</span>("2h30m" | "PT1H30M"): <span class="fn-ret">Result[Duration, String]</span> &nbsp;|&nbsp; <code>d1 + d2</code>, <code>d * k</code>, <code>d1 &lt; d2</code></div>
+              <div class="api-sig"><span class="fn-name">Duration</span>([nanos = 0]) &nbsp;|&nbsp; <span class="fn-owner">Duration.</span><span class="fn-name">ofMillis</span> / <span class="fn-name">ofSeconds</span> / <span class="fn-name">ofMinutes</span> / <span class="fn-name">ofHours</span> / <span class="fn-name">ofDays</span>(n) &nbsp;|&nbsp; <span class="fn-name">parse</span>("2h30m" | "PT1H30M"): <span class="fn-ret">Result[Duration, String]</span> &nbsp;|&nbsp; <code>d1 + d2</code>, <code>d * k</code>, <code>d1 &lt; d2</code></div>
               <div class="badges"><span class="badge badge-comptime">Comptime-safe</span></div>
             </div>
-            <p class="api-desc">Signed nanosecond-precision <code>Duration</code> with natural ordering (<code>&lt;</code>, <code>.sorted</code>), operator arithmetic, <code>Time.sleep(dur)</code>, <code>Time.measureDuration(fn)</code>, ISO-8601 output, and human formatting.</p>
+            <p class="api-desc">Signed nanosecond-precision <code>Duration</code> (constructible directly via <code>Duration([nanos])</code> or unit factories) with natural ordering (<code>&lt;</code>, <code>.sorted</code>), operator arithmetic, <code>Time.sleep(dur)</code>, <code>Time.measureDuration(fn)</code>, ISO-8601 output, and human formatting.</p>
           </article>
         </div>
       </section>
@@ -3580,11 +3580,11 @@ println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 
             <p class="api-desc">Opens a shared library and binds C symbols as directly callable <code>FfiFn</code> handles (<code>fn(args...)?</code> or <code>fn.call(args...)?</code>). Passing a StOck <code>String</code> to a <code>"cstring"</code> parameter allocates and frees a temporary NUL-terminated buffer automatically; passing <code>Bytes</code> to <code>"ptr"</code> passes the raw buffer address.</p>
           </article>
 
-          <article class="api-card" id="ffi-cptr" data-name="Ffi.nullPtr / alloc / free / withBuffer / withCString / memcpy / CPtr.readI32 / writeI32 / readF64 / readCString / offset" data-module="CPtr" data-aliases="CPtr nullPtr sizeofPtr fromAddress withBuffer withCString readI8 readU8 readI16 readI32 readI64 readF64 readPtr readBytes writeBytes">
+          <article class="api-card" id="ffi-cptr" data-name="CPtr / CPtr.nullPtr / CPtr.fromAddress / Ffi.nullPtr / alloc / free / withBuffer / withCString / memcpy / CPtr.readI32 / writeI32 / readF64 / readCString / offset" data-module="CPtr" data-aliases="CPtr nullPtr sizeofPtr fromAddress withBuffer withCString readI8 readU8 readI16 readI32 readI64 readF64 readPtr readBytes writeBytes">
             <div class="api-card-head">
-              <div class="api-sig"><span class="fn-owner">Ffi.</span><span class="fn-name">withBuffer</span>(size, ptr =&gt; ...) &nbsp;|&nbsp; <span class="fn-name">withCString</span>(s, ptr =&gt; ...) &nbsp;|&nbsp; <span class="fn-owner">ptr.</span><span class="fn-name">readI32</span>([off]) / <span class="fn-name">writeI32</span>([off,] val) / <span class="fn-name">readF64</span> / <span class="fn-name">readCString</span> / <span class="fn-name">offset</span>(bytes)</div>
+              <div class="api-sig"><span class="fn-name">CPtr</span>([addr = 0]) &nbsp;|&nbsp; <span class="fn-owner">Ffi.</span><span class="fn-name">withBuffer</span>(size, ptr =&gt; ...) &nbsp;|&nbsp; <span class="fn-name">withCString</span>(s, ptr =&gt; ...) &nbsp;|&nbsp; <span class="fn-owner">ptr.</span><span class="fn-name">readI32</span>([off]) / <span class="fn-name">writeI32</span>([off,] val) / <span class="fn-name">readF64</span> / <span class="fn-name">readCString</span> / <span class="fn-name">offset</span>(bytes)</div>
             </div>
-            <p class="api-desc">Scoped (<code>withBuffer</code>, <code>withCString</code>) and manual (<code>alloc</code> / <code>free</code>) C heap allocation with typed fixed-width integer, float, pointer, <code>Bytes</code>, and NUL-terminated string readers/writers on <code>CPtr</code>.</p>
+            <p class="api-desc">Direct pointer construction (<code>CPtr()</code>, <code>CPtr(addr)</code>, <code>CPtr.nullPtr</code>, <code>CPtr.fromAddress(addr)</code>), scoped (<code>withBuffer</code>, <code>withCString</code>), and manual (<code>alloc</code> / <code>free</code>) C heap allocation with typed fixed-width integer, float, pointer, <code>Bytes</code>, and NUL-terminated string readers/writers on <code>CPtr</code>.</p>
           </article>
         </div>
       </section>

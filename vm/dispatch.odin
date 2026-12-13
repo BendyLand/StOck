@@ -29,6 +29,14 @@ dispatch_builtin_module_call_value :: proc(
 		return handle_queues_module_invoke(vm, tag, "apply", arity, allocator), true
 	case "Iterator#Module":
 		return handle_iterator_module_invoke(vm, "apply", arity, allocator), true
+	case "Ordering#Module":
+		return handle_ordering_module_invoke(vm, "apply", arity, allocator), true
+	case "File#Module":
+		return handle_fs_module_invoke(vm, "open", arity, allocator), true
+	case "CliSpec#Module":
+		return handle_cli_module_invoke(vm, tag, "apply", arity, allocator), true
+	case "CPtr#Module":
+		return handle_cptr_module_invoke(vm, "apply", arity, allocator), true
 	case "StringBuilder#Module":
 		return handle_string_builder_module_invoke(vm, "apply", arity, allocator), true
 	case "Regex#Module":
@@ -74,7 +82,7 @@ dispatch_builtin_module_get_member :: proc(
 		return handle_string_builder_module_get_member(vm, member), true
 	case "Regex#Module":
 		return handle_regex_module_get_member(vm, member), true
-	case "Path#Module", "Fs#Module", "SeekFrom#Module":
+	case "Path#Module", "Fs#Module", "File#Module", "SeekFrom#Module":
 		return handle_path_or_fs_module_get_member(vm, tag, member, allocator), true
 	case "Sys#Module":
 		if sval, ok_sys := eval_sys_property(vm, member, allocator); ok_sys {
@@ -107,7 +115,7 @@ dispatch_builtin_module_get_member :: proc(
 		return handle_csv_module_get_member(vm, member), true
 	case "Toml#Module":
 		return handle_toml_module_get_member(vm, member), true
-	case "Args#Module", "Cli#Module":
+	case "Args#Module", "Cli#Module", "CliSpec#Module":
 		return handle_cli_module_get_member(vm, tag, member, allocator), true
 	case "Net#Module":
 		return handle_net_module_get_member(vm, member), true
@@ -119,6 +127,8 @@ dispatch_builtin_module_get_member :: proc(
 		return handle_signal_module_get_member(vm, member, allocator), true
 	case "Ffi#Module":
 		return handle_ffi_module_get_member(vm, member, allocator), true
+	case "CPtr#Module":
+		return handle_cptr_module_get_member(vm, member, allocator), true
 	case "Assert#Module":
 		return handle_assert_module_get_member(vm, member), true
 	case "IoError#Module", "NetError#Module":
@@ -159,6 +169,34 @@ dispatch_builtin_module_invoke :: proc(
 		return handle_regex_module_invoke(vm, method_name, arity, allocator), true
 	case "Path#Module":
 		return handle_path_module_invoke(vm, method_name, arity, allocator), true
+	case "SeekFrom#Module":
+		if arity == 0 && (method_name == "Start" || method_name == "Current" || method_name == "End" || method_name == "toString") {
+			_ = pop(vm, allocator)
+			return handle_path_or_fs_module_get_member(vm, tag, method_name, allocator), true
+		}
+		if arity == 1 && (method_name == "Start" || method_name == "Current" || method_name == "End") {
+			pos_arg := pop(vm, allocator)
+			_ = pop(vm, allocator)
+			push(vm, alloc_variant_1(vm, fmt.aprintf("SeekFrom#%s", method_name, allocator = allocator), pos_arg))
+			return false, true
+		}
+		emsg := fmt.aprintf("Unknown SeekFrom constructor: %s/%d", method_name, arity, allocator = allocator)
+		if comptime_abort(vm, emsg) do return false, true
+		assert_msg(false, emsg, vm, allocator)
+		return false, true
+	case "File#Module":
+		mname := "open" if (method_name == "apply" || method_name == "of") else method_name
+		if mname == "open" || mname == "openRead" || mname == "withFile" {
+			return handle_fs_module_invoke(vm, mname, arity, allocator), true
+		}
+		if arity == 0 && mname == "toString" {
+			_ = pop(vm, allocator)
+			return handle_path_or_fs_module_get_member(vm, tag, mname, allocator), true
+		}
+		emsg := fmt.aprintf("Unknown File companion method: %s/%d", method_name, arity, allocator = allocator)
+		if comptime_abort(vm, emsg) do return false, true
+		assert_msg(false, emsg, vm, allocator)
+		return false, true
 	case "Fs#Module":
 		if arity == 1 && (method_name == "lines" || method_name == "walkDirIter") {
 			path_arg := pop(vm, allocator)
@@ -191,7 +229,7 @@ dispatch_builtin_module_invoke :: proc(
 		return handle_csv_module_invoke(vm, method_name, arity, allocator), true
 	case "Toml#Module":
 		return handle_toml_module_invoke(vm, method_name, arity, allocator), true
-	case "Args#Module", "Cli#Module":
+	case "Args#Module", "Cli#Module", "CliSpec#Module":
 		return handle_cli_module_invoke(vm, tag, method_name, arity, allocator), true
 	case "Net#Module":
 		return handle_net_module_invoke(vm, method_name, arity, allocator), true
@@ -211,6 +249,8 @@ dispatch_builtin_module_invoke :: proc(
 		return handle_signal_module_invoke(vm, method_name, arity, allocator), true
 	case "Ffi#Module":
 		return handle_ffi_module_invoke(vm, method_name, arity, allocator), true
+	case "CPtr#Module":
+		return handle_cptr_module_invoke(vm, method_name, arity, allocator), true
 	case "Assert#Module":
 		return handle_assert_module_invoke(vm, method_name, arity, allocator), true
 	case "IoError#Module", "NetError#Module":

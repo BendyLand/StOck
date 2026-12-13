@@ -295,8 +295,8 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		mnode := mention_nodes[name] if mention_nodes[name] != nil else expr
 		switch name {
 		case "println", "print", "printf", "eprintln", "eprint", "eprintf", "readLine",
-		     "StdIn", "StdOut", "StdErr", "Console", "Fs", "Process", "Net", "Http",
-		     "Task", "Future", "Channel", "Mutex", "AtomicInt", "Poll", "Signal", "Ffi", "Assert",
+		     "StdIn", "StdOut", "StdErr", "Console", "Fs", "File", "Process", "Net", "Http",
+		     "Task", "Future", "Channel", "Mutex", "AtomicInt", "Poll", "Signal", "Ffi", "CPtr", "Assert",
 		     "assertEq", "assertNe", "assertApprox", "assertTrue", "assertFalse",
 		     "assertSome", "assertNone", "assertOk", "assertErr", "fail":
 			return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), mnode, false
@@ -307,10 +307,16 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		   name == "ArrayBuffer" || name == "Deque" || name == "PriorityQueue" || name == "StringBuilder" ||
 		   name == "Iterator" || name == "View" || name == "Ordering" ||
 		   name == "Regex" || name == "Path" || name == "DateTime" || name == "Duration" || name == "Time" || name == "Sys" || name == "SeekFrom" ||
-		   name == "Crypto" || name == "Base64" || name == "Url" || name == "Json" || name == "Csv" || name == "Toml" || name == "Args" || name == "Cli" {
+		   name == "Crypto" || name == "Base64" || name == "Url" || name == "Json" || name == "Csv" || name == "Toml" || name == "Args" || name == "Cli" || name == "CliSpec" {
 			continue
 		}
 		if btag, is_bh := resolve_stdlib_module_handle(fs, name); is_bh && !strings.has_prefix(btag, "IO#") {
+			switch btag {
+			case "Fs#Module", "File#Module", "Process#Module", "Net#Module", "Http#Module",
+			     "Task#Module", "Future#Module", "Channel#Module", "Mutex#Module", "AtomicInt#Module",
+			     "Poll#Module", "Signal#Module", "Ffi#Module", "CPtr#Module", "Assert#Module":
+				return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), mnode, false
+			}
 			continue
 		}
 		if bowner, bmem, is_bm := resolve_imported_stdlib_member(fs, name); is_bm && !strings.has_prefix(bowner, "IO#") {

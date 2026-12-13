@@ -123,6 +123,26 @@ STDLIB_MODULE_DOCS := [?]StdModuleDoc{
 	{"Console", "std.io", "object Console", "Interactive console prompts and ANSI styling helpers."},
 	{"Assert", "std.test", "object Assert", "Structural test assertions for @test suites."},
 	{"SeekFrom", "std.fs", "enum SeekFrom", "File seek origin: SeekFrom.Start(pos), SeekFrom.Current(delta), or SeekFrom.End(delta)."},
+	{"File", "std.fs", "class File / object File", "Streaming OS file or pipe handle opened via File(path, mode = \"r\"), File.open, Fs.open, Fs.withFile, or ChildProcess streams."},
+	{"CliSpec", "std.cli", "class CliSpec / object CliSpec", "Declarative CLI parser builder constructed via CliSpec(name, description = \"\") or Cli.spec, supporting flags, typed options, positionals, subcommands, and automatic --help generation."},
+	{"CPtr", "std.ffi", "class CPtr / object CPtr", "Raw 64-bit C memory pointer constructed via CPtr(address = 0), CPtr.nullPtr, CPtr.fromAddress, or Ffi.alloc, supporting pointer arithmetic and typed reads/writes."},
+}
+
+FILE_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"apply", true, "(path: String, mode: String = \"r\")", "Result[File, IoError]", "def File(path: String, mode: String = \"r\"): Result[File, IoError]", "Opens a streaming File handle with mode (\"r\", \"w\", \"wx\", \"a\", \"r+\", \"w+\", \"a+\")."},
+	{"open", true, "(path: String, mode: String = \"r\")", "Result[File, IoError]", "def open(path: String, mode: String = \"r\"): Result[File, IoError]", "Opens a streaming File handle with mode (\"r\", \"w\", \"wx\", \"a\", \"r+\", \"w+\", \"a+\")."},
+	{"withFile", true, "(path: String, mode: String = \"r\", fn: File => T)", "Result[T, IoError]", "def withFile[T](path: String, mode: String = \"r\", fn: File => T): Result[T, IoError]", "Opens a File handle, runs fn(file), and closes the handle before returning."},
+}
+
+CLI_SPEC_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"apply", true, "(name: String, description: String = \"\")", "CliSpec", "def CliSpec(name: String, description: String = \"\"): CliSpec", "Creates a declarative CLI parser specification builder."},
+	{"spec", true, "(name: String, description: String = \"\")", "CliSpec", "def spec(name: String, description: String = \"\"): CliSpec", "Creates a declarative CLI parser specification builder."},
+}
+
+CPTR_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"apply", true, "(address: Int = 0)", "CPtr", "def CPtr(address: Int = 0): CPtr", "Constructs a CPtr from a 64-bit memory address (defaults to nullPtr when 0 or omitted)."},
+	{"nullPtr", false, "", "CPtr", "val nullPtr: CPtr", "The null C pointer (address 0)."},
+	{"fromAddress", true, "(addr: Int)", "CPtr", "def fromAddress(addr: Int): CPtr", "Wraps a raw integer memory address as a CPtr."},
 }
 
 FS_MODULE_MEMBERS := [?]StdMemberInfo{
@@ -243,6 +263,7 @@ TIME_MODULE_MEMBERS := [?]StdMemberInfo{
 }
 
 DATETIME_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"apply", true, "(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, millis: Int = 0, offsetMinutes: Int = 0)", "Result[DateTime, String]", "def DateTime(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, millis: Int = 0, offsetMinutes: Int = 0): Result[DateTime, String]", "Validates and constructs a DateTime directly from calendar components."},
 	{"of", true, "(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, millis: Int = 0, offsetMinutes: Int = 0)", "Result[DateTime, String]", "def of(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0, millis: Int = 0, offsetMinutes: Int = 0): Result[DateTime, String]", "Validates and constructs a DateTime from calendar components."},
 	{"fromUnixMillis", true, "(ms: Int, offsetMinutes: Int = 0)", "DateTime", "def fromUnixMillis(ms: Int, offsetMinutes: Int = 0): DateTime", "Constructs a DateTime from Unix epoch milliseconds."},
 	{"fromUnixSeconds", true, "(sec: Int, offsetMinutes: Int = 0)", "DateTime", "def fromUnixSeconds(sec: Int, offsetMinutes: Int = 0): DateTime", "Constructs a DateTime from Unix epoch seconds."},
@@ -252,6 +273,7 @@ DATETIME_MODULE_MEMBERS := [?]StdMemberInfo{
 }
 
 DURATION_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"apply", true, "(nanos: Int = 0)", "Duration", "def Duration(nanos: Int = 0): Duration", "Constructs a Duration of nanos nanoseconds (defaults to 0ns when omitted)."},
 	{"zero", false, "", "Duration", "val zero: Duration", "Zero-length Duration (0ns)."},
 	{"ofNanos", true, "(nanos: Int)", "Duration", "def ofNanos(nanos: Int): Duration", "Creates a Duration of nanos nanoseconds."},
 	{"ofMicros", true, "(micros: Int | Double)", "Duration", "def ofMicros(micros: Int | Double): Duration", "Creates a Duration from microseconds."},
@@ -265,6 +287,7 @@ DURATION_MODULE_MEMBERS := [?]StdMemberInfo{
 }
 
 REGEX_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"apply", true, "(pattern: String, flags: String = \"\")", "Regex", "def Regex(pattern: String, flags: String = \"\"): Regex", "Directly compiles pattern with optional flags (\"i\", \"m\", \"s\", \"x\") into a Regex (panics on invalid syntax; use Regex.compile for Result)."},
 	{"compile", true, "(pattern: String, flags: String = \"\")", "Result[Regex, String]", "def compile(pattern: String, flags: String = \"\"): Result[Regex, String]", "Compiles pattern with optional flags (\"i\", \"m\", \"s\", \"x\") into a Regex."},
 	{"escape", true, "(literal: String)", "String", "def escape(literal: String): String", "Escapes all regex metacharacters in literal."},
 }
@@ -280,6 +303,7 @@ BYTES_MODULE_MEMBERS := [?]StdMemberInfo{
 }
 
 STRING_BUILDER_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"apply", true, "(init: String = \"\")", "StringBuilder", "def StringBuilder(init: String = \"\"): StringBuilder", "Constructs a mutable StringBuilder, optionally initialized with init."},
 	{"new", true, "(capacity: Int = 0)", "StringBuilder", "def new(capacity: Int = 0): StringBuilder", "Creates a new empty mutable StringBuilder."},
 	{"fromString", true, "(init: String)", "StringBuilder", "def fromString(init: String): StringBuilder", "Creates a StringBuilder initialized with init."},
 }
@@ -845,6 +869,7 @@ ITERATOR_INSTANCE_MEMBERS := [?]StdMemberInfo{
 }
 
 ORDERING_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"apply", true, "(lt: (T, T) => Boolean = ...)", "Ordering", "def Ordering[T](lt: (T, T) => Boolean): Ordering", "Constructs an Ordering from a strict-less-than predicate (or Ordering() for natural ascending order)."},
 	{"natural", false, "", "Ordering", "val natural: Ordering", "Natural ascending Ordering (uses built-in order or custom compareTo)."},
 	{"reverse", false, "", "Ordering", "def reverse: Ordering", "Descending Ordering (or reverses a given Ordering)."},
 	{"by", true, "(keyFn: T => K)", "Ordering", "def by[T, K](keyFn: T => K): Ordering", "Creates an Ordering comparing elements by keyFn(x)."},
@@ -1275,6 +1300,7 @@ lookup_stdlib_module_doc :: proc(mod_name: string) -> (StdModuleDoc, bool) {
 get_stdlib_module_members :: proc(mod_name: string) -> []StdMemberInfo {
 	switch mod_name {
 	case "Fs":            return FS_MODULE_MEMBERS[:]
+	case "File":          return FILE_MODULE_MEMBERS[:]
 	case "Path":          return PATH_MODULE_MEMBERS[:]
 	case "Math":          return MATH_MODULE_MEMBERS[:]
 	case "Sys":           return SYS_MODULE_MEMBERS[:]
@@ -1290,6 +1316,7 @@ get_stdlib_module_members :: proc(mod_name: string) -> []StdMemberInfo {
 	case "Csv":           return CSV_MODULE_MEMBERS[:]
 	case "Toml":          return TOML_MODULE_MEMBERS[:]
 	case "Cli", "Args":   return CLI_MODULE_MEMBERS[:]
+	case "CliSpec":       return CLI_SPEC_MODULE_MEMBERS[:]
 	case "Net":           return NET_MODULE_MEMBERS[:]
 	case "Http":          return HTTP_MODULE_MEMBERS[:]
 	case "Task", "Future": return TASK_MODULE_MEMBERS[:]
@@ -1299,6 +1326,7 @@ get_stdlib_module_members :: proc(mod_name: string) -> []StdMemberInfo {
 	case "Poll":          return POLL_MODULE_MEMBERS[:]
 	case "Signal":        return SIGNAL_MODULE_MEMBERS[:]
 	case "Ffi":           return FFI_MODULE_MEMBERS[:]
+	case "CPtr":          return CPTR_MODULE_MEMBERS[:]
 	case "Regex":         return REGEX_MODULE_MEMBERS[:]
 	case "Bytes":         return BYTES_MODULE_MEMBERS[:]
 	case "StringBuilder": return STRING_BUILDER_MODULE_MEMBERS[:]
@@ -1455,14 +1483,12 @@ lookup_prelude_function :: proc(name: string) -> (StdMemberInfo, bool) {
 // ============================================================================
 
 STDLIB_BUILTIN_TYPE_DOCS := [?]StdModuleDoc{
-	{"File", "std.fs", "class File", "Streaming OS file or pipe handle returned by Fs.open, Fs.withFile, and ChildProcess streams."},
 	{"FileStat", "std.fs", "case class FileStat", "Filesystem metadata record (name, path, size, modifiedUnixMs, isDir, isFile, isSymlink, mode) returned by Fs.stat."},
 	{"DirEntry", "std.fs", "case class DirEntry", "Directory entry record (name, path, isDir, isFile, isSymlink) returned by Fs.listDir."},
 	{"ProcessResult", "std.process", "case class ProcessResult", "Completed subprocess outcome (exitCode, stdout, stderr, ok) returned by Process.run / Process.shell / ChildProcess.communicate."},
 	{"ChildProcess", "std.process", "class ChildProcess", "Asynchronous spawned subprocess handle with piped stdin/stdout/stderr File handles, non-blocking poll/communicate, and signal control."},
 	{"RegexMatch", "std.regex", "case class RegexMatch", "Regular expression match span (matched, start, end, groups, group(i)) returned by Regex.findFirst / Regex.findAll."},
 	{"ParsedUrl", "std.encoding", "case class ParsedUrl", "Parsed RFC 3986 URL record (scheme, host, port, effectivePort, path, query, fragment, userInfo, origin, queryParams) returned by Url.parse."},
-	{"CliSpec", "std.cli", "class CliSpec", "Declarative CLI parser builder supporting flags, typed options, positionals, subcommands, and automatic --help generation."},
 	{"ParsedArgs", "std.cli", "class ParsedArgs", "Parsed CLI arguments result queried for flags, typed options, positionals, and matched subcommands."},
 	{"TcpStream", "std.net", "class TcpStream", "Connected TCP or TLS 1.3 client/accepted socket stream supporting buffered, exact, line-oriented, and timeout-bounded I/O."},
 	{"TcpListener", "std.net", "class TcpListener", "Bound TCP server listening socket accepting incoming TcpStream connections."},
@@ -1470,7 +1496,6 @@ STDLIB_BUILTIN_TYPE_DOCS := [?]StdModuleDoc{
 	{"HttpResponse", "std.http", "case class HttpResponse", "HTTP/1.1 & HTTPS response record (status, statusText, url, headers, body, bodyBytes, isOk, header, json)."},
 	{"DynLib", "std.ffi", "class DynLib", "Loaded native shared library handle (.so / .dylib / .dll) supporting symbol lookup and C-ABI function binding."},
 	{"FfiFn", "std.ffi", "class FfiFn", "Bound native C ABI function callable via fn(args...) or fn.call(args...)."},
-	{"CPtr", "std.ffi", "class CPtr", "Raw 64-bit C memory pointer supporting pointer arithmetic and typed primitive/string/byte reads and writes."},
 	{"String", "std.text", "class String", "Immutable UTF-8 string supporting slicing, searching, case conversion, regex compilation, and safe numeric parsing."},
 	{"Int", "std.math", "type Int", "Signed 64-bit integer primitive (alias: Long)."},
 	{"Double", "std.math", "type Double", "64-bit IEEE-754 floating-point primitive (alias: Float)."},
@@ -1513,7 +1538,7 @@ STD_IO_ITEMS := [?]StdImportItem{
 
 STD_FS_ITEMS := [?]StdImportItem{
 	{"Fs", "object Fs", "Filesystem reading, writing, streaming File handles, directory traversal, and metadata", "Fs", ""},
-	{"File", "class File", "Streaming OS file/pipe handle returned by Fs.open and Fs.withFile", "", "File"},
+	{"File", "class File / object File", "Streaming OS file/pipe handle opened via File(path, mode = \"r\") or Fs.open", "File", "File"},
 	{"SeekFrom", "enum SeekFrom", "File seek origin: Start(pos: Int) | Current(delta: Int) | End(delta: Int)", "SeekFrom", ""},
 	{"FileStat", "case class FileStat", "File metadata record returned by Fs.stat", "", "FileStat"},
 	{"DirEntry", "case class DirEntry", "Directory entry record returned by Fs.listDir", "", "DirEntry"},
@@ -1606,8 +1631,8 @@ STD_ENCODING_ITEMS := [?]StdImportItem{
 
 STD_CLI_ITEMS := [?]StdImportItem{
 	{"Cli", "object Cli (alias: Args)", "Schemaless CLI parser (parse, parseSys) and declarative schema builder (Cli.spec)", "Cli", ""},
-	{"CliSpec", "class CliSpec", "Declarative CLI flags, typed options, positionals, subcommands, and --help builder", "", "CliSpec"},
-	{"ParsedArgs", "class ParsedArgs", "Parsed flags, typed option getters, positionals, and subcommand results", "", "ParsedArgs"},
+	{"CliSpec", "class CliSpec / object CliSpec", "Declarative CLI flags, typed options, positionals, subcommands, and --help builder (CliSpec(name, desc))", "CliSpec", "CliSpec"},
+	{"ParsedArgs", "class ParsedArgs", "Parsed flags, typed option getters, positionals, and subcommand results (returned by Cli.parse / spec.parse)", "", "ParsedArgs"},
 }
 
 STD_CRYPTO_ITEMS := [?]StdImportItem{
@@ -1632,9 +1657,9 @@ STD_SIGNAL_ITEMS := [?]StdImportItem{
 
 STD_FFI_ITEMS := [?]StdImportItem{
 	{"Ffi", "object Ffi", "Cross-platform dynamic C library loader (open, libc, libm) and raw C memory helpers", "Ffi", ""},
-	{"DynLib", "class DynLib", "Loaded shared library handle (.so / .dylib / .dll) supporting symbol and bind", "", "DynLib"},
-	{"FfiFn", "class FfiFn", "Bound native C ABI function handle", "", "FfiFn"},
-	{"CPtr", "class CPtr", "Raw 64-bit C memory pointer with typed primitive, string, and byte accessors", "", "CPtr"},
+	{"DynLib", "class DynLib", "Loaded shared library handle (.so / .dylib / .dll) returned by Ffi.open / Ffi.libc / Ffi.libm", "", "DynLib"},
+	{"FfiFn", "class FfiFn", "Bound native C ABI function handle returned by lib.bind(...)", "", "FfiFn"},
+	{"CPtr", "class CPtr / object CPtr", "Raw 64-bit C memory pointer constructed via CPtr(address = 0), CPtr.nullPtr, or Ffi.alloc", "CPtr", "CPtr"},
 }
 
 STD_RESULT_ITEMS := [?]StdImportItem{
@@ -1708,4 +1733,192 @@ lookup_stdlib_import_overview :: proc(raw_path: string) -> (StdImportOverview, b
 		}
 	}
 	return {}, false
+}
+
+// ============================================================================
+// Standard Library Type Construction & Factory Metadata
+// ============================================================================
+
+StdTypeCreationKind :: enum {
+	Direct_Ctor,          // Directly callable via `TypeName(...)` (plus companion methods)
+	Enum_Variants,        // Algebraic data type constructed via enum variants
+	Factory_Method,       // Handle or operation-result record created via module/instance methods
+	Literal_Or_Primitive, // Built-in literal / primitive scalar type
+	Module_Singleton,     // Non-callable module singleton object (`Fs`, `Net`, `Http`, ...)
+}
+
+StdTypeCreationInfo :: struct {
+	name:          string,
+	kind:          StdTypeCreationKind,
+	how_to_create: string,
+}
+
+STDLIB_TYPE_CREATION_TABLE := [?]StdTypeCreationInfo{
+	// Directly instantiable stdlib types (`TypeName(...)`)
+	{"List", .Direct_Ctor, "List(e1, e2, ...), List.empty(), List.fill(n, elem), or List.range(lo, hi)"},
+	{"Array", .Direct_Ctor, "Array(e1, e2, ...), Array.empty(), or Array.fill(n, elem)"},
+	{"ArrayBuffer", .Direct_Ctor, "ArrayBuffer(e1, e2, ...) or ArrayBuffer.empty()"},
+	{"Deque", .Direct_Ctor, "Deque(e1, e2, ...) or Deque.empty()"},
+	{"PriorityQueue", .Direct_Ctor, "PriorityQueue(e1, e2, ...) or PriorityQueue.empty()"},
+	{"Map", .Direct_Ctor, "Map(k1 -> v1, ...) or Map.empty()"},
+	{"MutableMap", .Direct_Ctor, "MutableMap(k1 -> v1, ...) or MutableMap.empty()"},
+	{"Set", .Direct_Ctor, "Set(e1, e2, ...) or Set.empty()"},
+	{"MutableSet", .Direct_Ctor, "MutableSet(e1, e2, ...) or MutableSet.empty()"},
+	{"Iterator", .Direct_Ctor, "Iterator(e1, e2, ...), Iterator.range(lo, hi), Iterator.iterate(seed, next), or seq.iterator"},
+	{"View", .Direct_Ctor, "View(e1, e2, ...) or Iterator.range(lo, hi)"},
+	{"Ordering", .Direct_Ctor, "Ordering(), Ordering((a, b) => a < b), Ordering.natural, or Ordering.by(keyFn)"},
+	{"Bytes", .Direct_Ctor, "Bytes(b1, b2, ...), Bytes.alloc(size), Bytes.fromUtf8(str), or Bytes.fromHex(hex)"},
+	{"StringBuilder", .Direct_Ctor, "StringBuilder(), StringBuilder(initStr), or StringBuilder.new(capacity)"},
+	{"Regex", .Direct_Ctor, "Regex(pattern, flags = \"\") or Regex.compile(pattern, flags = \"\")"},
+	{"ULong", .Direct_Ctor, "ULong(n), unsigned literal 42uL, or ULong.parse(str, radix = 10)"},
+	{"Duration", .Direct_Ctor, "Duration(nanos = 0), Duration.ofMillis(ms), Duration.ofSeconds(s), or Duration.parse(\"2h30m\")"},
+	{"DateTime", .Direct_Ctor, "DateTime(year, month, day, ...), DateTime.fromUnixMillis(ms), or DateTime.parseIso8601(str)"},
+	{"Json", .Direct_Ctor, "Json(value), Json.parse(text), or variants Json.Null / Json.Bool / Json.Num / Json.Str / Json.Arr / Json.Obj"},
+	{"Task", .Direct_Ctor, "Task(() => expr) or Task.spawn(() => expr)"},
+	{"Future", .Direct_Ctor, "Future(() => expr), Future.spawn(() => expr), or Future.resolved(value)"},
+	{"Channel", .Direct_Ctor, "Channel() (unbounded), Channel(capacity) (bounded), or Channel.rendezvous()"},
+	{"Mutex", .Direct_Ctor, "Mutex()"},
+	{"AtomicInt", .Direct_Ctor, "AtomicInt(initial = 0)"},
+	{"File", .Direct_Ctor, "File(path, mode = \"r\"), File.open(path, mode = \"r\"), Fs.open(path, mode = \"r\"), or Fs.withFile(path, mode, fn)"},
+	{"CliSpec", .Direct_Ctor, "CliSpec(name, description = \"\") or Cli.spec(name, description = \"\")"},
+	{"CPtr", .Direct_Ctor, "CPtr(address = 0), CPtr.nullPtr, CPtr.fromAddress(addr), Ffi.alloc(size), or Ffi.withBuffer(size, fn)"},
+
+	// Algebraic data types constructed via variants
+	{"Option", .Enum_Variants, "Some(value) or None"},
+	{"Result", .Enum_Variants, "Ok(value) or Err(error)"},
+	{"SeekFrom", .Enum_Variants, "SeekFrom.Start(pos), SeekFrom.Current(delta), or SeekFrom.End(delta)"},
+	{"IoError", .Enum_Variants, "IoError.NotFound(msg), IoError.PermissionDenied(msg), IoError.InvalidInput(msg), ..."},
+	{"NetError", .Enum_Variants, "NetError.ConnectionRefused(msg), NetError.TimedOut(msg), NetError.InvalidUrl(msg), ..."},
+
+	// Handle & operation-result types created via factory/operation methods
+	{"FileStat", .Factory_Method, "Fs.stat(path)"},
+	{"DirEntry", .Factory_Method, "Fs.listDir(path)"},
+	{"ProcessResult", .Factory_Method, "Process.run(cmd), Process.shell(cmd), or child.communicate(...)"},
+	{"ChildProcess", .Factory_Method, "Process.spawn(cmd)"},
+	{"RegexMatch", .Factory_Method, "regex.findFirst(text) or regex.findAll(text)"},
+	{"ParsedUrl", .Factory_Method, "Url.parse(url)"},
+	{"ParsedArgs", .Factory_Method, "Cli.parse(args), Cli.parseSys(), or spec.parse(args)"},
+	{"TcpStream", .Factory_Method, "Net.connect(host, port), Net.connectTls(host, port), or listener.accept()"},
+	{"TcpListener", .Factory_Method, "Net.listen(addr)"},
+	{"UdpSocket", .Factory_Method, "Net.bindUdp(addr)"},
+	{"HttpResponse", .Factory_Method, "Http.get(url), Http.post(url, body), or Http.request(method, url, ...)"},
+	{"DynLib", .Factory_Method, "Ffi.open(path), Ffi.libc(), or Ffi.libm()"},
+	{"FfiFn", .Factory_Method, "lib.bind(symbolName, paramTypes, returnType) on a DynLib"},
+
+	// Primitive / literal scalar types
+	{"String", .Literal_Or_Primitive, "string literals (\"hello\"), interpolated s\"...\", or value.toString"},
+	{"Int", .Literal_Or_Primitive, "integer literals (42, 0xFF) or str.toIntOpt"},
+	{"Double", .Literal_Or_Primitive, "floating-point literals (3.14, 1e-6) or str.toDoubleOpt"},
+	{"Char", .Literal_Or_Primitive, "character literals ('a', '\\n') or str.charAt(i)"},
+	{"Boolean", .Literal_Or_Primitive, "boolean literals (true, false)"},
+
+	// Non-callable module singleton objects
+	{"Fs", .Module_Singleton, "Fs.open(path), Fs.readString(path), Fs.writeString(path, text), Fs.stat(path), ..."},
+	{"Path", .Module_Singleton, "Path.join(a, b), Path.normalize(p), Path.basename(p), ..."},
+	{"Math", .Module_Singleton, "Math.sqrt(x), Math.sin(x), Math.PI, Math.clamp(x, lo, hi), ..."},
+	{"Sys", .Module_Singleton, "Sys.args(), Sys.env(name), Sys.cwd(), Sys.os(), ..."},
+	{"Process", .Module_Singleton, "Process.run(cmd), Process.shell(cmd), or Process.spawn(cmd)"},
+	{"Time", .Module_Singleton, "Time.nowMillis(), Time.nowNanos(), Time.sleep(ms), or Time.measure(fn)"},
+	{"Crypto", .Module_Singleton, "Crypto.sha256(data), Crypto.blake3(data), Crypto.randomBytes(n), or Crypto.randomUuid()"},
+	{"Base64", .Module_Singleton, "Base64.encode(data) or Base64.decode(b64)"},
+	{"Url", .Module_Singleton, "Url.parse(url), Url.encode(str), or Url.decode(str)"},
+	{"Csv", .Module_Singleton, "Csv.parse(text), Csv.parseWithHeaders(text), or Csv.format(rows)"},
+	{"Toml", .Module_Singleton, "Toml.parse(text), Toml.parseMap(text), or Toml.stringify(value)"},
+	{"Cli", .Module_Singleton, "Cli.spec(name, desc), Cli.parse(args), or Cli.parseSys()"},
+	{"Args", .Module_Singleton, "Args.spec(name, desc), Args.parse(args), or Args.parseSys()"},
+	{"Net", .Module_Singleton, "Net.connect(host, port), Net.connectTls(host, port), Net.listen(addr), or Net.bindUdp(addr)"},
+	{"Http", .Module_Singleton, "Http.get(url), Http.post(url, body), Http.postJson(url, json), or Http.request(...)"},
+	{"Poll", .Module_Singleton, "Poll.readable(handles, timeoutMs) or Poll.writable(handles, timeoutMs)"},
+	{"Signal", .Module_Singleton, "Signal.trap(sig), Signal.onSignal(sig, fn), Signal.poll(), or Signal.wait(timeoutMs)"},
+	{"Ffi", .Module_Singleton, "Ffi.open(path), Ffi.libc(), Ffi.libm(), Ffi.alloc(size), or Ffi.withBuffer(size, fn)"},
+	{"StdIn", .Module_Singleton, "StdIn.readLine(), StdIn.readLineOpt(), StdIn.readInt(), or StdIn.fromString(text)"},
+	{"StdOut", .Module_Singleton, "StdOut.println(text), StdOut.print(text), or StdOut.printf(fmt, ...)"},
+	{"StdErr", .Module_Singleton, "StdErr.println(text), StdErr.print(text), or StdErr.printf(fmt, ...)"},
+	{"Console", .Module_Singleton, "Console.readLine(prompt), Console.println(text), or Console.styled(style, text)"},
+	{"Assert", .Module_Singleton, "Assert.assertEq(a, b), Assert.assertTrue(cond), Assert.assertOk(res), ..."},
+}
+
+lookup_stdlib_type_creation :: proc(name: string) -> (StdTypeCreationInfo, bool) {
+	for info in STDLIB_TYPE_CREATION_TABLE {
+		if info.name == name {
+			return info, true
+		}
+	}
+	return {}, false
+}
+
+is_builtin_stdlib_symbol_or_type :: proc(name: string) -> bool {
+	if _, ok := lookup_stdlib_module_doc(name); ok do return true
+	if _, ok := lookup_stdlib_type_doc(name); ok do return true
+	if _, ok := lookup_prelude_function(name); ok do return true
+	switch name {
+	case "Seq", "Long", "Float", "Short", "Byte", "UInt", "Unit", "Any", "Nothing":
+		return true
+	}
+	return false
+}
+
+// Checks whether `sym` is a type, companion object, or constructor exported by `ov`.
+// Returns the canonical built-in symbol name (e.g. `"Iterator"` for `"View"`, or `sym` itself).
+is_stdlib_import_exported_symbol :: proc(ov: StdImportOverview, sym: string) -> (canon_sym: string, ok: bool) {
+	for it in ov.items {
+		if it.name == sym {
+			return sym, true
+		}
+	}
+	switch ov.name {
+	case "std.collections":
+		if sym == "MutableSet" || sym == "View" || sym == "Seq" {
+			return sym, true
+		}
+	case "std.fs":
+		if sym == "Path" || sym == "IoError" {
+			return sym, true
+		}
+	case "std.process":
+		if sym == "IoError" {
+			return sym, true
+		}
+	case "std.encoding":
+		if sym == "Json" || sym == "Csv" || sym == "Toml" {
+			return sym, true
+		}
+	case "std.cli":
+		if sym == "Args" {
+			return "Args", true
+		}
+	case "std.result":
+		if sym == "Some" || sym == "None" || sym == "Ok" || sym == "Err" || sym == "Boolean" {
+			return sym, true
+		}
+	case "std.math":
+		if sym == "Int" || sym == "Long" || sym == "Double" || sym == "Float" {
+			return sym, true
+		}
+	case "std.io":
+		if sym == "Poll" {
+			return "Poll", true
+		}
+	case "std.os":
+		if sym == "Signal" {
+			return "Signal", true
+		}
+	case "std.concurrent":
+		if sym == "Mutex" || sym == "AtomicInt" {
+			return sym, true
+		}
+	}
+	return "", false
+}
+
+lookup_stdlib_default_alias_module :: proc(alias_name: string) -> (mod_name: string, import_path: string, ok: bool) {
+	for ov in STDLIB_IMPORT_OVERVIEWS {
+		if ov.default_alias != "" && ov.default_alias == alias_name && ov.wildcard_owner != "" {
+			return ov.wildcard_owner, ov.name, true
+		}
+	}
+	if alias_name == "sys" {
+		return "Sys", "std.os", true
+	}
+	return "", "", false
 }

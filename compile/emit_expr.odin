@@ -1301,6 +1301,42 @@ emit_ident_read :: proc(c: ^StCompiler, fs: ^FuncScope, name: string) {
 		st_emit(c, .Push, types.data(nil, nil))
 		return
 	}
+	if name == "std" {
+		compile_error_with_note(
+			fs.filepath,
+			"help: import a module with 'import std.<module>.*' or 'import std.<module>', or use built-in types/modules directly (e.g. 'File(\"README.md\")', 'Fs.readString(\"README.md\")')",
+			"Compile error: undefined identifier 'std' ('std' is an import prefix, not a runtime value)",
+		)
+		st_emit(c, .Push, types.data(nil, nil))
+		return
+	}
+	eff_ident_name := name
+	if fs.file_imports != nil {
+		if sel, ok_s := fs.file_imports.selective_syms[name]; ok_s && sel.pkg_id == "$builtin$" {
+			eff_ident_name = sel.orig_name
+		}
+	}
+	if cinfo, has_cinfo := lookup_stdlib_type_creation(eff_ident_name); has_cinfo &&
+	   cinfo.kind != .Direct_Ctor && cinfo.kind != .Module_Singleton {
+		compile_error_with_note(
+			fs.filepath,
+			fmt.tprintf("help: '%s' is a type name, not a runtime value; create instances via %s", eff_ident_name, cinfo.how_to_create),
+			"Compile error: undefined identifier '%s'",
+			name,
+		)
+		st_emit(c, .Push, types.data(nil, nil))
+		return
+	}
+	if mod_owner, imp_p, is_def_alias := lookup_stdlib_default_alias_module(name); is_def_alias {
+		compile_error_with_note(
+			fs.filepath,
+			fmt.tprintf("help: use built-in '%s' directly, or add 'import %s' to bind '%s'", mod_owner, imp_p, name),
+			"Compile error: undefined identifier '%s'",
+			name,
+		)
+		st_emit(c, .Push, types.data(nil, nil))
+		return
+	}
 	if sug, has_sug := suggest_identifier_in_scope(c, fs, name); has_sug {
 		compile_error(fs.filepath, "Compile error: undefined identifier '%s'; did you mean '%s'?", name, sug)
 	} else {
@@ -1690,13 +1726,87 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 			return
 		}
 		if btag, is_bh := resolve_stdlib_module_handle(fs, name); is_bh &&
-		   (btag == "Bytes#Module" || btag == "Map#Module" || btag == "MutableMap#Module" ||
+		   (btag == "List#Module" || btag == "Array#Module" ||
+		    btag == "Bytes#Module" || btag == "Map#Module" || btag == "MutableMap#Module" ||
 		    btag == "Set#Module" || btag == "MutableSet#Module" || btag == "ArrayBuffer#Module" ||
 		    btag == "Deque#Module" || btag == "PriorityQueue#Module" || btag == "Iterator#Module" ||
-		    btag == "StringBuilder#Module" || btag == "Regex#Module" || btag == "DateTime#Module" ||
-		    btag == "Duration#Module" || btag == "ULong#Module" || btag == "Json#Module" ||
-		    btag == "Task#Module" || btag == "Future#Module" || btag == "Channel#Module" ||
-		    btag == "Mutex#Module" || btag == "AtomicInt#Module") {
+		    btag == "Ordering#Module" || btag == "StringBuilder#Module" || btag == "Regex#Module" ||
+		    btag == "DateTime#Module" || btag == "Duration#Module" || btag == "ULong#Module" ||
+		    btag == "Json#Module" || btag == "File#Module" || btag == "CliSpec#Module" ||
+		    btag == "CPtr#Module" || btag == "Task#Module" || btag == "Future#Module" ||
+		    btag == "Channel#Module" || btag == "Mutex#Module" || btag == "AtomicInt#Module") {
+			if btag == "List#Module" {
+				for arg in call.Args {
+					emit_st_expr(c, fs, arg)
+				}
+				st_emit(c, .Push, types.data(i64(len(call.Args)), nil))
+				st_emit(c, .MakeList, nil)
+				return
+			}
+			if btag == "Array#Module" {
+				for arg in call.Args {
+					emit_st_expr(c, fs, arg)
+				}
+				st_emit(c, .Push, types.data(i64(len(call.Args)), nil))
+				st_emit(c, .MakeArray, nil)
+				return
+			}
+			switch btag {
+			case "File#Module":
+				if len(call.Args) < 1 || len(call.Args) > 2 {
+					compile_error_with_note(
+						fs.filepath,
+						"help: pass a file path and optional mode, e.g. File(\"README.md\") or File(\"out.txt\", \"w\")",
+						"Compile error: '%s' expects 1 or 2 arguments (path: String, mode: String = \"r\"), got %d",
+						name, len(call.Args),
+					)
+				}
+			case "CliSpec#Module":
+				if len(call.Args) < 1 || len(call.Args) > 2 {
+					compile_error_with_note(
+						fs.filepath,
+						"help: pass a command name and optional description, e.g. CliSpec(\"myapp\", \"My CLI tool\")",
+						"Compile error: '%s' expects 1 or 2 arguments (name: String, description: String = \"\"), got %d",
+						name, len(call.Args),
+					)
+				}
+			case "CPtr#Module":
+				if len(call.Args) > 1 {
+					compile_error_with_note(
+						fs.filepath,
+						"help: use CPtr() for a null pointer or CPtr(address) to wrap a 64-bit integer address",
+						"Compile error: '%s' expects 0 or 1 argument (address: Int = 0), got %d",
+						name, len(call.Args),
+					)
+				}
+			case "Ordering#Module":
+				if len(call.Args) > 1 {
+					compile_error_with_note(
+						fs.filepath,
+						"help: use Ordering() for natural ascending order, Ordering((a, b) => a < b) for a comparator, or Ordering.by(keyFn)",
+						"Compile error: '%s' expects 0 or 1 argument, got %d",
+						name, len(call.Args),
+					)
+				}
+			case "Duration#Module":
+				if len(call.Args) > 1 {
+					compile_error_with_note(
+						fs.filepath,
+						"help: use Duration() for 0ns, Duration(nanos), or Duration.ofMillis(ms) / Duration.ofSeconds(s) / Duration.parse(\"500ms\")",
+						"Compile error: '%s' expects 0 or 1 argument (nanos: Int = 0), got %d",
+						name, len(call.Args),
+					)
+				}
+			case "DateTime#Module":
+				if len(call.Args) < 3 || len(call.Args) > 8 {
+					compile_error_with_note(
+						fs.filepath,
+						"help: pass DateTime(year, month, day, [hour, minute, second, millis, offsetMinutes]), or use DateTime.parseIso8601(str) / DateTime.fromUnixMillis(ms)",
+						"Compile error: '%s' expects 3 to 8 arguments, got %d",
+						name, len(call.Args),
+					)
+				}
+			}
 			st_emit(c, .Push, types.data(i64(0), nil))
 			st_emit(c, .MakeVariant, types.data(btag, c.arena))
 			for arg in call.Args {
@@ -1705,7 +1815,12 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 			mname := "of"
 			if btag == "Json#Module" {
 				mname = "from"
-			} else if btag == "Task#Module" || btag == "Future#Module" || btag == "Channel#Module" ||
+			} else if btag == "File#Module" {
+				mname = "open"
+			} else if btag == "CliSpec#Module" {
+				mname = "spec"
+			} else if btag == "CPtr#Module" || btag == "Ordering#Module" ||
+			          btag == "Task#Module" || btag == "Future#Module" || btag == "Channel#Module" ||
 			          btag == "Mutex#Module" || btag == "AtomicInt#Module" {
 				mname = "apply"
 			}
@@ -1788,6 +1903,50 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 			return
 		}
 		if name == "$error" {
+			for arg in call.Args {
+				emit_st_expr(c, fs, arg)
+				st_emit(c, .Pop, nil)
+			}
+			st_emit(c, .Push, types.data(nil, nil))
+			return
+		}
+		eff_call_name := name
+		if fs.file_imports != nil {
+			if sel, ok_s := fs.file_imports.selective_syms[name]; ok_s && sel.pkg_id == "$builtin$" {
+				eff_call_name = sel.orig_name
+			}
+		}
+		if cinfo, has_cinfo := lookup_stdlib_type_creation(eff_call_name); has_cinfo {
+			#partial switch cinfo.kind {
+			case .Factory_Method:
+				compile_error_with_note(
+					fs.filepath,
+					fmt.tprintf("help: create a '%s' via %s", eff_call_name, cinfo.how_to_create),
+					"Compile error: '%s' cannot be constructed directly with '%s(...)'",
+					name, name,
+				)
+			case .Enum_Variants:
+				compile_error_with_note(
+					fs.filepath,
+					fmt.tprintf("help: construct '%s' using its variants: %s", eff_call_name, cinfo.how_to_create),
+					"Compile error: '%s' is an enum type and cannot be called directly as '%s(...)'",
+					name, name,
+				)
+			case .Module_Singleton:
+				compile_error_with_note(
+					fs.filepath,
+					fmt.tprintf("help: call a method on '%s', e.g. %s", name, cinfo.how_to_create),
+					"Compile error: '%s' is a standard library module object, not a constructor",
+					name,
+				)
+			case .Literal_Or_Primitive:
+				compile_error_with_note(
+					fs.filepath,
+					fmt.tprintf("help: create '%s' values via %s", eff_call_name, cinfo.how_to_create),
+					"Compile error: '%s' is a built-in scalar type, not a constructor function",
+					name,
+				)
+			}
 			for arg in call.Args {
 				emit_st_expr(c, fs, arg)
 				st_emit(c, .Pop, nil)
@@ -1904,6 +2063,38 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 						spec := fmt.aprintf("%s:%d", mem_callee.Member, len(md.Params), allocator = c.arena)
 						st_emit(c, .InvokeMethod, types.data(spec, c.arena))
 						return
+					}
+				}
+				if owner_btag, is_obh := resolve_stdlib_module_handle(fs, id.Name); is_obh && !is_known_stdlib_member(owner_btag, mem_callee.Member) {
+					if cinfo, has_cinfo := lookup_stdlib_type_creation(mem_callee.Member); has_cinfo {
+						#partial switch cinfo.kind {
+						case .Direct_Ctor:
+							compile_error_with_note(
+								fs.filepath,
+								fmt.tprintf("help: call '%s(...)' directly — %s", mem_callee.Member, cinfo.how_to_create),
+								"Compile error: '%s' is a top-level type/constructor, not a method on '%s'",
+								mem_callee.Member, id.Name,
+							)
+							for arg in call.Args {
+								emit_st_expr(c, fs, arg)
+								st_emit(c, .Pop, nil)
+							}
+							st_emit(c, .Push, types.data(nil, nil))
+							return
+						case .Factory_Method, .Enum_Variants:
+							compile_error_with_note(
+								fs.filepath,
+								fmt.tprintf("help: create '%s' via %s", mem_callee.Member, cinfo.how_to_create),
+								"Compile error: '%s' is a type, not a method on '%s'",
+								mem_callee.Member, id.Name,
+							)
+							for arg in call.Args {
+								emit_st_expr(c, fs, arg)
+								st_emit(c, .Pop, nil)
+							}
+							st_emit(c, .Push, types.data(nil, nil))
+							return
+						}
 					}
 				}
 			}

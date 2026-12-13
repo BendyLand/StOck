@@ -728,7 +728,7 @@ handle_cli_module_invoke :: proc(
 	if arity == 0 {
 		return handle_cli_module_get_member(vm, tag, method_name, allocator)
 	}
-	if (method_name == "spec" || method_name == "command") && (arity == 1 || arity == 2) {
+	if (method_name == "spec" || method_name == "command" || method_name == "apply" || method_name == "of") && (arity == 1 || arity == 2) {
 		name := utils.to_string(args[0].value)
 		desc := utils.to_string(args[1].value) if arity == 2 else ""
 		empty_items := make_list_from_slice(vm, nil)

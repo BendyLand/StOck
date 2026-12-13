@@ -237,7 +237,7 @@ import g %q
 	testing.expect(t, strings.contains(out, "module std.ffi") && strings.contains(out, "def libc(): Result[DynLib, IoError]"), "expected Ffi signatures in :doc \"std/ffi\"")
 	testing.expect(t, strings.contains(out, "def bind(name: String, paramTypes: List[String], retType: String): Result[FfiFn, String]"), "expected DynLib.bind signature in :doc \"std/ffi\"")
 	testing.expect(t, strings.contains(out, "def assertEq[T](actual: T, expected: T, msg: String = \"\"): Unit"), "expected Assert signatures in :doc import std.test.*")
-	testing.expect(t, strings.contains(out, "class CPtr  [import std.ffi]") && strings.contains(out, "def writeCString(text: String): Unit"), "expected full CPtr member list in :doc CPtr")
+	testing.expect(t, strings.contains(out, "class CPtr / object CPtr  [import std.ffi]") && strings.contains(out, "def writeCString(text: String): Unit"), "expected full CPtr member list in :doc CPtr")
 
 	// 4. User package import `:doc g`
 	testing.expect(t, strings.contains(out, "package geom") && strings.contains(out, "Types & Objects:"), "expected package geom overview")
@@ -245,4 +245,39 @@ import g %q
 	testing.expect(t, strings.contains(out, "enum Axis") && strings.contains(out, "case Horizontal"), "expected Axis enum and cases in :doc g")
 	testing.expect(t, strings.contains(out, "object Constants") && strings.contains(out, "origin"), "expected Constants object and member in :doc g")
 	testing.expect(t, strings.contains(out, "Functions & Values:") && strings.contains(out, "def shift(p: Pt, dx: Int): Pt"), "expected shift function signature in :doc g")
+}
+
+@(test)
+test_repl_stdlib_direct_constructors_imports_and_creation_docs :: proc(t: ^testing.T) {
+	script := `:doc File
+:doc TcpStream
+:doc FileStat
+:doc std.fs.FileStat
+import std.fs.File
+val f = File("README.md")
+:type f
+val cspec = CliSpec("demo", "Demo CLI")
+:type cspec
+val p0 = CPtr()
+p0.isNull
+val d = Duration(1500)
+d.toNanos
+val ord = Ordering((a: Int, b: Int) => a > b)
+List(1, 3, 2).sorted(ord)
+:quit
+`
+	out := run_scripted_repl(script, context.temp_allocator)
+
+	// Creation / factory notes in `:doc`
+	testing.expect(t, strings.contains(out, "class File / object File  [import std.fs]"), "expected File doc header")
+	testing.expect(t, strings.contains(out, "Construction: File(path, mode = \"r\")"), "expected direct construction line in :doc File")
+	testing.expect(t, strings.contains(out, "Created via: Net.connect(host, port)") && strings.contains(out, "(not directly constructible with TcpStream(...))"), "expected factory creation line in :doc TcpStream")
+	testing.expect(t, strings.contains(out, "Created via: Fs.stat(path)") && strings.contains(out, "(not directly constructible with FileStat(...))"), "expected factory creation line in :doc FileStat / std.fs.FileStat")
+
+	// Direct constructors, static types, and `import std.fs.File` in REPL
+	testing.expectf(t, strings.contains(out, "Result[File, IoError]"), "expected File(\"README.md\") inferred as Result[File, IoError], got:\n%s", out)
+	testing.expect(t, strings.contains(out, "CliSpec"), "expected CliSpec inferred type")
+	testing.expect(t, strings.contains(out, "Boolean = true"), "expected CPtr().isNull == true")
+	testing.expect(t, strings.contains(out, "Int = 1500"), "expected Duration(1500).toNanos == 1500")
+	testing.expect(t, strings.contains(out, "List(3, 2, 1)"), "expected Ordering((a, b) => a > b) descending sort")
 }

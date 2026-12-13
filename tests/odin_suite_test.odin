@@ -2078,3 +2078,137 @@ test_error_showcase_examples_rejected_leak_free :: proc(t: ^testing.T) {
 		)
 	}
 }
+
+@(test)
+test_stdlib_direct_constructors_imports_and_creation_diagnostics :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	tmp_txt, _ := filepath.join({h.tmp_dir, "direct_file_ctor.txt"}, h.alloc)
+	escaped_txt, _ := strings.replace_all(tmp_txt, "\\", "/", h.alloc)
+
+	src_tmpl := `import std.fs.File
+import std.fs.{File as MyFile, FileStat, readString}
+import std.cli.CliSpec
+import std.ffi.CPtr
+import std.time.Duration
+import std.collections.Ordering
+
+def openAndWrite(p: String): Result[String, IoError] =
+	val wf: MyFile = File(p, "w")?
+	wf.writeLine("direct-ctor-ok")?
+	wf.close()?
+	val rf: File = MyFile.open(p)?
+	val _ = rf.seek(SeekFrom.Start(0))?
+	val line = rf.readText()?
+	rf.close()?
+	val st: FileStat = Fs.stat(p)?
+	assert(st.size > 0)
+	Ok(line.trim + ":" + readString(p)?.trim)
+
+@main def run(): Unit =
+	val res = openAndWrite("__TMP_TXT__")
+	res match
+		case Ok(s) => println(s)
+		case Err(e) => println(s"ERR:${e.message}")
+
+	val spec: CliSpec = CliSpec("tool", "Tool desc").flag("verbose", "v", "Verbose")
+	spec.parse(List("-v")) match
+		case Ok(parsed) => println(s"cli:${parsed.hasFlag("verbose")}")
+		case Err(e) => println(s"cli-err:$e")
+
+	val nullP: CPtr = CPtr()
+	val addrP: CPtr = CPtr(4096)
+	println(s"ptr:${nullP.isNull}:${addrP.address}:${CPtr.nullPtr.isNull}")
+
+	val d0: Duration = Duration()
+	val d1: Duration = Duration(2500)
+	println(s"dur:${d0.toNanos}:${d1.toNanos}")
+
+	val ord0: Ordering = Ordering()
+	val ordDesc: Ordering = Ordering((a: Int, b: Int) => a > b)
+	println(s"ord:${List(3, 1, 2).sorted(ord0)}:${List(3, 1, 2).sorted(ordDesc)}")
+`
+	src, _ := strings.replace_all(src_tmpl, "__TMP_TXT__", escaped_txt, h.alloc)
+
+	out := run_stock_snippet(t, &h, "stdlib_direct_ctors.st", src)
+	testing.expectf(t, strings.contains(out, "direct-ctor-ok:direct-ctor-ok"), "Expected File(...) & selective std.fs imports to work, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "cli:true"), "Expected CliSpec(...) constructor to work, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "ptr:true:4096:true"), "Expected CPtr() / CPtr(addr) / CPtr.nullPtr to work, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "dur:0:2500"), "Expected Duration() / Duration(nanos) to work, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "ord:List(1, 2, 3):List(3, 2, 1)"), "Expected Ordering() / Ordering(lt) to work, got:\n%s", out)
+
+	// Negative diagnostic checks: helpful guidance for wrong arity, non-constructible types, `std.` expressions, and invalid std.* imports.
+	NegCase :: struct {
+		name: string,
+		code: string,
+		frag: string,
+	}
+	neg_cases := []NegCase{
+		{
+			name = "neg_file_zero_args.st",
+			code = "@main def run(): Unit =\n\tval f = File()\n",
+			frag = "'File' expects 1 or 2 arguments (path: String, mode: String = \"r\"), got 0",
+		},
+		{
+			name = "neg_tcpstream_direct.st",
+			code = "@main def run(): Unit =\n\tval s = TcpStream(\"127.0.0.1\", 80)\n",
+			frag = "create a 'TcpStream' via Net.connect(host, port)",
+		},
+		{
+			name = "neg_filestat_direct.st",
+			code = "import std.fs.FileStat\n@main def run(): Unit =\n\tval s = FileStat(\"README.md\")\n",
+			frag = "create a 'FileStat' via Fs.stat(path)",
+		},
+		{
+			name = "neg_dynlib_ident.st",
+			code = "@main def run(): Unit =\n\tval x = DynLib\n",
+			frag = "'DynLib' is a type name, not a runtime value; create instances via Ffi.open(path)",
+		},
+		{
+			name = "neg_option_call.st",
+			code = "@main def run(): Unit =\n\tval x = Option(1)\n",
+			frag = "construct 'Option' using its variants: Some(value) or None",
+		},
+		{
+			name = "neg_fs_singleton_call.st",
+			code = "@main def run(): Unit =\n\tval x = Fs(\"README.md\")\n",
+			frag = "'Fs' is a standard library module object, not a constructor",
+		},
+		{
+			name = "neg_fs_dot_file_ctor.st",
+			code = "import std.fs\n@main def run(): Unit =\n\tval x = fs.File(\"README.md\")\n",
+			frag = "'File' is a top-level type/constructor, not a method on 'fs'",
+		},
+		{
+			name = "neg_std_expr_prefix.st",
+			code = "@main def run(): Unit =\n\tval x = std.fs.File(\"README.md\")\n",
+			frag = "'std' is an import prefix, not a runtime value",
+		},
+		{
+			name = "neg_std_unknown_symbol.st",
+			code = "import std.fs.NonExistentThing\n@main def run(): Unit =\n\tprintln(1)\n",
+			frag = "Cannot find 'NonExistentThing' in standard library module 'std.fs'",
+		},
+		{
+			name = "neg_std_unknown_module.st",
+			code = "import std.nonexistentmod\n@main def run(): Unit =\n\tprintln(1)\n",
+			frag = "Unknown standard library module 'std.nonexistentmod'",
+		},
+	}
+	for nc in neg_cases {
+		p, _ := filepath.join({h.tmp_dir, nc.name}, h.alloc)
+		_ = os.write_entire_file_from_string(p, nc.code)
+		snap := compile.analyze_entry_for_lsp(p, h.alloc)
+		diags := snap.diagnostics[p]
+		testing.expectf(t, len(diags) > 0, "Expected diagnostic for %s, got 0", nc.name)
+		matched := false
+		for d in diags {
+			if strings.contains(d.message, nc.frag) {
+				matched = true
+				break
+			}
+		}
+		testing.expectf(t, matched, "Expected diagnostic containing '%s' for %s, got: %v", nc.frag, nc.name, diags)
+	}
+}

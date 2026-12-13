@@ -85,7 +85,7 @@ io_custom_error :: proc(vm: ^VM, kind: string, msg: string, allocator: mem.Alloc
 // ============================================================================
 
 is_path_or_fs_module_tag :: proc(tag: string) -> bool {
-	return tag == "Path#Module" || tag == "Fs#Module" || tag == "SeekFrom#Module"
+	return tag == "Path#Module" || tag == "Fs#Module" || tag == "File#Module" || tag == "SeekFrom#Module"
 }
 
 handle_path_or_fs_module_get_member :: proc(vm: ^VM, tag: string, member: string, allocator: mem.Allocator) -> bool {
@@ -594,7 +594,7 @@ handle_file_invoke_method :: proc(
 
 	if arity == 0 {
 		switch method_name {
-		case "readAll":
+		case "readAll", "readBytes":
 			raw, rerr := file_read_all_bytes(fh, allocator)
 			if rerr != nil {
 				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, rerr, fh.path, allocator)))
@@ -602,7 +602,7 @@ handle_file_invoke_method :: proc(
 			}
 			push(vm, alloc_ok_variant(vm, make_bytes_from_slice(vm, raw)))
 			return false
-		case "readString":
+		case "readString", "readText":
 			raw, rerr := file_read_all_bytes(fh, allocator)
 			if rerr != nil {
 				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, rerr, fh.path, allocator)))
@@ -689,7 +689,7 @@ handle_file_invoke_method :: proc(
 
 	if arity == 1 {
 		switch method_name {
-		case "read":
+		case "read", "readBytes":
 			max_n := max(0, int(utils.to_int(args[0].value)))
 			if max_n == 0 {
 				push(vm, alloc_ok_variant(vm, make_bytes_from_slice(vm, nil)))
@@ -734,7 +734,7 @@ handle_file_invoke_method :: proc(
 			}
 			push(vm, alloc_ok_variant(vm, types.Data{kind = string, value = strings.clone_from_bytes(raw, allocator)}))
 			return false
-		case "write", "writeString":
+		case "write", "writeString", "writeText", "writeBytes":
 			raw: []u8
 			if args[0].kind == types.ref {
 				bobj, is_b := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Bytes)
@@ -762,10 +762,31 @@ handle_file_invoke_method :: proc(
 			push(vm, alloc_ok_variant(vm, types.data(i64(n), nil)))
 			return false
 		case "seek":
-			off := utils.to_int(args[0].value)
+			off := i64(0)
+			whence := io.Seek_From.Start
+			if args[0].kind == types.ref {
+				if v, is_v := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Variant); is_v {
+					parsed_w, ok_w := parse_seek_whence(vm, args[0])
+					if !ok_w {
+						push(vm, alloc_err_variant(vm, io_custom_error(vm, "InvalidInput", "Invalid seek origin", allocator)))
+						return false
+					}
+					whence = parsed_w
+					if len(v.fields) >= 1 {
+						off = utils.to_int(v.fields[0].value)
+					}
+				} else {
+					off = utils.to_int(args[0].value)
+				}
+			} else {
+				off = utils.to_int(args[0].value)
+			}
+			if whence == .Current {
+				off -= i64(len(fh.chunk) - fh.chunk_pos)
+			}
 			fh.chunk = nil
 			fh.chunk_pos = 0
-			new_pos, serr := os.seek(fh.file, off, .Start)
+			new_pos, serr := os.seek(fh.file, off, whence)
 			if serr != nil {
 				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, serr, fh.path, allocator)))
 				return false

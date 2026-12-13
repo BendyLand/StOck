@@ -700,6 +700,44 @@ handle_ffi_module_get_member :: proc(vm: ^VM, member: string, allocator: mem.All
 	return false
 }
 
+handle_cptr_module_get_member :: proc(vm: ^VM, member: string, allocator: mem.Allocator) -> bool {
+	switch member {
+	case "toString":
+		push(vm, types.Data{kind = string, value = "CPtr"})
+		return false
+	case "nullPtr", "null", "zero", "apply", "of":
+		if comptime_abort(vm, "CPtr cannot be constructed at comptime") do return false
+		push(vm, alloc_cptr_data(vm, 0))
+		return false
+	}
+	assert_msg(false, fmt.aprintf("Unknown CPtr member '%s'", member, allocator = allocator), vm, allocator)
+	return false
+}
+
+handle_cptr_module_invoke :: proc(
+	vm: ^VM,
+	method_name: string,
+	arity: int,
+	allocator: mem.Allocator,
+) -> bool {
+	args_buf: [8]types.Data
+	_, args := pop_call_args(vm, arity, &args_buf, allocator)
+
+	if comptime_abort(vm, "CPtr cannot be constructed at comptime") {
+		return false
+	}
+	if arity == 0 {
+		return handle_cptr_module_get_member(vm, method_name, allocator)
+	}
+	if arity == 1 && (method_name == "apply" || method_name == "of" || method_name == "fromAddress") {
+		addr := uintptr(transmute(u64)utils.to_int(args[0].value))
+		push(vm, alloc_cptr_data(vm, addr))
+		return false
+	}
+	assert_msg(false, fmt.aprintf("Unknown CPtr method '%s' with %d argument(s)", method_name, arity, allocator = allocator), vm, allocator)
+	return false
+}
+
 handle_ffi_module_invoke :: proc(
 	vm: ^VM,
 	method_name: string,

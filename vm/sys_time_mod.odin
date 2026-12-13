@@ -1645,13 +1645,13 @@ handle_duration_module_invoke_args :: proc(
 	allocator: mem.Allocator,
 ) -> bool {
 	arity := len(args)
-	if arity == 0 && (method_name == "zero" || method_name == "Zero" || method_name == "ZERO") {
+	if arity == 0 && (method_name == "zero" || method_name == "Zero" || method_name == "ZERO" || method_name == "of" || method_name == "apply") {
 		push(vm, alloc_duration_struct(vm, 0))
 		return false
 	}
 	if arity == 1 {
 		switch method_name {
-		case "ofNanos", "nanos":
+		case "ofNanos", "nanos", "of", "apply":
 			push(vm, alloc_duration_struct(vm, scaled_duration_nanos(args[0], 1)))
 			return false
 		case "ofMicros", "micros":

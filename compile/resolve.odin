@@ -352,7 +352,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Bytes#Module":
 		switch name {
-		case "empty", "alloc", "of", "fromString", "fromSeq", "fromList", "fromArray", "fromHex", "fromBase64":
+		case "empty", "alloc", "of", "fromString", "fromUtf8", "fromSeq", "fromList", "fromArray", "fromHex", "fromBase64":
 			return true
 		}
 	case "Map#Module", "MutableMap#Module", "Set#Module", "MutableSet#Module", "ArrayBuffer#Module", "Deque#Module":
@@ -373,7 +373,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Ordering#Module":
 		switch name {
-		case "by", "reverse", "natural", "compare":
+		case "apply", "of", "by", "reverse", "natural", "fromLessThan", "compare":
 			return true
 		}
 	case "StringBuilder#Module":
@@ -395,13 +395,19 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Fs#Module":
 		switch name {
-		case "readString", "readBytes", "readLines", "lines", "writeString", "writeBytes",
-		     "appendString", "appendBytes", "open", "withFile",
+		case "readString", "readText", "readBytes", "readLines", "lines",
+		     "writeString", "writeText", "writeBytes",
+		     "appendString", "appendText", "appendBytes", "open", "withFile",
 		     "exists", "isFile", "isDir", "isDirectory", "isSymlink",
 		     "stat", "lstat", "listDir", "readDir", "walkDir", "walkDirIter", "glob",
 		     "mkdir", "mkdirAll", "remove", "removeAll", "rename", "move", "copy", "copyFile",
 		     "canonicalize", "absPath", "symlink", "readLink",
-		     "createTempFile", "openTempFile", "createTempDir":
+		     "createTempFile", "openTempFile", "createTempDir", "tempDir":
+			return true
+		}
+	case "File#Module":
+		switch name {
+		case "open", "openRead", "withFile", "apply", "of", "toString":
 			return true
 		}
 	case "SeekFrom#Module":
@@ -493,7 +499,12 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Args#Module", "Cli#Module":
 		switch name {
-		case "parseSys", "parse", "spec", "app":
+		case "parseSys", "parse", "spec", "app", "command":
+			return true
+		}
+	case "CliSpec#Module":
+		switch name {
+		case "spec", "command", "apply", "of", "toString":
 			return true
 		}
 	case "Net#Module":
@@ -521,7 +532,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Mutex#Module":
 		switch name {
-		case "apply", "new":
+		case "apply", "new", "withLock":
 			return true
 		}
 	case "AtomicInt#Module":
@@ -544,6 +555,11 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		switch name {
 		case "open", "libc", "libm", "nullPtr", "null", "sizeofPtr", "ext", "fromAddress",
 		     "alloc", "free", "cString", "withBuffer", "withCString", "memcpy":
+			return true
+		}
+	case "CPtr#Module":
+		switch name {
+		case "null", "nullPtr", "zero", "fromAddress", "apply", "of", "toString":
 			return true
 		}
 	case "List#Module", "Array#Module":
@@ -597,6 +613,7 @@ resolve_stdlib_module_handle :: proc(fs: ^FuncScope, name: string) -> (string, b
 	case "Regex":         return "Regex#Module", true
 	case "Path":          return "Path#Module", true
 	case "Fs":            return "Fs#Module", true
+	case "File":          return "File#Module", true
 	case "SeekFrom":      return "SeekFrom#Module", true
 	case "Sys":           return "Sys#Module", true
 	case "Process":       return "Process#Module", true
@@ -612,6 +629,7 @@ resolve_stdlib_module_handle :: proc(fs: ^FuncScope, name: string) -> (string, b
 	case "Toml":          return "Toml#Module", true
 	case "Args":          return "Args#Module", true
 	case "Cli":           return "Cli#Module", true
+	case "CliSpec":       return "CliSpec#Module", true
 	case "Net":           return "Net#Module", true
 	case "Http":          return "Http#Module", true
 	case "Task":          return "Task#Module", true
@@ -622,6 +640,7 @@ resolve_stdlib_module_handle :: proc(fs: ^FuncScope, name: string) -> (string, b
 	case "Poll":          return "Poll#Module", true
 	case "Signal":        return "Signal#Module", true
 	case "Ffi":           return "Ffi#Module", true
+	case "CPtr":          return "CPtr#Module", true
 	case "Assert":        return "Assert#Module", true
 	case "IoError":       return "IoError#Module", true
 	case "NetError":      return "NetError#Module", true
@@ -672,6 +691,11 @@ resolve_type_alias :: proc(c: ^StCompiler, pkg_id: string, file_imports: ^FileIm
 		}
 		if file_imports != nil {
 			if sel, has_sel := file_imports.selective_syms[nt.Name]; has_sel {
+				if sel.pkg_id == "$builtin$" && sel.orig_name != nt.Name {
+					rewritten := new(ast.StType, c.arena)
+					rewritten^ = ast.StNamedType{Name = sel.orig_name, TypeArgs = nt.TypeArgs}
+					return rewritten
+				}
 				sq := pkg_qual(sel.pkg_id, sel.orig_name, c.arena)
 				if target, ok := c.type_aliases[sq]; ok {
 					cur = instantiate_type_alias(c, sq, target, nt.TypeArgs)

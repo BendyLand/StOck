@@ -913,7 +913,12 @@ render_stdlib_import_overview :: proc(ov: compile.StdImportOverview, use_color: 
 		if len(ov.default_alias) > 0 {
 			fmt.sbprintf(&b, "\n    import %s              — binds module alias '%s' -> %s", ov.name, ov.default_alias, ov.wildcard_owner)
 		}
-		fmt.sbprintf(&b, "\n    import %s.{{...}}        — selectively imports listed types or %s members", ov.name, ov.wildcard_owner)
+		fmt.sbprintf(&b, "\n    import %s.<Symbol>     — imports a single type or %s member", ov.name, ov.wildcard_owner)
+		strings.write_string(&b, "\n    import ")
+		strings.write_string(&b, ov.name)
+		strings.write_string(&b, ".{...}        — selectively imports listed types or ")
+		strings.write_string(&b, ov.wildcard_owner)
+		strings.write_string(&b, " members")
 	} else {
 		names_b := strings.builder_make(context.temp_allocator)
 		for it, idx in ov.items {
@@ -922,6 +927,7 @@ render_stdlib_import_overview :: proc(ov: compile.StdImportOverview, use_color: 
 		}
 		exported_list := strings.to_string(names_b)
 		fmt.sbprintf(&b, "\n    import %s.*            — exports %s", ov.name, exported_list)
+		fmt.sbprintf(&b, "\n    import %s.<Symbol>     — imports a single type or module", ov.name)
 		strings.write_string(&b, "\n    import ")
 		strings.write_string(&b, ov.name)
 		strings.write_string(&b, ".{...}        — selectively imports/aliases from {")
@@ -943,6 +949,19 @@ render_stdlib_import_overview :: proc(ov: compile.StdImportOverview, use_color: 
 		}
 		strings.write_string(&b, "— ")
 		strings.write_string(&b, it.summary)
+		if cinfo, ok_c := compile.lookup_stdlib_type_creation(it.name); ok_c {
+			#partial switch cinfo.kind {
+			case .Direct_Ctor:
+				strings.write_string(&b, "\n        Construction: ")
+				strings.write_string(&b, cinfo.how_to_create)
+			case .Factory_Method:
+				strings.write_string(&b, "\n        Created via: ")
+				strings.write_string(&b, cinfo.how_to_create)
+			case .Enum_Variants:
+				strings.write_string(&b, "\n        Variants: ")
+				strings.write_string(&b, cinfo.how_to_create)
+			}
+		}
 	}
 
 	// 3. Explicit Method, Variant & Field Signatures
@@ -1014,11 +1033,25 @@ render_stdlib_symbol_overview :: proc(md: compile.StdModuleDoc, sym_name: string
 		strings.write_string(&b, "\n  ")
 		strings.write_string(&b, md.doc)
 	}
+	if cinfo, ok_c := compile.lookup_stdlib_type_creation(sym_name); ok_c {
+		#partial switch cinfo.kind {
+		case .Direct_Ctor, .Literal_Or_Primitive:
+			strings.write_string(&b, "\n  Construction: ")
+			strings.write_string(&b, cinfo.how_to_create)
+		case .Factory_Method:
+			strings.write_string(&b, "\n  Created via: ")
+			strings.write_string(&b, cinfo.how_to_create)
+			fmt.sbprintf(&b, "  (not directly constructible with %s(...))", sym_name)
+		case .Enum_Variants:
+			strings.write_string(&b, "\n  Constructed via variants: ")
+			strings.write_string(&b, cinfo.how_to_create)
+		}
+	}
 	mod_members := compile.get_stdlib_module_members(sym_name)
 	inst_members := collect_combined_instance_members(sym_name, context.temp_allocator)
 
 	if len(mod_members) > 0 {
-		title := "Variants & Constructors:" if strings.has_prefix(md.signature, "enum ") else "Module Members:"
+		title := "Variants & Constructors:" if strings.has_prefix(md.signature, "enum ") else ("Constructors & Companion Members:" if strings.has_prefix(md.signature, "class ") else "Module Members:")
 		write_member_signature_block(&b, title, mod_members, 0, "", use_color)
 	}
 	if len(inst_members) > 0 {
@@ -1224,11 +1257,26 @@ probe_external_package_doc :: proc(
 		}
 	}
 	if sel, is_sel := ifile.imports.selective_syms["__repl_doc_pkg"]; is_sel && sel.pkg_id == "$builtin$" {
+		is_sub_sym := strings.count(clean_path, "/") >= 2
 		if md, ok_m := compile.lookup_stdlib_module_doc(sel.orig_name); ok_m {
-			if ov, ok_ov := compile.lookup_stdlib_import_overview(md.import_path); ok_ov {
-				return render_stdlib_import_overview(ov, use_color, alloc), true
+			if !is_sub_sym {
+				if ov, ok_ov := compile.lookup_stdlib_import_overview(md.import_path); ok_ov {
+					return render_stdlib_import_overview(ov, use_color, alloc), true
+				}
 			}
 			return render_stdlib_symbol_overview(md, sel.orig_name, use_color, alloc), true
+		}
+		if td, ok_t := compile.lookup_stdlib_type_doc(sel.orig_name); ok_t {
+			return render_stdlib_symbol_overview(td, sel.orig_name, use_color, alloc), true
+		}
+	}
+	if sm, is_sm := ifile.imports.selective_members["__repl_doc_pkg"]; is_sm {
+		owner_name := sm.owner_qkey
+		if hash := strings.index_byte(owner_name, '#'); hash > 0 {
+			owner_name = owner_name[:hash] if !strings.has_prefix(owner_name, "IO#") else owner_name[hash + 1:]
+		}
+		if mem_info, ok_mi := compile.lookup_stdlib_module_member(owner_name, sm.orig_name); ok_mi {
+			return render_doc_card(fmt.tprintf("%s.%s — %s", owner_name, sm.orig_name, mem_info.signature), mem_info.doc, "", use_color, alloc), true
 		}
 	}
 	if target_pkg, ok_a := ifile.imports.aliases["__repl_doc_pkg"]; ok_a {
@@ -1268,12 +1316,37 @@ format_repl_doc_query :: proc(
 		return "Usage: :doc <symbol | std.<module> | \"pkg_path\" | Type.member | expression>", false
 	}
 
-	// 1. Root `std` index & `std.<module>` / `"std/<module>"` import overview lookup
+	// 1. Root `std` index & `std.<module>` / `"std/<module>"` / `std.<module>.<Symbol>` import overview lookup
 	if q == "std" || q == "std.*" || q == "std/*" {
 		return render_stdlib_root_index(use_color, alloc), true
 	}
 	if ov, is_ov := compile.lookup_stdlib_import_overview(q); is_ov {
 		return render_stdlib_import_overview(ov, use_color, alloc), true
+	}
+	if (strings.has_prefix(q, "std.") || strings.has_prefix(q, "std/")) && strings.index_any(q, " ()[]{}\"'") < 0 {
+		sep_ch := u8('.') if strings.has_prefix(q, "std.") else u8('/')
+		rest := q[4:]
+		if sub_sep := strings.index_byte(rest, sep_ch); sub_sep > 0 {
+			mod_part := q[:4 + sub_sep]
+			tail := rest[sub_sep + 1:]
+			if len(tail) > 0 && strings.index_byte(tail, sep_ch) < 0 {
+				if ov_sub, ok_ov_sub := compile.lookup_stdlib_import_overview(mod_part); ok_ov_sub {
+					if csym, ok_cs := compile.is_stdlib_import_exported_symbol(ov_sub, tail); ok_cs {
+						if md, ok_m := compile.lookup_stdlib_module_doc(csym); ok_m {
+							return render_stdlib_symbol_overview(md, csym, use_color, alloc), true
+						}
+						if td, ok_t := compile.lookup_stdlib_type_doc(csym); ok_t {
+							return render_stdlib_symbol_overview(td, csym, use_color, alloc), true
+						}
+					}
+					if len(ov_sub.wildcard_owner) > 0 {
+						if sm, ok_m := compile.lookup_stdlib_module_member(ov_sub.wildcard_owner, tail); ok_m {
+							return render_doc_card(fmt.tprintf("%s.%s — %s", ov_sub.wildcard_owner, tail, sm.signature), sm.doc, fmt.tprintf("import %s.%s", ov_sub.name, tail), use_color, alloc), true
+						}
+					}
+				}
+			}
+		}
 	}
 
 	tmp_arena := utils.make_arena()

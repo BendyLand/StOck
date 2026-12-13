@@ -563,7 +563,13 @@ is_active_type_param :: proc(fs: ^FuncScope, name: string) -> bool {
 }
 
 canonicalize_type_head :: proc(c: ^StCompiler, fs: ^FuncScope, raw_name: string) -> string {
-	switch raw_name {
+	eff_name := raw_name
+	if fs.file_imports != nil {
+		if sel, has_sel := fs.file_imports.selective_syms[raw_name]; has_sel && sel.pkg_id == "$builtin$" {
+			eff_name = sel.orig_name
+		}
+	}
+	switch eff_name {
 	case "Bool":
 		return "Boolean"
 	case "View":
@@ -578,7 +584,7 @@ canonicalize_type_head :: proc(c: ^StCompiler, fs: ^FuncScope, raw_name: string)
 	     "ParsedUrl", "Json", "CliSpec", "ParsedArgs", "TcpStream", "TcpListener", "UdpSocket", "HttpResponse",
 	     "Future", "Channel", "Mutex", "AtomicInt", "Poll", "Signal",
 	     "Ffi", "DynLib", "FfiFn", "CPtr":
-		return raw_name
+		return eff_name
 	}
 	if dot := strings.index_byte(raw_name, '.'); dot > 0 {
 		pkg_alias := raw_name[:dot]
@@ -1090,7 +1096,7 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 				}
 			}
 			if id.Name == "List" || id.Name == "Array" || id.Name == "Set" || id.Name == "MutableSet" ||
-			   id.Name == "ArrayBuffer" || id.Name == "Deque" || id.Name == "Iterator" || id.Name == "View" {
+			   id.Name == "ArrayBuffer" || id.Name == "Deque" || id.Name == "PriorityQueue" || id.Name == "Iterator" || id.Name == "View" {
 				out_head := "Iterator" if id.Name == "View" else id.Name
 				if len(e.TypeArgs) == 1 {
 					return make_named_type(out_head, e.TypeArgs, c.arena)
@@ -1149,6 +1155,34 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 			}
 			if id.Name == "AtomicInt" && !is_shadowed(c, fs, "AtomicInt") {
 				return make_named_type("AtomicInt", nil, c.arena)
+			}
+			if !is_shadowed(c, fs, id.Name) {
+				if btag, is_bh := resolve_stdlib_module_handle(fs, id.Name); is_bh {
+					switch btag {
+					case "File#Module":
+						return make_result_type("File", "IoError", c.arena)
+					case "CliSpec#Module":
+						return make_named_type("CliSpec", nil, c.arena)
+					case "CPtr#Module":
+						return make_named_type("CPtr", nil, c.arena)
+					case "Ordering#Module":
+						return make_named_type("Ordering", e.TypeArgs, c.arena)
+					case "Bytes#Module":
+						return make_named_type("Bytes", nil, c.arena)
+					case "StringBuilder#Module":
+						return make_named_type("StringBuilder", nil, c.arena)
+					case "Regex#Module":
+						return make_named_type("Regex", nil, c.arena)
+					case "ULong#Module":
+						return make_named_type("ULong", nil, c.arena)
+					case "Duration#Module":
+						return make_named_type("Duration", nil, c.arena)
+					case "DateTime#Module":
+						return make_result_type("DateTime", "String", c.arena)
+					case "Json#Module":
+						return make_named_type("Json", nil, c.arena)
+					}
+				}
 			}
 			if id.Name == "Some" && len(e.Args) == 1 {
 				inner := infer_concrete_expr_type(c, fs, e.Args[0], emit_diagnostics)
@@ -2057,6 +2091,11 @@ infer_stdlib_module_call_type :: proc(
 	emit_diagnostics: bool,
 ) -> ^ast.StType {
 	switch mod_tag {
+	case "File#Module":
+		switch member {
+		case "open", "openRead", "apply", "of":
+			return make_result_type("File", "IoError", c.arena)
+		}
 	case "Fs#Module":
 		switch member {
 		case "lines", "walkDirIter":
@@ -2277,7 +2316,12 @@ infer_stdlib_module_call_type :: proc(
 		switch member {
 		case "parse", "parseSys":
 			return make_named_type("ParsedArgs", nil, c.arena)
-		case "spec", "app":
+		case "spec", "app", "command":
+			return make_named_type("CliSpec", nil, c.arena)
+		}
+	case "CliSpec#Module":
+		switch member {
+		case "spec", "command", "apply", "of":
 			return make_named_type("CliSpec", nil, c.arena)
 		}
 	case "Net#Module":
@@ -2488,6 +2532,11 @@ infer_stdlib_module_call_type :: proc(
 			return make_named_type("Int", nil, c.arena)
 		case "resetAll", "clear", "clearPending":
 			return make_named_type("Unit", nil, c.arena)
+		}
+	case "CPtr#Module":
+		switch member {
+		case "null", "nullPtr", "zero", "fromAddress", "apply", "of":
+			return make_named_type("CPtr", nil, c.arena)
 		}
 	case "Ffi#Module":
 		switch member {

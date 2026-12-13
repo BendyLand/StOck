@@ -965,6 +965,32 @@ register_owner_member_import :: proc(fi: ^FileImports, owner_qkey: string, imp: 
 	}
 }
 
+format_stdlib_export_list :: proc(ov: StdImportOverview, arena: mem.Allocator) -> string {
+	b := strings.builder_make(arena)
+	for it, idx in ov.items {
+		if idx > 0 {
+			strings.write_string(&b, ", ")
+		}
+		strings.write_string(&b, it.name)
+	}
+	return strings.to_string(b)
+}
+
+stdlib_symbol_owner_tag :: proc(sym: string, arena: mem.Allocator) -> (string, bool) {
+	switch sym {
+	case "StdIn", "StdOut", "StdErr", "Console":
+		return fmt.aprintf("IO#%s", sym, allocator = arena), true
+	case "View":
+		return "Iterator#Module", true
+	case "Option", "Result":
+		return "", false
+	}
+	if _, ok_m := lookup_stdlib_module_doc(sym); ok_m {
+		return fmt.aprintf("%s#Module", sym, allocator = arena), true
+	}
+	return "", false
+}
+
 resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 	arena := loader.arena
 	loader.visit_state[unit.canon_key] = 1
@@ -1030,11 +1056,30 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/iter" || imp.Path == "std/ordering" ||
 			   imp.Path == "std/errors" || imp.Path == "std/result" || imp.Path == "std/text" || imp.Path == "std/encoding" ||
 			   imp.Path == "std/concurrent" || imp.Path == "std/sync" || imp.Path == "std/ffi" {
+				ov, has_ov := lookup_stdlib_import_overview(imp.Path)
+				imp_p_len := max(imp.PathSpan.end - imp.PathSpan.start, 1)
 				for sel in imp.Selectors {
-					if !sel.IsWildcard && sel.LocalName != "_" {
-						lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
-							pkg_id    = "$builtin$",
-							orig_name = sel.OrigName,
+					if !sel.IsWildcard {
+						canon_orig := sel.OrigName
+						if has_ov {
+							if csym, ok_sym := is_stdlib_import_exported_symbol(ov, sel.OrigName); ok_sym {
+								canon_orig = csym
+							} else {
+								exports := format_stdlib_export_list(ov, arena)
+								loader_error_span(
+									fp, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+									fmt.tprintf("help: '%s' exports %s", ov.name, exports),
+									"Cannot find '%s' in standard library module '%s'",
+									sel.OrigName, ov.name,
+								)
+								continue
+							}
+						}
+						if sel.LocalName != "_" {
+							lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
+								pkg_id    = "$builtin$",
+								orig_name = canon_orig,
+							}
 						}
 					}
 				}
@@ -1116,24 +1161,49 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 					if imp.IsUsing && !slice.contains(lf.imports.using_owners[:], owner_tag) {
 						append(&lf.imports.using_owners, owner_tag)
 					}
+					ov, has_ov := lookup_stdlib_import_overview(imp.Path)
+					imp_p_len := max(imp.PathSpan.end - imp.PathSpan.start, 1)
 					for sel in imp.Selectors {
 						if sel.IsWildcard {
 							if !slice.contains(lf.imports.using_owners[:], owner_tag) {
 								append(&lf.imports.using_owners, owner_tag)
 							}
-						} else if sel.LocalName != "_" {
-							if sel.OrigName == canon_mod || sel.OrigName == "SeekFrom" ||
-							   sel.OrigName == "DateTime" || sel.OrigName == "Duration" ||
-							   sel.OrigName == "Args" || sel.OrigName == "Cli" ||
-							   sel.OrigName == "Task" || sel.OrigName == "Future" || sel.OrigName == "Channel" ||
-							   sel.OrigName == "Poll" || sel.OrigName == "Mutex" || sel.OrigName == "AtomicInt" || sel.OrigName == "Signal" ||
-							   sel.OrigName == "Ffi" || sel.OrigName == "DynLib" || sel.OrigName == "FfiFn" || sel.OrigName == "CPtr" ||
-							   sel.OrigName == "NetError" || sel.OrigName == "IoError" {
-								lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
-									pkg_id    = "$builtin$",
-									orig_name = sel.OrigName,
+						} else {
+							if has_ov {
+								if csym, ok_sym := is_stdlib_import_exported_symbol(ov, sel.OrigName); ok_sym {
+									if sel.LocalName != "_" {
+										lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
+											pkg_id    = "$builtin$",
+											orig_name = csym,
+										}
+									}
+									continue
 								}
-							} else {
+							} else if sel.OrigName == canon_mod || is_builtin_stdlib_symbol_or_type(sel.OrigName) {
+								if sel.LocalName != "_" {
+									lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
+										pkg_id    = "$builtin$",
+										orig_name = sel.OrigName,
+									}
+								}
+								continue
+							}
+							if is_known_stdlib_member(owner_tag, sel.OrigName) {
+								if sel.LocalName != "_" {
+									lf.imports.selective_members[sel.LocalName] = SelectiveMember {
+										owner_qkey = owner_tag,
+										orig_name  = sel.OrigName,
+									}
+								}
+							} else if has_ov {
+								exports := format_stdlib_export_list(ov, arena)
+								loader_error_span(
+									fp, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+									fmt.tprintf("help: '%s' exports %s (plus %s.* methods)", ov.name, exports, canon_mod),
+									"Cannot find '%s' in standard library module '%s'",
+									sel.OrigName, ov.name,
+								)
+							} else if sel.LocalName != "_" {
 								lf.imports.selective_members[sel.LocalName] = SelectiveMember {
 									owner_qkey = owner_tag,
 									orig_name  = sel.OrigName,
@@ -1190,6 +1260,8 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			   imp.Path == "MutableMap" || imp.Path == "std/collections/MutableMap" ||
 			   imp.Path == "Set" || imp.Path == "std/collections/Set" ||
 			   imp.Path == "MutableSet" || imp.Path == "std/collections/MutableSet" ||
+			   imp.Path == "List" || imp.Path == "std/collections/List" ||
+			   imp.Path == "Array" || imp.Path == "std/collections/Array" ||
 			   imp.Path == "ArrayBuffer" || imp.Path == "std/collections/ArrayBuffer" ||
 			   imp.Path == "Deque" || imp.Path == "std/collections/Deque" ||
 			   imp.Path == "PriorityQueue" || imp.Path == "std/collections/PriorityQueue" ||
@@ -1200,7 +1272,10 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			   imp.Path == "DateTime" || imp.Path == "std/time/DateTime" ||
 			   imp.Path == "Duration" || imp.Path == "std/time/Duration" ||
 			   imp.Path == "ULong" || imp.Path == "std/math/ULong" ||
+			   imp.Path == "File" || imp.Path == "std/fs/File" ||
 			   imp.Path == "SeekFrom" || imp.Path == "std/fs/SeekFrom" ||
+			   imp.Path == "CliSpec" || imp.Path == "std/cli/CliSpec" ||
+			   imp.Path == "CPtr" || imp.Path == "std/ffi/CPtr" ||
 			   imp.Path == "IoError" || imp.Path == "std/errors/IoError" ||
 			   imp.Path == "NetError" || imp.Path == "std/errors/NetError" {
 				short_m := imp.Path
@@ -1211,10 +1286,13 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				mod_owner := fmt.aprintf("%s#Module", canon_m, allocator = arena)
 				if imp.IsUsing || len(imp.Selectors) > 0 {
 					register_owner_member_import(&lf.imports, mod_owner, imp)
-				} else if imp.Alias != "" && imp.Alias != "_" {
-					lf.imports.selective_syms[imp.Alias] = SelectiveSym {
-						pkg_id    = "$builtin$",
-						orig_name = canon_m,
+				} else {
+					local_alias := imp.Alias if imp.Alias != "" else short_m
+					if local_alias != "_" {
+						lf.imports.selective_syms[local_alias] = SelectiveSym {
+							pkg_id    = "$builtin$",
+							orig_name = canon_m,
+						}
 					}
 				}
 				continue
@@ -1238,6 +1316,137 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 						}
 					}
 				}
+				continue
+			}
+
+			// 0e. Unified catch-all for `std.*` / `std/<module>/<SymbolOrMember>` imports
+			// (e.g. `import std.fs.FileStat`, `import std.net.TcpStream`, `import std.fs.readString`,
+			// `import std.result.Option`, plus clean stdlib-specific diagnostics on typos)
+			if imp.Path == "std" || strings.has_prefix(imp.Path, "std/") {
+				imp_p_len := max(imp.PathSpan.end - imp.PathSpan.start, 1)
+				if imp.Path == "std" {
+					if len(imp.Selectors) > 0 && !imp.IsUsing {
+						for sel in imp.Selectors {
+							if sel.IsWildcard {
+								loader_error_span(
+									fp, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+									"help: import a specific standard library module such as 'import std.fs.*', 'import std.collections.*', or 'import std.test.*'",
+									"Cannot wildcard-import root 'std.*' directly",
+								)
+								continue
+							}
+							sub_ov, ok_sub := lookup_stdlib_import_overview(fmt.tprintf("std/%s", sel.OrigName))
+							if !ok_sub {
+								loader_error_span(
+									fp, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+									"help: valid modules include std.fs, std.io, std.path, std.collections, std.text, std.bytes, std.regex, std.math, std.os, std.process, std.time, std.net, std.http, std.json, std.cli, std.crypto, std.concurrent, std.sync, std.signal, std.ffi, std.result, std.errors, std.test",
+									"Unknown standard library module 'std.%s'",
+									sel.OrigName,
+								)
+								continue
+							}
+							if sub_ov.wildcard_owner != "" && sel.LocalName != "_" {
+								lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
+									pkg_id    = "$builtin$",
+									orig_name = sub_ov.wildcard_owner,
+								}
+							}
+						}
+						continue
+					}
+					loader_error_span(
+						fp, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+						"help: import a specific module such as 'import std.fs', 'import std.fs.*', or 'import std.collections.*'",
+						"Cannot import root 'std' namespace directly",
+					)
+					continue
+				}
+
+				rest := imp.Path[4:]
+				slash := strings.index_byte(rest, '/')
+				if slash < 0 {
+					loader_error_span(
+						fp, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+						"help: valid modules include std.fs, std.io, std.path, std.collections, std.text, std.bytes, std.regex, std.math, std.os, std.process, std.time, std.net, std.http, std.json, std.cli, std.crypto, std.concurrent, std.sync, std.signal, std.ffi, std.result, std.errors, std.test",
+						"Unknown standard library module 'std.%s'",
+						rest,
+					)
+					continue
+				}
+				mod_seg := rest[:slash]
+				tail := rest[slash + 1:]
+				if len(tail) == 0 || strings.index_byte(tail, '/') >= 0 {
+					dotted, _ := strings.replace_all(imp.Path, "/", ".", arena)
+					loader_error_span(
+						fp, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+						"help: use 'import std.<module>', 'import std.<module>.*', or 'import std.<module>.<Symbol>'",
+						"Invalid standard library import path '%s'",
+						dotted,
+					)
+					continue
+				}
+				ov, ok_ov := lookup_stdlib_import_overview(fmt.tprintf("std/%s", mod_seg))
+				if !ok_ov {
+					loader_error_span(
+						fp, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+						"help: valid modules include std.fs, std.io, std.path, std.collections, std.text, std.bytes, std.regex, std.math, std.os, std.process, std.time, std.net, std.http, std.json, std.cli, std.crypto, std.concurrent, std.sync, std.signal, std.ffi, std.result, std.errors, std.test",
+						"Unknown standard library module 'std.%s'",
+						mod_seg,
+					)
+					continue
+				}
+				if csym, ok_sym := is_stdlib_import_exported_symbol(ov, tail); ok_sym {
+					if imp.IsUsing || len(imp.Selectors) > 0 {
+						if otag, has_otag := stdlib_symbol_owner_tag(csym, arena); has_otag {
+							register_owner_member_import(&lf.imports, otag, imp)
+						} else if csym == "Option" || csym == "Result" {
+							for sel in imp.Selectors {
+								if !sel.IsWildcard && sel.LocalName != "_" {
+									lf.imports.selective_syms[sel.LocalName] = SelectiveSym {
+										pkg_id    = "$builtin$",
+										orig_name = sel.OrigName,
+									}
+								}
+							}
+						} else {
+							loader_error_span(
+								fp, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+								fmt.tprintf("help: use 'import %s.%s' to import the '%s' type", ov.name, tail, tail),
+								"Type '%s' in '%s' has no static module members to wildcard-import",
+								tail, ov.name,
+							)
+						}
+					} else {
+						local_alias := imp.Alias if imp.Alias != "" else tail
+						if local_alias != "_" {
+							lf.imports.selective_syms[local_alias] = SelectiveSym {
+								pkg_id    = "$builtin$",
+								orig_name = csym,
+							}
+						}
+					}
+					continue
+				}
+				if ov.wildcard_owner != "" {
+					owner_tag := fmt.aprintf("%s#Module", ov.wildcard_owner, allocator = arena)
+					if is_known_stdlib_member(owner_tag, tail) && !imp.IsUsing && len(imp.Selectors) == 0 {
+						local_alias := imp.Alias if imp.Alias != "" else tail
+						if local_alias != "_" {
+							lf.imports.selective_members[local_alias] = SelectiveMember {
+								owner_qkey = owner_tag,
+								orig_name  = tail,
+							}
+						}
+						continue
+					}
+				}
+				exports := format_stdlib_export_list(ov, arena)
+				loader_error_span(
+					fp, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
+					fmt.tprintf("help: '%s' exports %s", ov.name, exports),
+					"Cannot find '%s' in standard library module '%s'",
+					tail, ov.name,
+				)
 				continue
 			}
 
