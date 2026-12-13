@@ -112,8 +112,9 @@ Flags (`-e`/`--eval`, `-L`/`--lib`, `--emit`, `-o`/`--output`, `-d`/`--disasm`, 
 # Launch the interactive REPL (Tab completion, Ctrl+R history, :type, :doc, :disasm, :load)
 ./stock repl [-L path/to/libs]
 
-# Format .st source files canonically (or --check, --stdout, --stdin, --spaces[=4])
-./stock fmt
+# Format .st source files (prints to stdout by default; pass -w / --write to modify in place)
+./stock fmt path/to/program.st
+./stock fmt -w src/
 ./stock fmt --check src/
 
 # Run directly as an executable script (`#!/usr/bin/env stock` on line 1)

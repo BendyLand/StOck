@@ -824,7 +824,9 @@ format_source :: proc(
 	_ = parser.parse_st_program(pre_p)
 	pre_diags := tok.get_captured_diagnostics()
 	for d in pre_diags {
-		if d.severity == .Error && !strings.has_prefix(d.message, "Inconsistent indentation:") {
+		if d.severity == .Error &&
+		   !strings.has_prefix(d.message, "Inconsistent indentation:") &&
+		   d.message != "Mixed tabs and spaces in indentation" {
 			msg := fmt.aprintf("%s:%d:%d: %s", filepath, d.line, d.col, d.message, allocator = out_alloc)
 			tok.end_diagnostic_capture()
 			return "", msg, false
@@ -1102,9 +1104,11 @@ collect_st_files_rec :: proc(dir_path: string, out: ^[dynamic]string, alloc: mem
 }
 
 collect_format_targets :: proc(targets: []string, alloc: mem.Allocator) -> (files: []string, err_msg: string, ok: bool) {
+	if len(targets) == 0 {
+		return nil, "Missing file or directory path for 'stock fmt'", false
+	}
 	out := make([dynamic]string, 0, 16, alloc)
-	effective := targets if len(targets) > 0 else ([]string{"."})
-	for t in effective {
+	for t in targets {
 		if !os.exists(t) {
 			return nil, fmt.aprintf("Path does not exist: '%s'", t, allocator = alloc), false
 		}

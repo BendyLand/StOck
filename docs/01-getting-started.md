@@ -79,9 +79,10 @@ Inside `stock repl`, bindings (`val`/`var`, `res0`..`resN`), functions, types, e
 And whenever you want consistent indentation and spacing across a file or project directory, run the built-in formatter:
 
 ```sh
-./stock fmt              # Formats .st files in place (preserving all comments)
+./stock fmt app.st       # Prints canonically formatted source to stdout (preserving comments)
+./stock fmt -w src/      # Formats .st files in place (-w / --write)
 ./stock fmt --check src/ # Verifies formatting in CI without modifying files
-./stock fmt --stdin      # Reads stdin and writes formatted source to stdout (also --stdout, --spaces[=4])
+./stock fmt --stdin      # Reads stdin and writes formatted source to stdout (also --spaces[=4])
 ```
 
 ---
@@ -126,7 +127,7 @@ You only need one command (`stock <file.st>`) to get going. Later on, these buil
 | Run a `.st` file or `stock.toml` project | `stock app.st [args...]` |
 | Evaluate a quick one-liner | `stock -e 'println(1 + 2)'` |
 | Start the interactive REPL | `stock repl` |
-| Format `.st` source files | `stock fmt` |
+| Format `.st` source files (stdout or `-w` in place) | `stock fmt [-w] src/` |
 | Run `@test` unit tests | `stock test` |
 | Bundle a standalone native executable | `stock bundle app.st -o my_app` |
 | Compile to a portable `.star` archive | `stock app.st -o app.star` |

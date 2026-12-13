@@ -47,6 +47,7 @@ ParsedCli :: struct {
 	lib_paths:   [dynamic]string,
 	prog_args:   [dynamic]string,
 	// `stock fmt` options
+	fmt_write:   bool,
 	fmt_check:   bool,
 	fmt_stdout:  bool,
 	fmt_stdin:   bool,
@@ -83,11 +84,15 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "      --stdio              Communicate over standard input/output (default)")
 		fmt.fprintln(w, "  -h, --help               Show this help message")
 	case .Fmt:
-		fmt.fprintln(w, "Usage: stock fmt [options] [file_or_dir...]")
+		fmt.fprintln(w, "Usage: stock fmt [options] <file_or_dir...>")
+		fmt.fprintln(w, "       stock fmt [options] --stdin")
+		fmt.fprintln(w, "")
+		fmt.fprintln(w, "Formats StOck (.st) files and writes the formatted result to stdout by default.")
 		fmt.fprintln(w, "")
 		fmt.fprintln(w, "Options:")
+		fmt.fprintln(w, "  -w, --write              Write formatted source directly back to file(s) in place")
+		fmt.fprintln(w, "      --stdout             Write formatted source to stdout (default)")
 		fmt.fprintln(w, "      --check              Exit with status 1 if any file would be reformatted")
-		fmt.fprintln(w, "      --stdout             Write formatted source to stdout instead of in-place")
 		fmt.fprintln(w, "      --stdin              Read StOck source from stdin and write formatted output to stdout")
 		fmt.fprintln(w, "      --spaces[=<N>]       Indent with N spaces per level instead of tabs (default N=4)")
 		fmt.fprintln(w, "  -h, --help               Show this help message")
@@ -111,7 +116,7 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "       stock run [--disasm] [-L <lib>] [filepath.st | filepath.star | pkg_dir] [--] [args...]")
 		fmt.fprintln(w, "       stock -e '<code>' [args...]")
 		fmt.fprintln(w, "       stock repl [-L <lib>]")
-		fmt.fprintln(w, "       stock fmt [--check] [--stdout] [--stdin] [file_or_dir...]")
+		fmt.fprintln(w, "       stock fmt [-w | --write] [--check] [--spaces[=<N>]] <file_or_dir...>")
 		fmt.fprintln(w, "       stock bundle [-o <out_exe>] [--target-bin <stock_bin>] [-L <lib>] <target>")
 		fmt.fprintln(w, "       stock --emit [-o <out.star>] [-L <lib>] [--disasm] <filepath.st | pkg_dir>")
 		fmt.fprintln(w, "       stock --merge <a.star> <b.star> [...] -o <out.star> [--disasm]")
@@ -329,7 +334,7 @@ parse_cli_args :: proc(
 				skip_next := false
 				for ci in 1 ..< len(a) {
 					ch := a[ci]
-					if ch == 'q' || ch == 's' || ch == 'd' || ch == 'h' || ch == 'V' || ch == 'i' || ch == 'm' {
+					if ch == 'q' || ch == 's' || ch == 'd' || ch == 'h' || ch == 'V' || ch == 'i' || ch == 'm' || ch == 'w' {
 						if ch == 'i' do saw_info = true
 						if ch == 'm' do saw_merge = true
 						continue
@@ -545,6 +550,7 @@ parse_cli_args :: proc(
 
 	case "fmt":
 		cli.mode = .Fmt
+		cli.help_topic = .Fmt
 		cli.fmt_tabsize = 4
 		after_dd := false
 		i := 0
@@ -564,7 +570,9 @@ parse_cli_args :: proc(
 				i += 1
 				continue
 			}
-			if a == "--check" {
+			if a == "-w" || a == "--write" || a == "--in-place" {
+				cli.fmt_write = true
+			} else if a == "--check" {
 				cli.fmt_check = true
 			} else if a == "--stdout" {
 				cli.fmt_stdout = true
@@ -591,8 +599,20 @@ parse_cli_args :: proc(
 			}
 			i += 1
 		}
+		if cli.fmt_write && cli.fmt_stdout {
+			return cli, "Cannot combine '--write' with '--stdout' in 'stock fmt'", false
+		}
+		if cli.fmt_write && cli.fmt_check {
+			return cli, "Cannot combine '--write' with '--check' in 'stock fmt'", false
+		}
+		if cli.fmt_write && cli.fmt_stdin {
+			return cli, "Cannot combine '--write' with '--stdin' in 'stock fmt'", false
+		}
 		if cli.fmt_stdin && len(cli.targets) > 0 {
 			return cli, "Cannot combine '--stdin' with file or directory paths in 'stock fmt'", false
+		}
+		if !cli.fmt_stdin && len(cli.targets) == 0 {
+			return cli, "Missing file or directory path for 'stock fmt'", false
 		}
 		return cli, "", true
 	}

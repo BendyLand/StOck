@@ -218,22 +218,24 @@ run_format_cli :: proc(cli: ^ParsedCli) -> int {
 			error_count += 1
 			continue
 		}
-		if cli.fmt_stdout {
-			fmt.print(formatted)
+		if cli.fmt_check {
+			if formatted != raw_str {
+				unformatted_count += 1
+				fmt.eprintfln("Would reformat %s", fp)
+			}
 			continue
 		}
-		if formatted != raw_str {
-			unformatted_count += 1
-			if cli.fmt_check {
-				fmt.eprintfln("Would reformat %s", fp)
-			} else {
+		if cli.fmt_write {
+			if formatted != raw_str {
 				werr := os.write_entire_file_from_string(fp, formatted)
 				if werr != nil {
 					fmt.eprintfln("Error: Failed to write '%s': %v", fp, werr)
 					error_count += 1
 				}
 			}
+			continue
 		}
+		fmt.print(formatted)
 	}
 
 	if error_count > 0 {
@@ -290,7 +292,8 @@ main :: proc() {
 	defer destroy_parsed_cli(&cli)
 
 	if !ok {
-		if len(os.args) >= 2 && err_msg != "" {
+		is_bare_fmt := len(os.args) == 2 && os.args[1] == "fmt"
+		if len(os.args) >= 2 && !is_bare_fmt && err_msg != "" {
 			fmt.eprintfln("Error: %s\n", err_msg)
 		}
 		print_usage(to_stdout = false, topic = cli.help_topic)

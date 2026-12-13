@@ -262,6 +262,11 @@ test_cli_error_diagnostics :: proc(t: ^testing.T) {
 		{[]string{"--merge", "--emit", "a.star", "b.star", "-o", "out.star"}, "Cannot combine '--merge' with '--emit'"},
 		{[]string{"--merge", "--info", "a.star", "b.star", "-o", "out.star"}, "Cannot combine '--merge' with '--info'"},
 		{[]string{"run", "--merge", "a.star"}, "Cannot use '--merge' with 'stock run'"},
+		{[]string{"fmt"}, "Missing file or directory path for 'stock fmt'"},
+		{[]string{"fmt", "-w"}, "Missing file or directory path for 'stock fmt'"},
+		{[]string{"fmt", "-w", "--stdin"}, "Cannot combine '--write' with '--stdin'"},
+		{[]string{"fmt", "-w", "--check", "app.st"}, "Cannot combine '--write' with '--check'"},
+		{[]string{"fmt", "-w", "--stdout", "app.st"}, "Cannot combine '--write' with '--stdout'"},
 	}
 
 	for tc in bad_cases {
@@ -401,10 +406,28 @@ test_cli_bundle_eval_repl_and_fmt :: proc(t: ^testing.T) {
 
 	// 4. `stock fmt`
 	{
+		cli, err, ok := parse_cli_args([]string{"fmt", "examples/app.st"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Fmt)
+		testing.expect_value(t, cli.fmt_write, false)
+		testing.expect_value(t, cli.fmt_check, false)
+		expect_slices_eq(t, cli.targets[:], []string{"examples/app.st"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"fmt", "-w", "src", "examples/app.st"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Fmt)
+		testing.expect_value(t, cli.fmt_write, true)
+		expect_slices_eq(t, cli.targets[:], []string{"src", "examples/app.st"}, "targets")
+	}
+	{
 		cli, err, ok := parse_cli_args([]string{"fmt", "--check", "--spaces=2", "src", "examples/app.st"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Fmt)
+		testing.expect_value(t, cli.fmt_write, false)
 		testing.expect_value(t, cli.fmt_check, true)
 		testing.expect_value(t, cli.fmt_spaces, true)
 		testing.expect_value(t, cli.fmt_tabsize, 2)
@@ -416,5 +439,11 @@ test_cli_bundle_eval_repl_and_fmt :: proc(t: ^testing.T) {
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Fmt)
 		testing.expect_value(t, cli.fmt_stdin, true)
+	}
+	{
+		cli, _, ok := parse_cli_args([]string{"fmt"})
+		defer destroy_parsed_cli(&cli)
+		testing.expect(t, !ok, "expected bare 'stock fmt' without path to return ok=false")
+		testing.expect_value(t, cli.help_topic, CliHelpTopic.Fmt)
 	}
 }

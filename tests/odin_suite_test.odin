@@ -1800,6 +1800,12 @@ case class Box(w:Int,h:Int):
 		testing.expect(t, strings.contains(f1, "\tdef area: Int = w * h // mixed 4-space indent healed to tab!\n"), "Expected healed tab indent + inline comment")
 		testing.expect(t, strings.contains(f1, "\t\tval f = -1 + (-k)\n"), "Expected unary minus spacing preserved")
 
+		// Verify mixed tabs + spaces on the same line are also healed cleanly by `format_source`!
+		mixed_line_src := "def f(x: Int): Int =\n\tif x > 0 then\n\t    x + 1\n\telse\n\t\t0\n"
+		fm, fm_err, fm_ok := format.format_source(mixed_line_src, "mixed.st", h.alloc)
+		testing.expectf(t, fm_ok, "Expected format_source to heal mixed tabs/spaces on one line, got: %s", fm_err)
+		testing.expect(t, strings.contains(fm, "\t\tx + 1\n"), "Expected mixed tab+4-spaces line healed to 2 tabs")
+
 		// Verify token-stream-preserving formatting across real repository `.st` suites!
 		for suite_rel in ([]string{
 			"tests/stock/01_literals_operators_lexing_test.st",
