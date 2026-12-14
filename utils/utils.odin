@@ -6,7 +6,7 @@ import "core:os"
 
 import "../types"
 
-STOCK_VERSION :: #config(STOCK_VERSION, "0.1.3")
+STOCK_VERSION :: #config(STOCK_VERSION, "0.1.4")
 
 to_int :: proc(val: types.DataType) -> i64 {
 	result: i64

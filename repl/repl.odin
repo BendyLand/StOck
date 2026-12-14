@@ -136,7 +136,7 @@ repl_print_decl_summary :: proc(s: ^ReplSession, summary: string) {
 // Determines whether an interactive input buffer requires continuation lines.
 needs_more_input :: proc(buf: string, last_line: string, line_count: int) -> bool {
 	trimmed_all := strings.trim_space(buf)
-	if len(trimmed_all) == 0 {
+	if len(trimmed_all) == 0 || trimmed_all[0] == ':' {
 		return false
 	}
 
@@ -531,7 +531,7 @@ handle_meta_command :: proc(s: ^ReplSession, cmd_line: string) -> (should_quit: 
 		repl_println(s, "StOck REPL commands:")
 		repl_println(s, "  :help, :h              Show this help summary")
 		repl_println(s, "  :type <expr>, :t       Infer and display the static type of <expr>")
-		repl_println(s, "  :doc <sym|import>, :d  Show types, signatures, and docs for an import, module, type, or symbol")
+		repl_println(s, "  :doc, :docs, :d <sym>  Show docs for a language construct, import, module, type, or symbol")
 		repl_println(s, "  :disasm <expr|fn>, :bc Disassemble VM bytecode for an expression or session declaration")
 		repl_println(s, "  :load <file.st>, :l    Evaluate a .st source file into the current REPL session")
 		repl_println(s, "  :imports               List active session imports")
@@ -611,9 +611,9 @@ handle_meta_command :: proc(s: ^ReplSession, cmd_line: string) -> (should_quit: 
 		repl_println(s, inferred_t)
 		return false
 
-	case ":doc", ":d":
+	case ":doc", ":docs", ":d":
 		if len(arg) == 0 {
-			repl_println(s, "Usage: :doc <symbol | std.<module> | \"pkg_path\" | Type.member | expression>")
+			repl_println(s, "Usage: :doc <construct | symbol | std.<module> | \"pkg_path\" | Type.member | expression>")
 			return false
 		}
 		out, _ := format_repl_doc_query(session_state_snapshot(s), arg, s.use_color && !s.capture_mode, s.alloc)
@@ -1076,4 +1076,23 @@ run_scripted_repl :: proc(script_input: string, out_alloc: mem.Allocator) -> str
 		_ = eval_chunk(&sess, strings.to_string(chunk_buf))
 	}
 	return strings.clone(strings.to_string(sess.out_builder), out_alloc)
+}
+
+// Standalone CLI driver for `stock docs <query>` reusing the REPL documentation engine.
+run_cli_docs_query :: proc(raw_query: string, force_no_color: bool = false) -> int {
+	arena := utils.make_arena()
+	alloc := virtual.arena_allocator(arena)
+	defer {
+		ast.free_node_positions()
+		utils.destroy_arena(arena)
+	}
+
+	use_color := !force_no_color && term_colors_enabled()
+	out, ok := format_repl_doc_query(ReplStateSnapshot{}, raw_query, use_color, alloc)
+	if !ok {
+		fmt.eprintfln("Error: %s", out)
+		return 1
+	}
+	fmt.println(out)
+	return 0
 }

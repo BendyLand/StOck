@@ -43,7 +43,8 @@ ReplStateSnapshot :: struct {
 REPL_META_COMMANDS := [?][2]string{
 	{":help",    "Show REPL commands and keybindings"},
 	{":type",    "Infer static type of an expression (:type <expr>)"},
-	{":doc",     "Show signature and documentation (:doc <symbol|expr>)"},
+	{":doc",     "Show signature and documentation (:doc <symbol|construct|expr>)"},
+	{":docs",    "Alias for :doc (:docs <symbol|construct|expr>)"},
 	{":disasm",  "Disassemble VM bytecode for an expression or function (:disasm <expr>)"},
 	{":load",    "Evaluate a .st file into the current session (:load <path.st>)"},
 	{":vars",    "List active session values, variables, and declarations"},
@@ -550,7 +551,7 @@ compute_repl_completions :: proc(
 		switch cmd_word {
 		case ":load", ":l":
 			return complete_load_filepath(line, arg_offset, cur, alloc)
-		case ":doc", ":d":
+		case ":doc", ":docs", ":d":
 			sub_arg := line[arg_offset:cur]
 			sub_trim := strings.trim_left_space(sub_arg)
 			sub_lead := len(sub_arg) - len(sub_trim)
@@ -569,6 +570,21 @@ compute_repl_completions :: proc(
 				cur - arg_offset,
 				alloc,
 			)
+			if strings.index_any(sub_trim, " .()[]{}\"'") < 0 {
+				merged := make([dynamic]ReplCompletionCandidate, 0, len(sub_cands) + len(compile.LANGUAGE_CONSTRUCT_DOCS) + 2, alloc)
+				seen_doc := make(map[string]bool, allocator = context.temp_allocator)
+				for c in sub_cands {
+					seen_doc[c.insert_text] = true
+					append(&merged, c)
+				}
+				add_cand_unique(&merged, &seen_doc, "std", "std", "StOck standard library index", sub_trim, alloc)
+				add_cand_unique(&merged, &seen_doc, "syntax", "syntax", "StOck language constructs & syntax index", sub_trim, alloc)
+				for cd in compile.LANGUAGE_CONSTRUCT_DOCS {
+					add_cand_unique(&merged, &seen_doc, cd.topic, cd.topic, cd.headline, sub_trim, alloc)
+				}
+				sort_repl_candidates(merged[:], sub_trim)
+				return arg_offset + sub_rep, merged[:]
+			}
 			return arg_offset + sub_rep, sub_cands
 		case ":type", ":t", ":disasm", ":bc":
 			sub_rep, sub_cands := compute_repl_completions(
@@ -892,6 +908,66 @@ render_stdlib_root_index :: proc(use_color: bool, alloc: mem.Allocator) -> strin
 		strings.write_string(&b, ov.description)
 	}
 	write_doc_dim_line(&b, "\n  ", "Tip: run :doc std.<module> (e.g. :doc std.fs, :doc std.ffi, :doc std.concurrent) to inspect all types and method signatures.", use_color)
+	return strings.to_string(b)
+}
+
+render_language_construct_doc :: proc(cd: compile.StdLanguageConstructDoc, use_color: bool, alloc: mem.Allocator) -> string {
+	b := strings.builder_make(alloc)
+	if use_color {
+		strings.write_string(&b, "\x1b[1;36m")
+		strings.write_string(&b, cd.headline)
+		strings.write_string(&b, "\x1b[0m")
+	} else {
+		strings.write_string(&b, cd.headline)
+	}
+	if len(cd.summary) > 0 {
+		strings.write_string(&b, "\n  ")
+		strings.write_string(&b, cd.summary)
+	}
+	if len(cd.syntax) > 0 {
+		write_doc_section_header(&b, "Syntax & Example:", use_color)
+		lines := strings.split_lines(cd.syntax, context.temp_allocator)
+		for ln in lines {
+			strings.write_string(&b, "\n    ")
+			expanded, _ := strings.replace_all(ln, "\t", "  ", context.temp_allocator)
+			strings.write_string(&b, expanded)
+		}
+	}
+	return strings.to_string(b)
+}
+
+render_language_constructs_index :: proc(use_color: bool, alloc: mem.Allocator) -> string {
+	b := strings.builder_make(alloc)
+	title := "syntax — StOck Language Constructs & Keywords"
+	if use_color {
+		strings.write_string(&b, "\x1b[1;36m")
+		strings.write_string(&b, title)
+		strings.write_string(&b, "\x1b[0m")
+	} else {
+		strings.write_string(&b, title)
+	}
+	strings.write_string(&b, "\n  Core declarations, expressions, control-flow constructs, and operators available in StOck.")
+	write_doc_section_header(&b, "Available Construct Topics:", use_color)
+
+	max_topic := 0
+	for cd in compile.LANGUAGE_CONSTRUCT_DOCS {
+		if len(cd.topic) > max_topic do max_topic = len(cd.topic)
+	}
+	for cd in compile.LANGUAGE_CONSTRUCT_DOCS {
+		strings.write_string(&b, "\n    ")
+		strings.write_string(&b, cd.topic)
+		for _ in 0 ..< (max_topic - len(cd.topic) + 2) {
+			strings.write_byte(&b, ' ')
+		}
+		// Extract short subtitle after " — " when present
+		desc := cd.headline
+		if sep := strings.index(cd.headline, " — "); sep >= 0 {
+			desc = cd.headline[sep + len(" — "):]
+		}
+		strings.write_string(&b, "— ")
+		strings.write_string(&b, desc)
+	}
+	write_doc_dim_line(&b, "\n  ", "Tip: inspect any topic above (e.g. `stock docs match`, `stock docs \"case class\"`, or `:doc comptime`), or inspect `std` for standard library modules.", use_color)
 	return strings.to_string(b)
 }
 
@@ -1316,9 +1392,15 @@ format_repl_doc_query :: proc(
 		return "Usage: :doc <symbol | std.<module> | \"pkg_path\" | Type.member | expression>", false
 	}
 
-	// 1. Root `std` index & `std.<module>` / `"std/<module>"` / `std.<module>.<Symbol>` import overview lookup
+	// 1. Root `std` / `syntax` index & `std.<module>` / `"std/<module>"` / `std.<module>.<Symbol>` import overview lookup
 	if q == "std" || q == "std.*" || q == "std/*" {
 		return render_stdlib_root_index(use_color, alloc), true
+	}
+	if !is_explicit_import && !is_stdlib_sym_shadowed(state, q) {
+		q_low := strings.to_lower(q, context.temp_allocator)
+		if q_low == "syntax" || q_low == "keywords" || q_low == "constructs" || q_low == "language" {
+			return render_language_constructs_index(use_color, alloc), true
+		}
 	}
 	if ov, is_ov := compile.lookup_stdlib_import_overview(q); is_ov {
 		return render_stdlib_import_overview(ov, use_color, alloc), true
@@ -1409,6 +1491,14 @@ format_repl_doc_query :: proc(
 		}
 	}
 
+	// 4b. Fast language construct lookup when no active REPL session symbols could shadow an alias
+	has_session_scope := len(state.imports) > 0 || len(state.decls) > 0 || len(state.vars) > 0
+	if !is_explicit_import && !has_session_scope {
+		if cd, is_cd := compile.lookup_language_construct_doc(q); is_cd {
+			return render_language_construct_doc(cd, use_color, alloc), true
+		}
+	}
+
 	// 5. Semantic index lookup inside the live REPL session (session declarations, active import aliases, selective imports & expressions)
 	preamble := build_preamble_text(state.imports, state.decls, state.vars, "", "", tmp_alloc)
 
@@ -1474,6 +1564,13 @@ format_repl_doc_query :: proc(
 					}
 				}
 			}
+		}
+	}
+
+	// 5b. Language construct & keyword lookup inside an active REPL session (after checking active session bindings)
+	if !is_explicit_import && has_session_scope && !is_stdlib_sym_shadowed(state, q) {
+		if cd, is_cd := compile.lookup_language_construct_doc(q); is_cd {
+			return render_language_construct_doc(cd, use_color, alloc), true
 		}
 	}
 

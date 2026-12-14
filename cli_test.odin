@@ -447,3 +447,51 @@ test_cli_bundle_eval_repl_and_fmt :: proc(t: ^testing.T) {
 		testing.expect_value(t, cli.help_topic, CliHelpTopic.Fmt)
 	}
 }
+
+@(test)
+test_cli_docs_subcommand :: proc(t: ^testing.T) {
+	{
+		cli, err, ok := parse_cli_args([]string{"docs", "match"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Docs)
+		testing.expect_value(t, cli.docs_no_color, false)
+		expect_slices_eq(t, cli.targets[:], []string{"match"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"docs", "--no-color", "-L", "dist", "case", "class"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Docs)
+		testing.expect_value(t, cli.docs_no_color, true)
+		expect_slices_eq(t, cli.lib_paths[:], []string{"dist"}, "lib_paths")
+		expect_slices_eq(t, cli.targets[:], []string{"case", "class"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"doc", "->"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Docs)
+		expect_slices_eq(t, cli.targets[:], []string{"->"}, "targets")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"docs", "--help"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Help)
+		testing.expect_value(t, cli.help_topic, CliHelpTopic.Docs)
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"help", "docs"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Help)
+		testing.expect_value(t, cli.help_topic, CliHelpTopic.Docs)
+	}
+	{
+		cli, _, ok := parse_cli_args([]string{"docs"})
+		defer destroy_parsed_cli(&cli)
+		testing.expect(t, !ok, "expected bare 'stock docs' without topic to return ok=false")
+		testing.expect_value(t, cli.help_topic, CliHelpTopic.Docs)
+	}
+}

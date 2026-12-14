@@ -324,3 +324,59 @@ val g = greet("Ada")
 	testing.expectf(t, strings.contains(out, "g: String = \"hi Ada\""), "expected g: String from unannotated def, got:\n%s", out)
 	testing.expectf(t, !strings.contains(out, ": Any"), "expected zero fallback ': Any' bindings in REPL session, got:\n%s", out)
 }
+
+@(test)
+test_repl_docs_alias_and_language_construct_queries :: proc(t: ^testing.T) {
+	// 1. Standalone stateless `format_repl_doc_query` (used directly by `stock docs <topic>`)
+	{
+		out_idx, ok_idx := format_repl_doc_query(ReplStateSnapshot{}, "syntax", false, context.temp_allocator)
+		testing.expect(t, ok_idx, "expected 'syntax' index lookup to succeed")
+		testing.expect(t, strings.contains(out_idx, "syntax — StOck Language Constructs & Keywords"), "expected syntax index header")
+		testing.expect(t, strings.contains(out_idx, "case class") && strings.contains(out_idx, "comptime"), "expected construct topics in syntax index")
+
+		out_match, ok_match := format_repl_doc_query(ReplStateSnapshot{}, "match", false, context.temp_allocator)
+		testing.expect(t, ok_match, "expected 'match' construct lookup to succeed")
+		testing.expect(t, strings.contains(out_match, "keyword match / case") && strings.contains(out_match, "Syntax & Example:"), "expected match doc & example")
+
+		out_cc, ok_cc := format_repl_doc_query(ReplStateSnapshot{}, "case   class", false, context.temp_allocator)
+		testing.expect(t, ok_cc, "expected 'case   class' construct lookup to succeed")
+		testing.expect(t, strings.contains(out_cc, "keyword case class"), "expected case class doc")
+
+		out_try, ok_try := format_repl_doc_query(ReplStateSnapshot{}, "?", false, context.temp_allocator)
+		testing.expect(t, ok_try, "expected '?' operator construct lookup to succeed")
+		testing.expect(t, strings.contains(out_try, "operator ?"), "expected ? operator doc")
+
+		out_arrow, ok_arrow := format_repl_doc_query(ReplStateSnapshot{}, "->", false, context.temp_allocator)
+		testing.expect(t, ok_arrow, "expected '->' operator alias lookup to succeed")
+		testing.expect(t, strings.contains(out_arrow, "operators |> / ->"), "expected pipeline/tuple operator doc")
+
+		_, ok_missing := format_repl_doc_query(ReplStateSnapshot{}, "__nonexistent_construct_xyz__", false, context.temp_allocator)
+		testing.expect(t, !ok_missing, "expected unknown topic to return ok=false")
+	}
+
+	// 2. `:docs` alias + language constructs + session symbol shadowing in REPL
+	script := `:docs match
+:docs "case class"
+:docs defer
+def main(): Int = 77
+:docs main
+:docs @main
+:quit
+`
+	out := run_scripted_repl(script, context.temp_allocator)
+	testing.expect(t, strings.contains(out, "keyword match / case"), "expected :docs match output")
+	testing.expect(t, strings.contains(out, "keyword case class"), "expected :docs \"case class\" output")
+	testing.expect(t, strings.contains(out, "keyword defer"), "expected :docs defer output")
+	testing.expectf(t, strings.contains(out, "def main(): Int"), "expected user-defined def main() to take precedence over alias 'main', got:\n%s", out)
+	testing.expect(t, strings.contains(out, "annotation @main"), "expected :docs @main to still show @main annotation doc")
+
+	// 3. `:docs` tab completion
+	_, cands := compute_repl_completions(ReplStateSnapshot{}, ":docs com", len(":docs com"), context.temp_allocator)
+	found_comptime := false
+	for c in cands {
+		if c.insert_text == "comptime" {
+			found_comptime = true
+		}
+	}
+	testing.expect(t, found_comptime, "expected ':docs com<Tab>' to complete 'comptime'")
+}

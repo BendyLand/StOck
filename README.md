@@ -92,7 +92,7 @@ Start with the [interactive browser docs](https://bendyland.github.io/StOck/) or
 | Guide | What You'll Learn |
 | --- | --- |
 | **[Interactive Browser Docs](https://bendyland.github.io/StOck/)** | Full site (also available offline at [`docs/index.html`](docs/index.html)) with **Start Here**, **Language Guide**, **Standard Library Reference**, light/dark themes, and `/` (`Ctrl+K`) fuzzy search |
-| **[1. Getting Started](docs/01-getting-started.md)** | Building `stock`, running `.st` scripts, `-e` one-liners, `stock repl`, `stock fmt`, `@main` CLI arguments, and editor setup |
+| **[1. Getting Started](docs/01-getting-started.md)** | Building `stock`, running `.st` scripts, `-e` one-liners, `stock repl`, `stock docs`, `stock fmt`, `@main` CLI arguments, and editor setup |
 | **[2. Language Basics](docs/02-language-basics.md)** | `val` vs `var`, everyday types (including `ULong`), `s"..."` & `s"""..."""` strings, indentation & brace blocks, `if` / `for` / `while`, functions & lambdas |
 | **[3. Data Modeling & Pattern Matching](docs/03-data-and-matching.md)** | Tuples, generic `case class` records & `enum` ADTs, `type` aliases, exhaustive `match` & `unapply` extractors, `extension` methods, type bounds, `class`, `trait`, and `object` |
 | **[4. Collections, Errors & Files](docs/04-collections-and-errors.md)** | `List`, `Map`, `Set`, lazy `Iterator`s, `Ordering`, `Option[T]`, `Result[T, E]`, `?` & monadic `for ... yield`, file I/O (`Fs`, `Path`), and `defer` |
@@ -109,8 +109,14 @@ Flags (`-e`/`--eval`, `-L`/`--lib`, `--emit`, `-o`/`--output`, `-d`/`--disasm`, 
 ./stock path/to/program.st [args...]
 ./stock -e 'println(Sys.args.map(_.toUpperCase))' hello world
 
-# Launch the interactive REPL (Tab completion, Ctrl+R history, :type, :doc [imports/types/members], :disasm, :load)
+# Launch the interactive REPL (Tab completion, Ctrl+R history, :type, :doc / :docs, :disasm, :load)
 ./stock repl [-L path/to/libs]
+
+# Look up documentation for any language construct, std.* module, built-in type, or method from the terminal
+./stock docs syntax
+./stock docs match
+./stock docs std.fs
+./stock docs File
 
 # Format .st source files (prints to stdout by default; pass -w / --write to modify in place)
 ./stock fmt path/to/program.st

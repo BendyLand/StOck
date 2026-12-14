@@ -15,6 +15,7 @@ CliMode :: enum {
 	Run,
 	Eval,
 	Repl,
+	Docs,
 	Fmt,
 	Bundle,
 	Emit,
@@ -34,6 +35,7 @@ CliHelpTopic :: enum {
 	Fmt,
 	Bundle,
 	Repl,
+	Docs,
 }
 
 ParsedCli :: struct {
@@ -57,6 +59,8 @@ ParsedCli :: struct {
 	test_opts:   testrunner.StockTestOptions,
 	// `stock lsp` options
 	lsp_stdio:   bool,
+	// `stock docs` options
+	docs_no_color: bool,
 }
 
 destroy_parsed_cli :: proc(cli: ^ParsedCli) {
@@ -111,11 +115,31 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "Options:")
 		fmt.fprintln(w, "  -L, --lib <dir|file.star> Add precompiled .star library or search directory")
 		fmt.fprintln(w, "  -h, --help               Show this help message")
+	case .Docs:
+		fmt.fprintln(w, "Usage: stock docs [options] <construct | symbol | std.<module> | Type.member | \"pkg_path\">")
+		fmt.fprintln(w, "")
+		fmt.fprintln(w, "Prints documentation, signatures, and syntax examples for StOck language constructs,")
+		fmt.fprintln(w, "standard library modules, built-in types, prelude functions, or local/-L packages.")
+		fmt.fprintln(w, "")
+		fmt.fprintln(w, "Options:")
+		fmt.fprintln(w, "  -L, --lib <dir|file.star> Add precompiled .star library or search directory")
+		fmt.fprintln(w, "      --no-color           Disable ANSI color formatting")
+		fmt.fprintln(w, "  -h, --help               Show this help message")
+		fmt.fprintln(w, "")
+		fmt.fprintln(w, "Examples:")
+		fmt.fprintln(w, "  stock docs syntax        List all documented language constructs and keywords")
+		fmt.fprintln(w, "  stock docs match         Show pattern matching syntax and examples")
+		fmt.fprintln(w, "  stock docs case class    Show immutable record syntax and examples")
+		fmt.fprintln(w, "  stock docs std           List all built-in std.* standard library modules")
+		fmt.fprintln(w, "  stock docs std.fs        Inspect types, constructors, and methods in std.fs")
+		fmt.fprintln(w, "  stock docs File          Inspect File construction and instance methods")
+		fmt.fprintln(w, "  stock docs Fs.open       Inspect a specific module or instance method")
 	case .General:
 		fmt.fprintln(w, "Usage: stock [options] <filepath.st | filepath.star | pkg_dir> [args...]")
 		fmt.fprintln(w, "       stock run [--disasm] [-L <lib>] [filepath.st | filepath.star | pkg_dir] [--] [args...]")
 		fmt.fprintln(w, "       stock -e '<code>' [args...]")
 		fmt.fprintln(w, "       stock repl [-L <lib>]")
+		fmt.fprintln(w, "       stock docs [-L <lib>] [--no-color] <construct | symbol | std.<module>>")
 		fmt.fprintln(w, "       stock fmt [-w | --write] [--check] [--spaces[=<N>]] <file_or_dir...>")
 		fmt.fprintln(w, "       stock bundle [-o <out_exe>] [--target-bin <stock_bin>] [-L <lib>] <target>")
 		fmt.fprintln(w, "       stock --emit [-o <out.star>] [-L <lib>] [--disasm] <filepath.st | pkg_dir>")
@@ -363,7 +387,7 @@ parse_cli_args :: proc(
 		}
 		if !saw_positional_before_subcmd && detected_subcmd == "" {
 			switch a {
-			case "test", "lsp", "run", "info", "merge", "bundle", "repl", "fmt", "help", "version":
+			case "test", "lsp", "run", "info", "merge", "bundle", "repl", "docs", "doc", "fmt", "help", "version":
 				detected_subcmd = a
 				subcmd_index = p1
 				p1 += 1
@@ -419,6 +443,8 @@ parse_cli_args :: proc(
 				cli.help_topic = .Bundle
 			case "repl":
 				cli.help_topic = .Repl
+			case "docs", "doc":
+				cli.help_topic = .Docs
 			case "run", "info", "merge":
 				cli.help_topic = .General
 			case:
@@ -545,6 +571,49 @@ parse_cli_args :: proc(
 				return cli, fmt.aprintf("Unknown 'stock repl' argument '%s'", a, allocator = err_alloc), false
 			}
 			i += 1
+		}
+		return cli, "", true
+
+	case "docs", "doc":
+		cli.mode = .Docs
+		cli.help_topic = .Docs
+		after_dd := false
+		i := 0
+		for i < len(raw_args) {
+			if i == subcmd_index {
+				i += 1
+				continue
+			}
+			a := raw_args[i]
+			if !after_dd && a == "--" {
+				after_dd = true
+				i += 1
+				continue
+			}
+			if after_dd {
+				append(&cli.targets, a)
+				i += 1
+				continue
+			}
+			if a == "-h" || a == "--help" {
+				cli.mode = .Help
+				cli.help_topic = .Docs
+				return cli, "", true
+			} else if a == "--no-color" {
+				cli.docs_no_color = true
+			} else if is_lib_flag(a) {
+				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-L", "--lib", "-L", err_alloc)
+				if !vok do return cli, emsg, false
+				append(&cli.lib_paths, val)
+			} else if len(a) > 1 && a[0] == '-' && a != "->" && !(a[1] >= '0' && a[1] <= '9') {
+				return cli, fmt.aprintf("Unknown option '%s' for 'stock docs'", a, allocator = err_alloc), false
+			} else {
+				append(&cli.targets, a)
+			}
+			i += 1
+		}
+		if len(cli.targets) == 0 {
+			return cli, "Missing topic or symbol for 'stock docs'", false
 		}
 		return cli, "", true
 

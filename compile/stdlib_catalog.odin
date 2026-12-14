@@ -1922,3 +1922,229 @@ lookup_stdlib_default_alias_module :: proc(alias_name: string) -> (mod_name: str
 	}
 	return "", "", false
 }
+
+// ============================================================================
+// StOck Language Construct & Keyword Reference (for `stock docs` & REPL `:doc`)
+// ============================================================================
+
+StdLanguageConstructDoc :: struct {
+	topic:    string,   // primary lookup key, e.g. "match"
+	aliases:  []string, // alternate lookup keys, e.g. {"case"}
+	headline: string,   // header line, e.g. "keyword match — Pattern Matching Expression"
+	summary:  string,   // concise explanation
+	syntax:   string,   // multi-line syntax & example snippet
+}
+
+LANG_ALIASES_VAL       := [?]string{"let"}
+LANG_ALIASES_VAR       := [?]string{"mutable"}
+LANG_ALIASES_DEF       := [?]string{"fn", "func", "function"}
+LANG_ALIASES_MAIN      := [?]string{"main"}
+LANG_ALIASES_TEST      := [?]string{}
+LANG_ALIASES_IF        := [?]string{"then", "else", "if else"}
+LANG_ALIASES_MATCH     := [?]string{"case", "pattern", "unapply"}
+LANG_ALIASES_FOR       := [?]string{"yield", "for yield", "to", "until", "by", "comprehension"}
+LANG_ALIASES_WHILE     := [?]string{"do", "break", "continue", "loop"}
+LANG_ALIASES_CLASS     := [?]string{"this", "new"}
+LANG_ALIASES_CASE_CLS  := [?]string{"case_class", "caseclass", "copy"}
+LANG_ALIASES_TRAIT     := [?]string{"extends", "with", "override", "mixin"}
+LANG_ALIASES_ENUM      := [?]string{"adt"}
+LANG_ALIASES_OBJECT    := [?]string{"companion", "singleton"}
+LANG_ALIASES_PRIVATE   := [?]string{"visibility"}
+LANG_ALIASES_EXTENSION := [?]string{"infix"}
+LANG_ALIASES_TYPE      := [?]string{"type alias", "bounds", "<:"}
+LANG_ALIASES_IMPORT    := [?]string{"using", "using import", "package"}
+LANG_ALIASES_DEFER     := [?]string{}
+LANG_ALIASES_COMPTIME  := [?]string{}
+LANG_ALIASES_TRY       := [?]string{"try", "error propagation"}
+LANG_ALIASES_LAMBDA    := [?]string{"lambda", "closure", "_"}
+LANG_ALIASES_PIPE      := [?]string{"pipe", "->", "++", "**", "::", "operators"}
+LANG_ALIASES_INTERP    := [?]string{"s\"", "interpolation", "raw string"}
+LANG_ALIASES_TUPLE     := [?]string{"tuples", "destructuring"}
+
+LANGUAGE_CONSTRUCT_DOCS := [?]StdLanguageConstructDoc{
+	{
+		"val", LANG_ALIASES_VAL[:],
+		"keyword val — Immutable Value Binding",
+		"Binds an immutable local or top-level value (with optional static type annotation or tuple/case-class destructuring).",
+		"val x = 42\nval name: String = \"Ada\"\nval (host, port) = (\"127.0.0.1\", 8080)",
+	},
+	{
+		"var", LANG_ALIASES_VAR[:],
+		"keyword var — Mutable Variable Binding",
+		"Declares a reassignable variable or mutable class/object field supporting `=`, `+=`, `-=`, `*=`, `/=`, and bitwise compound assignments.",
+		"var total = 0\ntotal += 10",
+	},
+	{
+		"def", LANG_ALIASES_DEF[:],
+		"keyword def — Function & Method Declaration",
+		"Declares a top-level, member, or nested local function supporting type parameters, type bounds (`[T <: Comparable]`), default arguments, named arguments, and currying.",
+		"def clamp[T <: Comparable](x: T, lo: T, hi: T): T =\n\tif x < lo then lo else if x > hi then hi else x\n\ndef greet(name: String, excited: Boolean = false): String =\n\tif excited then s\"Hello, $name!\" else s\"Hello, $name.\"",
+	},
+	{
+		"@main", LANG_ALIASES_MAIN[:],
+		"annotation @main — Program Entrypoint",
+		"Marks the top-level entrypoint function invoked when running a `.st` file, `stock.toml` package, `.star` archive, or bundled native executable. Accepts optional `args: List[String]`.",
+		"@main def run(args: List[String]): Unit =\n\tprintln(s\"Received ${args.length} CLI arg(s): $args\")",
+	},
+	{
+		"@test", LANG_ALIASES_TEST[:],
+		"annotation @test — Unit Test Case",
+		"Registers a test discovered and executed by `stock test` (supports optional display label and `import std.test.*` assertions).",
+		"import std.test.*\n\n@test(\"addition commutes\")\ndef testAdd(): Unit =\n\tassertEq(2 + 3, 3 + 2)",
+	},
+	{
+		"if", LANG_ALIASES_IF[:],
+		"keyword if / then / else — Conditional Expression",
+		"Value-producing conditional expression (`if <cond> then <expr> else <expr>`, or multi-line indented branches; `if` without `else` evaluates to `Unit`).",
+		"val label = if score >= 90 then \"A\" else if score >= 80 then \"B\" else \"C\"",
+	},
+	{
+		"match", LANG_ALIASES_MATCH[:],
+		"keyword match / case — Algebraic & Structural Pattern Matching",
+		"Postfix `expr match` expression supporting exhaustiveness-checked `enum` variants, nested `case class` & tuple destructuring, list patterns (`h :: tail`, `List(a, b)`), `|` alternatives, `if` guards, runtime `: Type` tests, and custom `unapply` extractors.",
+		"res match\n\tcase Ok(value) if value > 0 => s\"positive: $value\"\n\tcase Ok(_) | Err(IoError.NotFound(_)) => \"fallback\"\n\tcase Err(e) => s\"failed: ${e.message}\"",
+	},
+	{
+		"for", LANG_ALIASES_FOR[:],
+		"keyword for / yield — Loops, Ranges & Monadic Comprehensions",
+		"Iterates over collections, ranges (`1 to n`, `0 until n by 2`), `Iterator`s, `Option`, or `Result`. Use `do` for imperative loops or `yield` to build a new `List`, `Iterator`, `Option`, or `Result` with multiple generators, inline `val` bindings, and `if` guards.",
+		"for i <- 1 to 5 do\n\tprintln(i)\n\nval pairs =\n\tfor\n\t\tx <- 1 to 3\n\t\ty <- 1 to 3\n\t\tif x != y\n\tyield (x, y)",
+	},
+	{
+		"while", LANG_ALIASES_WHILE[:],
+		"keyword while / do / break / continue — Imperative Loop",
+		"Repeats an indented or single-line body while condition holds; supports `break` and `continue` (properly unwinding active `defer` blocks).",
+		"var n = 1\nwhile n < 64 do\n\tn *= 2",
+	},
+	{
+		"class", LANG_ALIASES_CLASS[:],
+		"keyword class — Object-Oriented Class Declaration",
+		"Declares a reference class with primary constructor parameters (`val`/`var`/private), fields, methods, auxiliary `def this(...)` constructors, `apply`/`update` indexing sugar, and `extends Trait with ...` mixins.",
+		"class Counter(private var count: Int = 0):\n\tdef this() = this(0)\n\tdef inc(step: Int = 1): Int =\n\t\tcount += step\n\t\tcount",
+	},
+	{
+		"case class", LANG_ALIASES_CASE_CLS[:],
+		"keyword case class — Immutable Structural Record",
+		"Declares an immutable value record with public fields, structural `==` equality, structural `Map`/`Set` hashing, `toString`, `.copy(field = newVal)`, and pattern-match destructuring.",
+		"case class Point(x: Int, y: Int):\n\tdef moved(dx: Int, dy: Int): Point = copy(x = x + dx, y = y + dy)\n\nval p1 = Point(3, 4)\nval p2 = p1.copy(y = 10)",
+	},
+	{
+		"trait", LANG_ALIASES_TRAIT[:],
+		"keyword trait / extends / with — Polymorphic Mixin Interface",
+		"Declares a generic or concrete interface supporting abstract methods, default method implementations, and inherited fields; mixed into `class`, `case class`, `enum`, or `object` via `extends T1 with T2`.",
+		"trait Printable:\n\tdef render: String\n\tdef printOut(): Unit = println(render)\n\ncase class Tag(name: String) extends Printable:\n\tdef render: String = s\"<$name>\"",
+	},
+	{
+		"enum", LANG_ALIASES_ENUM[:],
+		"keyword enum — Algebraic Data Type (ADT)",
+		"Declares a closed sum type with unit cases, parameterized payload cases, generic type parameters, trait mixins, and methods directly on the enum (checked for exhaustiveness in `match`).",
+		"enum Expr[T]:\n\tcase Lit(value: T)\n\tcase Add(left: Expr[T], right: Expr[T])",
+	},
+	{
+		"object", LANG_ALIASES_OBJECT[:],
+		"keyword object — Singleton & Companion Object",
+		"Declares a lazily initialized singleton module/value. When sharing a name with a `class`, `case class`, or `enum` in the same package, acts as its companion object (sharing `private` member access and `apply`/`unapply` hooks).",
+		"object IdGen:\n\tprivate var nextId = 0\n\tdef next(): Int =\n\t\tnextId += 1\n\t\tnextId",
+	},
+	{
+		"private", LANG_ALIASES_PRIVATE[:],
+		"keyword private — Package & Companion Encapsulation",
+		"Restricts top-level declarations to the declaring `package`, and restricts class/object/enum fields or methods to the declaring type and its same-package companion.",
+		"private val secretKey = \"dev-only\"\nclass Box(private val token: String)",
+	},
+	{
+		"extension", LANG_ALIASES_EXTENSION[:],
+		"keyword extension — Type Extension & Custom Infix Methods",
+		"Adds new dot-callable and infix methods to built-in or user types (including generic receivers `[T](xs: List[T])`) without modifying their original declaration.",
+		"extension (s: String):\n\tdef words: List[String] = s.trim.split(\" \").filter(_.nonEmpty)",
+	},
+	{
+		"type", LANG_ALIASES_TYPE[:],
+		"keyword type — Parameterized Type Alias & Type Bounds",
+		"Defines a zero-cost type alias (optionally generic). Type parameters on functions and types also support upper bounds (`[T <: Comparable]`, `[T <: Numeric]`, `[T <: MyTrait]`).",
+		"type Headers = Map[String, String]\ntype Outcome[T] = Result[T, IoError]",
+	},
+	{
+		"import", LANG_ALIASES_IMPORT[:],
+		"keyword import / using / package — Modules & Standard Library Imports",
+		"Imports standard library modules (`std.*`), local multi-file `package` directories, or precompiled `.star` archives (`stock.toml` / `-L`). Supports aliases, selective `{A, B as C}` imports, and `.*` / `using import` wildcards.",
+		"package myapp\n\nimport std.fs.{File, FileStat}\nimport std.test.*\nimport geom \"./geometry\"",
+	},
+	{
+		"defer", LANG_ALIASES_DEFER[:],
+		"keyword defer — Scope-Exit Cleanup (LIFO)",
+		"Schedules an expression or block to run in last-in-first-out (LIFO) order when the enclosing lexical block exits — including normal return, `?` error propagation, `break`, and `continue`.",
+		"def readHeader(path: String): Result[Option[String], IoError] =\n\tval fh = File(path)?\n\tdefer fh.close()\n\tfh.readLine()",
+	},
+	{
+		"comptime", LANG_ALIASES_COMPTIME[:],
+		"keyword comptime — Compile-Time Evaluation",
+		"Evaluates pure expressions during compilation in a sandboxed VM (rejecting runtime I/O or host mutation) and embeds the resulting primitives, collections, structs, regexes, or `DateTime`s directly into the `.star` constant pool.",
+		"val lookupTable: Map[String, Int] = comptime:\n\t(1 to 8).map(n => s\"k$n\" -> (n * n)).toMap",
+	},
+	{
+		"?", LANG_ALIASES_TRY[:],
+		"operator ? — Postfix Option / Result Early-Return Propagation",
+		"Unwraps `Ok(v)` -> `v` or `Some(v)` -> `v`. On `Err(e)` or `None`, unwinds any active `defer` blocks in LIFO order and immediately returns `Err(e)` / `None` from the enclosing `Result`- or `Option`-returning function.",
+		"def copyUpper(src: String, dst: String): Result[Unit, IoError] =\n\tval text = Fs.readString(src)?\n\tFs.writeString(dst, text.toUpper())?\n\tOk(())",
+	},
+	{
+		"=>", LANG_ALIASES_LAMBDA[:],
+		"syntax => / _ — Lambdas, Closures & Placeholder Shorthand",
+		"Creates first-class lexical closures capturing enclosing variables, with optional parameter types `(a: Int, b: Int) => a + b`, tuple destructuring, or `_` placeholder shorthand (`_ * 2`, `_ + _`).",
+		"val evens = List(1, 2, 3, 4).filter(_ % 2 == 0).map(n => n * 10)",
+	},
+	{
+		"|>", LANG_ALIASES_PIPE[:],
+		"operators |> / -> / ++ / :: / ** — Pipeline & Collection Operators",
+		"`x |> f` pipes `x` into `f(x)`; `k -> v` builds a 2-tuple `(k, v)` for `Map` entries; `xs ++ ys` concatenates sequences/iterators; `h :: tail` prepends/destructures a `List`; `a ** b` computes exponentiation.",
+		"val out = \"  hello stock  \" |> (_.trim) |> (_.toUpper)\nval m = Map(\"host\" -> \"localhost\", \"env\" -> \"prod\")",
+	},
+	{
+		"s\"...\"", LANG_ALIASES_INTERP[:],
+		"syntax s\"...\" / \"\"\"...\"\"\" — String Interpolation & Raw Multi-Line Strings",
+		"Prefix `s\"...\"` or `s\"\"\"...\"\"\"` splices `$ident` and `${expr}` values directly into UTF-8 strings; unprefixed `\"\"\"...\"\"\"` preserves raw multi-line text without backslash escaping.",
+		"val msg = s\"User $name has ${items.length} item(s)\"",
+	},
+	{
+		"tuple", LANG_ALIASES_TUPLE[:],
+		"syntax (a, b, ...) — Tuples, Field Access (._1, ._2) & Destructuring",
+		"Fixed-arity heterogeneous product values supporting structural equality, `._1` / `._2` / ... 1-based field projection, `val (a, b) = pair` destructuring, and `match` patterns.",
+		"val pair: (String, Int) = (\"port\", 8080)\nval name = pair._1\nval (k, v) = pair",
+	},
+}
+
+lookup_language_construct_doc :: proc(raw_query: string) -> (StdLanguageConstructDoc, bool) {
+	q := strings.trim_space(raw_query)
+	if len(q) == 0 do return {}, false
+	// Normalize multiple internal spaces/tabs (e.g. `case   class` -> `case class`)
+	norm_b := strings.builder_make(context.temp_allocator)
+	prev_space := false
+	for i := 0; i < len(q); i += 1 {
+		ch := q[i]
+		if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
+			if !prev_space {
+				strings.write_byte(&norm_b, ' ')
+				prev_space = true
+			}
+		} else {
+			if ch >= 'A' && ch <= 'Z' {
+				ch = ch + ('a' - 'A')
+			}
+			strings.write_byte(&norm_b, ch)
+			prev_space = false
+		}
+	}
+	lower := strings.to_string(norm_b)
+	for entry in LANGUAGE_CONSTRUCT_DOCS {
+		if entry.topic == lower {
+			return entry, true
+		}
+		for al in entry.aliases {
+			if al == lower {
+				return entry, true
+			}
+		}
+	}
+	return {}, false
+}

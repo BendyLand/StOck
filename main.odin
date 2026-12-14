@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:mem"
 import "core:mem/virtual"
 import "core:os"
+import "core:strings"
 
 import "ast"
 import "compile"
@@ -292,8 +293,8 @@ main :: proc() {
 	defer destroy_parsed_cli(&cli)
 
 	if !ok {
-		is_bare_fmt := len(os.args) == 2 && os.args[1] == "fmt"
-		if len(os.args) >= 2 && !is_bare_fmt && err_msg != "" {
+		is_bare_subcmd := len(os.args) == 2 && (os.args[1] == "fmt" || os.args[1] == "docs" || os.args[1] == "doc")
+		if len(os.args) >= 2 && !is_bare_subcmd && err_msg != "" {
 			fmt.eprintfln("Error: %s\n", err_msg)
 		}
 		print_usage(to_stdout = false, topic = cli.help_topic)
@@ -361,6 +362,37 @@ main :: proc() {
 				compile.clear_extra_lib_paths()
 			}
 			job.code^ = repl.run_interactive_repl()
+		})
+		if code != 0 {
+			os.exit(code)
+		}
+		return
+
+	case .Docs:
+		joined_query, join_err := strings.join(cli.targets[:], " ")
+		defer if join_err == nil {
+			delete(joined_query)
+		}
+		DocsJob :: struct {
+			query:     string,
+			lib_paths: []string,
+			no_color:  bool,
+			code:      ^int,
+		}
+		code := 0
+		vm.run_on_large_stack(DocsJob{
+			query     = joined_query,
+			lib_paths = cli.lib_paths[:],
+			no_color  = cli.docs_no_color,
+			code      = &code,
+		}, proc(job: DocsJob) {
+			if len(job.lib_paths) > 0 {
+				compile.set_extra_lib_paths(job.lib_paths)
+			}
+			defer if len(job.lib_paths) > 0 {
+				compile.clear_extra_lib_paths()
+			}
+			job.code^ = repl.run_cli_docs_query(job.query, job.no_color)
 		})
 		if code != 0 {
 			os.exit(code)

@@ -74,7 +74,16 @@ You don't even need a file to try an expression—use `-e` (`--eval`) or open th
 Inside `stock repl`, bindings (`val`/`var`, `res0`..`resN`), functions, types, extensions, and `import`s persist across turns, with automatic `...` continuation prompts for multi-line indented blocks and pasted snippets:
 
 - **Editing & History:** Context-aware `Tab` completion (dot members, in-scope symbols, `std.*` imports, `:commands`, and `:load` paths), persistent `~/.stock_history` (`Up`/`Down`, prefix-filtered `Alt+P`/`Alt+N`), and incremental `Ctrl+R` reverse search.
-- **REPL Meta-Commands:** `:type <expr>` (`:t`), `:doc <sym|std.<mod>|"pkg"|Type.member|expr>` (`:d` — inspects symbols, members, `:doc std`, `std.*` import overviews, and imported packages), `:disasm <expr|fn>` (`:bc`), `:load <file.st>` (`:l`), `:vars` / `:decls`, `:imports`, `:history [N]`, `:reset` (`:clear`), `:help` (`:h`), and `:quit` (`:q`).
+- **REPL Meta-Commands:** `:type <expr>` (`:t`), `:doc` / `:docs <construct|sym|std.<mod>|"pkg"|Type.member|expr>` (`:d` — inspects language constructs, symbols, members, `:doc std`, `std.*` import overviews, and imported packages), `:disasm <expr|fn>` (`:bc`), `:load <file.st>` (`:l`), `:vars` / `:decls`, `:imports`, `:history [N]`, `:reset` (`:clear`), `:help` (`:h`), and `:quit` (`:q`).
+
+You can also query the same documentation directly from your terminal without opening the REPL via `stock docs`:
+
+```sh
+./stock docs syntax      # List all documented StOck language constructs & keywords
+./stock docs match       # Print syntax & examples for a language construct (e.g. match, case class, defer)
+./stock docs std.fs      # Inspect all types, constructors, and signatures in a std.* module
+./stock docs File        # Inspect a built-in type, companion object, or method (e.g. Fs.open)
+```
 
 And whenever you want consistent indentation and spacing across a file or project directory, run the built-in formatter (requires a target path or `--stdin`; running `stock fmt` with no arguments prints its usage):
 
@@ -127,6 +136,7 @@ You only need one command (`stock <file.st>`) to get going. Later on, these buil
 | Run a `.st` file or `stock.toml` project | `stock app.st [args...]` |
 | Evaluate a quick one-liner | `stock -e 'println(1 + 2)'` |
 | Start the interactive REPL | `stock repl` |
+| Look up language construct or stdlib docs | `stock docs <topic>` (e.g. `stock docs match`, `stock docs std.fs`) |
 | Format `.st` source files (stdout or `-w` in place) | `stock fmt [-w] src/` |
 | Run `@test` unit tests | `stock test` |
 | Bundle a standalone native executable | `stock bundle app.st -o my_app` |
