@@ -137,7 +137,7 @@ build_one() {
 		windows)
 			"$ZIG_BIN" cc -target "$zig_target" -s -municode \
 				"$obj_path" "$TMP_DIR/win_fltused.c" \
-				-lkernel32 -lntdll -luser32 -lshell32 -lole32 -lws2_32 -ladvapi32 -lbcrypt \
+				-lkernel32 -lntdll -luser32 -lshell32 -lole32 -lws2_32 -ladvapi32 -lbcrypt -lapi-ms-win-core-synch-l1-2-0 -ldnsapi \
 				-o "$out_path"
 			;;
 	esac
@@ -161,9 +161,15 @@ echo ""
 echo "=== Release Build Summary ==="
 for b in "${BUILT[@]}"; do
 	ls -lh "$b"
+	tar -cf "$b.tar" "$b"
+	gzip -f "$b.tar"
 done
 if [[ ${#SKIPPED[@]} -gt 0 ]]; then
 	for s in "${SKIPPED[@]}"; do
 		echo "  skipped: $s"
 	done
+fi
+if [[ ${#BUILT[@]} -gt 0 ]]; then
+	echo "Release bundles:"
+	ls -lh "$OUT_DIR"/*.gz
 fi
