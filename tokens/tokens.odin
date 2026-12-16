@@ -1448,6 +1448,130 @@ keyword_or_ident :: proc(s: string) -> TokenKind {
 	}
 }
 
+// Exhaustive over `TokenKind` so adding a new keyword `TokenKind` fails compilation until classified here.
+token_kind_active_keyword :: proc(k: TokenKind) -> (string, bool) {
+	switch k {
+	case .KwPackage:   return "package", true
+	case .KwImport:    return "import", true
+	case .KwUsing:     return "using", true
+	case .KwComptime:  return "comptime", true
+	case .KwClass:     return "class", true
+	case .KwObject:    return "object", true
+	case .KwEnum:      return "enum", true
+	case .KwCase:      return "case", true
+	case .KwMatch:     return "match", true
+	case .KwDef:       return "def", true
+	case .KwVal:       return "val", true
+	case .KwVar:       return "var", true
+	case .KwPrivate:   return "private", true
+	case .KwNew:       return "new", true
+	case .KwIf:        return "if", true
+	case .KwThen:      return "then", true
+	case .KwElse:      return "else", true
+	case .KwWhile:     return "while", true
+	case .KwDo:        return "do", true
+	case .KwFor:       return "for", true
+	case .KwReturn:    return "return", true
+	case .KwTrue:      return "true", true
+	case .KwFalse:     return "false", true
+	case .KwNil:       return "Nil", true
+	case .KwNull:      return "null", true
+	case .KwTrait:     return "trait", true
+	case .KwExtends:   return "extends", true
+	case .KwWith:      return "with", true
+	case .KwOverride:  return "override", true
+	case .KwType:      return "type", true
+	case .KwYield:     return "yield", true
+	case .KwBreak:     return "break", true
+	case .KwContinue:  return "continue", true
+	case .KwDefer:     return "defer", true
+	case .KwExtension: return "extension", true
+	case .Ident, .IntLit, .FloatLit, .StringLit, .CharLit, .Newline, .Indent, .Dedent,
+	     .KeywordLet, .KeywordElif, .KeywordEnd,
+	     .LParen, .RParen, .LBracket, .RBracket, .LBrace, .RBrace,
+	     .Colon, .ColonColon, .Comma, .Dot, .Semicolon, .At, .Question,
+	     .FatArrow, .LeftArrow, .RightArrow, .Subtype, .CustomOp,
+	     .Plus, .Minus, .Star, .Slash, .Percent,
+	     .PlusEq, .MinusEq, .StarEq, .SlashEq, .PercentEq,
+	     .Amp, .AmpEq, .Pipe, .PipeEq, .Caret, .CaretEq, .Tilde,
+	     .Shl, .ShlEq, .Shr, .ShrEq, .UShr, .UShrEq,
+	     .Eq, .EqEq, .NotEq, .Lt, .Le, .Gt, .Ge, .Bang, .AndAnd, .OrOr,
+	     .Eof:
+		return "", false
+	}
+	return "", false
+}
+
+collect_active_keywords :: proc(alloc: mem.Allocator) -> []string {
+	out := make([dynamic]string, 0, 36, alloc)
+	for tk in TokenKind {
+		if kw, ok := token_kind_active_keyword(tk); ok {
+			append(&out, kw)
+		}
+	}
+	return out[:]
+}
+
+// Exhaustive over `TokenKind` so adding a new operator `TokenKind` fails compilation until classified here.
+collect_active_operators :: proc(alloc: mem.Allocator) -> []string {
+	out := make([dynamic]string, 0, 44, alloc)
+	for tk in TokenKind {
+		switch tk {
+		case .ColonColon: append(&out, "::")
+		case .At:         append(&out, "@")
+		case .Question:   append(&out, "?")
+		case .FatArrow:   append(&out, "=>")
+		case .LeftArrow:  append(&out, "<-")
+		case .RightArrow: append(&out, "->")
+		case .Subtype:    append(&out, "<:")
+		case .CustomOp:   append(&out, "++", "**", "|>", "~>", "<->", "<+>", "<|>")
+		case .Plus:       append(&out, "+")
+		case .Minus:      append(&out, "-")
+		case .Star:       append(&out, "*")
+		case .Slash:      append(&out, "/")
+		case .Percent:    append(&out, "%")
+		case .PlusEq:     append(&out, "+=")
+		case .MinusEq:    append(&out, "-=")
+		case .StarEq:     append(&out, "*=")
+		case .SlashEq:    append(&out, "/=")
+		case .PercentEq:  append(&out, "%=")
+		case .Amp:        append(&out, "&")
+		case .AmpEq:      append(&out, "&=")
+		case .Pipe:       append(&out, "|")
+		case .PipeEq:     append(&out, "|=")
+		case .Caret:      append(&out, "^")
+		case .CaretEq:    append(&out, "^=")
+		case .Tilde:      append(&out, "~")
+		case .Shl:        append(&out, "<<")
+		case .ShlEq:      append(&out, "<<=")
+		case .Shr:        append(&out, ">>")
+		case .ShrEq:      append(&out, ">>=")
+		case .UShr:       append(&out, ">>>")
+		case .UShrEq:     append(&out, ">>>=")
+		case .Eq:         append(&out, "=")
+		case .EqEq:       append(&out, "==")
+		case .NotEq:      append(&out, "!=")
+		case .Lt:         append(&out, "<")
+		case .Le:         append(&out, "<=")
+		case .Gt:         append(&out, ">")
+		case .Ge:         append(&out, ">=")
+		case .Bang:       append(&out, "!")
+		case .AndAnd:     append(&out, "&&")
+		case .OrOr:       append(&out, "||")
+		case .Ident, .IntLit, .FloatLit, .StringLit, .CharLit, .Newline, .Indent, .Dedent,
+		     .KwPackage, .KwImport, .KwUsing, .KwComptime, .KwClass, .KwObject, .KwEnum, .KwCase,
+		     .KwMatch, .KwDef, .KwVal, .KwVar, .KwPrivate, .KwNew, .KwIf, .KwThen, .KwElse,
+		     .KwWhile, .KwDo, .KwFor, .KwReturn, .KwTrue, .KwFalse, .KwNil, .KwNull, .KwTrait,
+		     .KwExtends, .KwWith, .KwOverride, .KwType, .KwYield, .KwBreak, .KwContinue,
+		     .KwDefer, .KwExtension, .KeywordLet, .KeywordElif, .KeywordEnd,
+		     .LParen, .RParen, .LBracket, .RBracket, .LBrace, .RBrace,
+		     .Colon, .Comma, .Dot, .Semicolon, .Eof:
+			// Not an operator token
+		}
+	}
+	return out[:]
+}
+
 peek :: proc(source: string, i: int) -> u8 {
 	if i >= len(source) do return 0
 	return source[i]

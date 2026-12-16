@@ -1,9 +1,13 @@
 package repl
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+
+import "../compile"
+import "../utils"
 
 @(test)
 test_line_editor_utf8_and_history :: proc(t: ^testing.T) {
@@ -379,4 +383,53 @@ def main(): Int = 77
 		}
 	}
 	testing.expect(t, found_comptime, "expected ':docs com<Tab>' to complete 'comptime'")
+}
+
+@(test)
+test_compiler_docs_json_dump_validity_and_completeness :: proc(t: ^testing.T) {
+	raw_json := compile.format_compiler_docs_json(context.temp_allocator)
+	testing.expect(t, len(raw_json) > 1000, "expected non-trivial JSON output")
+
+	// Ensure HTML `<script type="application/json">` safety: no unescaped `</` anywhere in the payload
+	testing.expect(t, !strings.contains(raw_json, "</"), "expected 'format_compiler_docs_json' to escape '</' as '<\\/' for safe HTML embedding")
+
+	// Parse with Odin's RFC 8259 JSON parser to verify 100% syntactic validity
+	parsed, jerr := json.parse(transmute([]u8)raw_json, allocator = context.temp_allocator)
+	testing.expectf(t, jerr == .None, "expected valid JSON from format_compiler_docs_json, got error: %v", jerr)
+	if jerr != .None {
+		return
+	}
+
+	root, is_obj := parsed.(json.Object)
+	testing.expect(t, is_obj, "expected root JSON value to be an Object")
+	if !is_obj {
+		return
+	}
+
+	ver, ok_ver := root["version"].(json.String)
+	testing.expect(t, ok_ver && ver == utils.STOCK_VERSION, "expected version field matching STOCK_VERSION")
+
+	lex_obj, ok_lex := root["lexer"].(json.Object)
+	testing.expect(t, ok_lex, "expected lexer object")
+	if ok_lex {
+		kws, ok_kw := lex_obj["keywords"].(json.Array)
+		ops_arr, ok_op := lex_obj["operators"].(json.Array)
+		testing.expect(t, ok_kw && len(kws) >= 30, "expected >= 30 active lexer keywords")
+		testing.expect(t, ok_op && len(ops_arr) >= 30, "expected >= 30 active lexer operators")
+	}
+
+	constructs, ok_c := root["constructs"].(json.Array)
+	testing.expect(t, ok_c && len(constructs) == len(compile.LANGUAGE_CONSTRUCT_DOCS), "expected all language constructs in JSON")
+
+	prelude, ok_p := root["prelude"].(json.Array)
+	testing.expect(t, ok_p && len(prelude) == len(compile.PRELUDE_FUNCTIONS), "expected all prelude functions in JSON")
+
+	prims, ok_pr := root["primitives"].(json.Array)
+	testing.expect(t, ok_pr && len(prims) >= 14, "expected all built-in primitive types in JSON")
+
+	imports, ok_im := root["imports"].(json.Array)
+	testing.expect(t, ok_im && len(imports) == len(compile.STDLIB_IMPORT_OVERVIEWS), "expected all 26 std.* import overviews in JSON")
+
+	symbols, ok_sy := root["symbols"].(json.Array)
+	testing.expect(t, ok_sy && len(symbols) >= 65, "expected complete stdlib symbol directory in JSON")
 }

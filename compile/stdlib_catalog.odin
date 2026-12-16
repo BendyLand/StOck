@@ -1,6 +1,11 @@
 package compile
 
+import "core:fmt"
+import "core:mem"
 import "core:strings"
+
+import tok "../tokens"
+import "../utils"
 
 // ============================================================================
 // Built-in StOck Standard Library Catalog (Signatures, Return Types & Docs)
@@ -2147,4 +2152,367 @@ lookup_language_construct_doc :: proc(raw_query: string) -> (StdLanguageConstruc
 		}
 	}
 	return {}, false
+}
+
+// ============================================================================
+// Serialized JSON Dump of Active Compiler Language & Stdlib Internals
+// (`stock docs --json` — safe to paste directly into `<script type="application/json">`)
+// ============================================================================
+
+@(private = "file")
+write_json_escaped_str :: proc(b: ^strings.Builder, s: string) {
+	strings.write_byte(b, '"')
+	for i := 0; i < len(s); i += 1 {
+		ch := s[i]
+		switch ch {
+		case '"':
+			strings.write_string(b, "\\\"")
+		case '\\':
+			strings.write_string(b, "\\\\")
+		case '\b':
+			strings.write_string(b, "\\b")
+		case '\f':
+			strings.write_string(b, "\\f")
+		case '\n':
+			strings.write_string(b, "\\n")
+		case '\r':
+			strings.write_string(b, "\\r")
+		case '\t':
+			strings.write_string(b, "\\t")
+		case '/':
+			// Escape `</` as `<\/` so raw JSON can be pasted directly inside `<script type="application/json">`
+			if i > 0 && s[i - 1] == '<' {
+				strings.write_string(b, "\\/")
+			} else {
+				strings.write_byte(b, '/')
+			}
+		case:
+			if ch < 0x20 {
+				fmt.sbprintf(b, "\\u%04x", int(ch))
+			} else {
+				strings.write_byte(b, ch)
+			}
+		}
+	}
+	strings.write_byte(b, '"')
+}
+
+@(private = "file")
+creation_kind_json_slug :: proc(k: StdTypeCreationKind) -> string {
+	switch k {
+	case .Direct_Ctor:          return "direct_ctor"
+	case .Enum_Variants:        return "enum_variants"
+	case .Factory_Method:       return "factory_method"
+	case .Literal_Or_Primitive: return "literal_or_primitive"
+	case .Module_Singleton:     return "module_singleton"
+	}
+	return "unknown"
+}
+
+@(private = "file")
+write_json_creation_field :: proc(b: ^strings.Builder, sym_name: string, indent: string) {
+	strings.write_string(b, indent)
+	strings.write_string(b, "\"creation\": ")
+	if cinfo, ok := lookup_stdlib_type_creation(sym_name); ok {
+		strings.write_string(b, "{\n")
+		strings.write_string(b, indent)
+		strings.write_string(b, "  \"kind\": ")
+		write_json_escaped_str(b, creation_kind_json_slug(cinfo.kind))
+		strings.write_string(b, ",\n")
+		strings.write_string(b, indent)
+		strings.write_string(b, "  \"how_to_create\": ")
+		write_json_escaped_str(b, cinfo.how_to_create)
+		strings.write_string(b, "\n")
+		strings.write_string(b, indent)
+		strings.write_byte(b, '}')
+	} else {
+		strings.write_string(b, "null")
+	}
+}
+
+@(private = "file")
+write_json_member_array :: proc(b: ^strings.Builder, members: []StdMemberInfo, indent: string) {
+	if len(members) == 0 {
+		strings.write_string(b, "[]")
+		return
+	}
+	strings.write_string(b, "[\n")
+	for m, idx in members {
+		if idx > 0 {
+			strings.write_string(b, ",\n")
+		}
+		strings.write_string(b, indent)
+		strings.write_string(b, "  {\n")
+		strings.write_string(b, indent)
+		strings.write_string(b, "    \"name\": ")
+		write_json_escaped_str(b, m.name)
+		strings.write_string(b, ",\n")
+		strings.write_string(b, indent)
+		strings.write_string(b, "    \"is_method\": ")
+		strings.write_string(b, "true" if m.is_method else "false")
+		strings.write_string(b, ",\n")
+		strings.write_string(b, indent)
+		strings.write_string(b, "    \"params\": ")
+		write_json_escaped_str(b, m.params)
+		strings.write_string(b, ",\n")
+		strings.write_string(b, indent)
+		strings.write_string(b, "    \"return_type\": ")
+		write_json_escaped_str(b, m.ret_type)
+		strings.write_string(b, ",\n")
+		strings.write_string(b, indent)
+		strings.write_string(b, "    \"signature\": ")
+		write_json_escaped_str(b, m.signature)
+		strings.write_string(b, ",\n")
+		strings.write_string(b, indent)
+		strings.write_string(b, "    \"doc\": ")
+		write_json_escaped_str(b, m.doc)
+		strings.write_string(b, "\n")
+		strings.write_string(b, indent)
+		strings.write_string(b, "  }")
+	}
+	strings.write_byte(b, '\n')
+	strings.write_string(b, indent)
+	strings.write_byte(b, ']')
+}
+
+@(private = "file")
+StdJsonSymbolRecord :: struct {
+	name:        string,
+	import_path: string,
+	signature:   string,
+	doc:         string,
+}
+
+format_compiler_docs_json :: proc(alloc: mem.Allocator) -> string {
+	b := strings.builder_make(0, 131072, alloc)
+	strings.write_string(&b, "{\n")
+
+	// 1. Version
+	strings.write_string(&b, "  \"version\": ")
+	write_json_escaped_str(&b, utils.STOCK_VERSION)
+	strings.write_string(&b, ",\n")
+
+	// 2. Active Lexer Keywords & Operators (introspected directly from `tokens.TokenKind`)
+	keywords := tok.collect_active_keywords(context.temp_allocator)
+	operators := tok.collect_active_operators(context.temp_allocator)
+	strings.write_string(&b, "  \"lexer\": {\n")
+	strings.write_string(&b, "    \"keywords\": [")
+	for kw, idx in keywords {
+		if idx > 0 do strings.write_string(&b, ", ")
+		write_json_escaped_str(&b, kw)
+	}
+	strings.write_string(&b, "],\n")
+	strings.write_string(&b, "    \"operators\": [")
+	for op, idx in operators {
+		if idx > 0 do strings.write_string(&b, ", ")
+		write_json_escaped_str(&b, op)
+	}
+	strings.write_string(&b, "]\n")
+	strings.write_string(&b, "  },\n")
+
+	// 3. Language Constructs & Syntax Reference
+	strings.write_string(&b, "  \"constructs\": [\n")
+	for cd, idx in LANGUAGE_CONSTRUCT_DOCS {
+		if idx > 0 do strings.write_string(&b, ",\n")
+		strings.write_string(&b, "    {\n")
+		strings.write_string(&b, "      \"topic\": ")
+		write_json_escaped_str(&b, cd.topic)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"aliases\": [")
+		for al, aidx in cd.aliases {
+			if aidx > 0 do strings.write_string(&b, ", ")
+			write_json_escaped_str(&b, al)
+		}
+		strings.write_string(&b, "],\n")
+		strings.write_string(&b, "      \"headline\": ")
+		write_json_escaped_str(&b, cd.headline)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"summary\": ")
+		write_json_escaped_str(&b, cd.summary)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"syntax\": ")
+		write_json_escaped_str(&b, cd.syntax)
+		strings.write_string(&b, "\n    }")
+	}
+	strings.write_string(&b, "\n  ],\n")
+
+	// 4. Global Prelude Functions & Constructors
+	strings.write_string(&b, "  \"prelude\": ")
+	write_json_member_array(&b, PRELUDE_FUNCTIONS[:], "  ")
+	strings.write_string(&b, ",\n")
+
+	// 5. Built-in Primitive & Top/Bottom Types
+	PrimitiveSpec :: struct {
+		name:        string,
+		import_path: string,
+		signature:   string,
+		doc:         string,
+	}
+	primitives := [?]PrimitiveSpec{
+		{"Int", "std.math", "type Int", "Signed 64-bit integer primitive (alias: Long)."},
+		{"Long", "std.math", "type Long", "Signed 64-bit integer primitive (alias for Int)."},
+		{"ULong", "std.math", "type ULong / object ULong", "Unsigned 64-bit integer primitive (0uL..18446744073709551615uL) with unsigned arithmetic, radix formatting, and ULong companion methods."},
+		{"Short", "std.math", "type Short", "Signed integer subtype compatible with Int."},
+		{"Byte", "std.bytes", "type Byte", "8-bit integer value compatible with Int and Bytes."},
+		{"UInt", "std.math", "type UInt", "Unsigned integer subtype compatible with Int."},
+		{"Double", "std.math", "type Double", "64-bit IEEE-754 floating-point primitive (alias: Float)."},
+		{"Float", "std.math", "type Float", "IEEE-754 floating-point primitive (alias for Double)."},
+		{"Boolean", "std.result", "type Boolean", "Logical truth value: true or false."},
+		{"Char", "std.text", "type Char", "Unicode scalar value (32-bit rune) supporting character classification and case conversion."},
+		{"String", "std.text", "class String", "Immutable UTF-8 string supporting slicing, searching, case conversion, regex compilation, and safe numeric parsing."},
+		{"Unit", "", "type Unit", "Singleton unit value () returned by side-effecting expressions and procedures."},
+		{"Any", "", "type Any", "Top type satisfied by every StOck value."},
+		{"Nothing", "", "type Nothing", "Bottom type inhabited by no normal value (return type of diverging expressions and empty Option/List)."},
+	}
+	strings.write_string(&b, "  \"primitives\": [\n")
+	for p, idx in primitives {
+		if idx > 0 do strings.write_string(&b, ",\n")
+		strings.write_string(&b, "    {\n")
+		strings.write_string(&b, "      \"name\": ")
+		write_json_escaped_str(&b, p.name)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"import_path\": ")
+		write_json_escaped_str(&b, p.import_path)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"signature\": ")
+		write_json_escaped_str(&b, p.signature)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"doc\": ")
+		write_json_escaped_str(&b, p.doc)
+		strings.write_string(&b, ",\n")
+		write_json_creation_field(&b, p.name, "      ")
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"module_members\": ")
+		write_json_member_array(&b, get_stdlib_module_members(p.name), "      ")
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"instance_members\": ")
+		write_json_member_array(&b, get_stdlib_instance_members(p.name), "      ")
+		strings.write_string(&b, "\n    }")
+	}
+	strings.write_string(&b, "\n  ],\n")
+
+	// 6. Standard Library `std.*` Import Modules
+	strings.write_string(&b, "  \"imports\": [\n")
+	for ov, idx in STDLIB_IMPORT_OVERVIEWS {
+		if idx > 0 do strings.write_string(&b, ",\n")
+		strings.write_string(&b, "    {\n")
+		strings.write_string(&b, "      \"name\": ")
+		write_json_escaped_str(&b, ov.name)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"slash_path\": ")
+		write_json_escaped_str(&b, ov.slash_path)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"description\": ")
+		write_json_escaped_str(&b, ov.description)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"default_alias\": ")
+		write_json_escaped_str(&b, ov.default_alias)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"wildcard_owner\": ")
+		write_json_escaped_str(&b, ov.wildcard_owner)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"items\": [\n")
+		for it, iidx in ov.items {
+			if iidx > 0 do strings.write_string(&b, ",\n")
+			strings.write_string(&b, "        {\n")
+			strings.write_string(&b, "          \"name\": ")
+			write_json_escaped_str(&b, it.name)
+			strings.write_string(&b, ",\n")
+			strings.write_string(&b, "          \"decl_head\": ")
+			write_json_escaped_str(&b, it.decl_head)
+			strings.write_string(&b, ",\n")
+			strings.write_string(&b, "          \"summary\": ")
+			write_json_escaped_str(&b, it.summary)
+			strings.write_string(&b, ",\n")
+			strings.write_string(&b, "          \"module_owner\": ")
+			write_json_escaped_str(&b, it.module_owner)
+			strings.write_string(&b, ",\n")
+			strings.write_string(&b, "          \"instance_type\": ")
+			write_json_escaped_str(&b, it.instance_type)
+			strings.write_string(&b, ",\n")
+			write_json_creation_field(&b, it.name, "          ")
+			strings.write_string(&b, "\n        }")
+		}
+		strings.write_string(&b, "\n      ]\n    }")
+	}
+	strings.write_string(&b, "\n  ],\n")
+
+	// 7. Complete Deduplicated Symbol Directory (all built-in modules, classes, case classes, enums, and receiver types)
+	symbols := make([dynamic]StdJsonSymbolRecord, 0, 80, context.temp_allocator)
+	seen_syms := make(map[string]bool, allocator = context.temp_allocator)
+
+	for ov in STDLIB_IMPORT_OVERVIEWS {
+		for it in ov.items {
+			if seen_syms[it.name] do continue
+			seen_syms[it.name] = true
+			doc_text := it.summary
+			imp_path := ov.name
+			if md, ok_m := lookup_stdlib_module_doc(it.name); ok_m {
+				if len(md.doc) > 0 do doc_text = md.doc
+				if len(md.import_path) > 0 do imp_path = md.import_path
+			} else if td, ok_t := lookup_stdlib_type_doc(it.name); ok_t {
+				if len(td.doc) > 0 do doc_text = td.doc
+				if len(td.import_path) > 0 do imp_path = td.import_path
+			}
+			append(&symbols, StdJsonSymbolRecord{
+				name        = it.name,
+				import_path = imp_path,
+				signature   = it.decl_head,
+				doc         = doc_text,
+			})
+		}
+	}
+	for md in STDLIB_MODULE_DOCS {
+		if seen_syms[md.name] do continue
+		seen_syms[md.name] = true
+		append(&symbols, StdJsonSymbolRecord{
+			name        = md.name,
+			import_path = md.import_path,
+			signature   = md.signature,
+			doc         = md.doc,
+		})
+	}
+	for td in STDLIB_BUILTIN_TYPE_DOCS {
+		if seen_syms[td.name] do continue
+		seen_syms[td.name] = true
+		append(&symbols, StdJsonSymbolRecord{
+			name        = td.name,
+			import_path = td.import_path,
+			signature   = td.signature,
+			doc         = td.doc,
+		})
+	}
+
+	strings.write_string(&b, "  \"symbols\": [\n")
+	for sym, idx in symbols {
+		if idx > 0 do strings.write_string(&b, ",\n")
+		strings.write_string(&b, "    {\n")
+		strings.write_string(&b, "      \"name\": ")
+		write_json_escaped_str(&b, sym.name)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"import_path\": ")
+		write_json_escaped_str(&b, sym.import_path)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"signature\": ")
+		write_json_escaped_str(&b, sym.signature)
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"doc\": ")
+		write_json_escaped_str(&b, sym.doc)
+		strings.write_string(&b, ",\n")
+		write_json_creation_field(&b, sym.name, "      ")
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"module_members\": ")
+		write_json_member_array(&b, get_stdlib_module_members(sym.name), "      ")
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"extra_instance_members\": ")
+		write_json_member_array(&b, get_stdlib_extra_instance_members(sym.name), "      ")
+		strings.write_string(&b, ",\n")
+		strings.write_string(&b, "      \"instance_members\": ")
+		write_json_member_array(&b, get_stdlib_instance_members(sym.name), "      ")
+		strings.write_string(&b, "\n    }")
+	}
+	strings.write_string(&b, "\n  ]\n")
+
+	strings.write_byte(&b, '}')
+	return strings.to_string(b)
 }

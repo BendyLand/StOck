@@ -494,4 +494,17 @@ test_cli_docs_subcommand :: proc(t: ^testing.T) {
 		testing.expect(t, !ok, "expected bare 'stock docs' without topic to return ok=false")
 		testing.expect_value(t, cli.help_topic, CliHelpTopic.Docs)
 	}
+	{
+		cli, err, ok := parse_cli_args([]string{"docs", "--json"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Docs)
+		testing.expect_value(t, cli.docs_json, true)
+		testing.expect_value(t, len(cli.targets), 0)
+	}
+	{
+		cli, _, ok := parse_cli_args([]string{"docs", "--json", "match"})
+		defer destroy_parsed_cli(&cli)
+		testing.expect(t, !ok, "expected 'stock docs --json <topic>' to reject extra query arguments")
+	}
 }

@@ -369,6 +369,13 @@ main :: proc() {
 		return
 
 	case .Docs:
+		if cli.docs_json {
+			arena := utils.make_arena()
+			alloc := virtual.arena_allocator(arena)
+			defer utils.destroy_arena(arena)
+			fmt.println(compile.format_compiler_docs_json(alloc))
+			return
+		}
 		joined_query, join_err := strings.join(cli.targets[:], " ")
 		defer if join_err == nil {
 			delete(joined_query)

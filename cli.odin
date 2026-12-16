@@ -61,6 +61,7 @@ ParsedCli :: struct {
 	lsp_stdio:   bool,
 	// `stock docs` options
 	docs_no_color: bool,
+	docs_json:     bool,
 }
 
 destroy_parsed_cli :: proc(cli: ^ParsedCli) {
@@ -117,16 +118,19 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "  -h, --help               Show this help message")
 	case .Docs:
 		fmt.fprintln(w, "Usage: stock docs [options] <construct | symbol | std.<module> | Type.member | \"pkg_path\">")
+		fmt.fprintln(w, "       stock docs --json")
 		fmt.fprintln(w, "")
 		fmt.fprintln(w, "Prints documentation, signatures, and syntax examples for StOck language constructs,")
 		fmt.fprintln(w, "standard library modules, built-in types, prelude functions, or local/-L packages.")
 		fmt.fprintln(w, "")
 		fmt.fprintln(w, "Options:")
+		fmt.fprintln(w, "      --json               Dump all active compiler language & stdlib API docs as JSON to stdout")
 		fmt.fprintln(w, "  -L, --lib <dir|file.star> Add precompiled .star library or search directory")
 		fmt.fprintln(w, "      --no-color           Disable ANSI color formatting")
 		fmt.fprintln(w, "  -h, --help               Show this help message")
 		fmt.fprintln(w, "")
 		fmt.fprintln(w, "Examples:")
+		fmt.fprintln(w, "  stock docs --json        Export full language & stdlib API reference as JSON")
 		fmt.fprintln(w, "  stock docs syntax        List all documented language constructs and keywords")
 		fmt.fprintln(w, "  stock docs match         Show pattern matching syntax and examples")
 		fmt.fprintln(w, "  stock docs case class    Show immutable record syntax and examples")
@@ -140,6 +144,7 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "       stock -e '<code>' [args...]")
 		fmt.fprintln(w, "       stock repl [-L <lib>]")
 		fmt.fprintln(w, "       stock docs [-L <lib>] [--no-color] <construct | symbol | std.<module>>")
+		fmt.fprintln(w, "       stock docs --json")
 		fmt.fprintln(w, "       stock fmt [-w | --write] [--check] [--spaces[=<N>]] <file_or_dir...>")
 		fmt.fprintln(w, "       stock bundle [-o <out_exe>] [--target-bin <stock_bin>] [-L <lib>] <target>")
 		fmt.fprintln(w, "       stock --emit [-o <out.star>] [-L <lib>] [--disasm] <filepath.st | pkg_dir>")
@@ -599,6 +604,8 @@ parse_cli_args :: proc(
 				cli.mode = .Help
 				cli.help_topic = .Docs
 				return cli, "", true
+			} else if a == "--json" {
+				cli.docs_json = true
 			} else if a == "--no-color" {
 				cli.docs_no_color = true
 			} else if is_lib_flag(a) {
@@ -611,6 +618,12 @@ parse_cli_args :: proc(
 				append(&cli.targets, a)
 			}
 			i += 1
+		}
+		if cli.docs_json {
+			if len(cli.targets) > 0 {
+				return cli, "Cannot combine '--json' with a query topic ('stock docs --json' dumps the entire API)", false
+			}
+			return cli, "", true
 		}
 		if len(cli.targets) == 0 {
 			return cli, "Missing topic or symbol for 'stock docs'", false
