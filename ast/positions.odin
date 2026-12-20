@@ -55,31 +55,6 @@ node_full_span :: proc(node: rawptr) -> (ByteSpan, bool) {
 	return {}, false
 }
 
-// Leading operand whose position best describes `e`, if any.
-leading_child :: proc(e: StExpr) -> ^StExpr {
-	#partial switch v in e {
-	case StCall:
-		return v.Callee
-	case StBinary:
-		return v.Left
-	case StAssign:
-		return v.Target
-	case StMatch:
-		return v.Scrutinee
-	case StRange:
-		return v.Start
-	case StIf:
-		return v.Cond
-	case StWhile:
-		return v.Cond
-	case StTry:
-		return v.Operand
-	case StTupleExpr:
-		if len(v.Elems) > 0 do return v.Elems[0]
-	}
-	return nil
-}
-
 free_node_positions :: proc() {
 	delete(node_positions)
 	node_positions = {}

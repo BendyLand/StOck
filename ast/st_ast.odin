@@ -444,6 +444,31 @@ StBlock :: struct {
 	Stmts: []StStmt,
 }
 
+// Leading operand whose position best describes `e`, if any.
+leading_child :: proc(e: StExpr) -> ^StExpr {
+	#partial switch v in e {
+	case StCall:
+		return v.Callee
+	case StBinary:
+		return v.Left
+	case StAssign:
+		return v.Target
+	case StMatch:
+		return v.Scrutinee
+	case StRange:
+		return v.Start
+	case StIf:
+		return v.Cond
+	case StWhile:
+		return v.Cond
+	case StTry:
+		return v.Operand
+	case StTupleExpr:
+		if len(v.Elems) > 0 do return v.Elems[0]
+	}
+	return nil
+}
+
 box_st_expr :: proc(val: StExpr, arena: mem.Allocator) -> ^StExpr {
 	res := new(StExpr, arena)
 	res^ = val

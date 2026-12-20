@@ -8,7 +8,6 @@ import "core:strings"
 import "../ast"
 import "../heap"
 import inst "../instructions"
-import "../ops"
 import tok "../tokens"
 import "../types"
 

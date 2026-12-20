@@ -11,15 +11,13 @@ import "../ast"
 import "../compile"
 import "../format"
 import "../heap"
-import "../instructions"
-import "../ops"
 import tok "../tokens"
-import "../types"
 import "../utils"
 
 // ============================================================================
 // Layer-3 Semantic Tab Completion, `:doc` Inspector & `:disasm` Disassembler
-// (Depends on `line_editor.odin` + compiler/instructions/tokens; 0 calls to `repl.odin`)
+// (Depends on Layer-2 `line_editor.odin` + compiler/format/heap/tokens;
+//  0 sibling Layer-3/4 dependencies)
 // ============================================================================
 
 ReplDeclEntry :: struct {

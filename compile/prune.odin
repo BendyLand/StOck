@@ -6,7 +6,6 @@ import "core:strings"
 
 import "../heap"
 import inst "../instructions"
-import "../ops"
 import "../types"
 
 // ============================================================================

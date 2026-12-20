@@ -7,7 +7,6 @@ import "core:slice"
 import "core:strings"
 
 import "../ast"
-import "../ops"
 import "../types"
 
 // ============================================================================

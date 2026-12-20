@@ -13,6 +13,36 @@ import "../types"
 // Core Compiler State, Scope Types & Low-Level Bytecode Emitter
 // ============================================================================
 
+SelectiveSym :: struct {
+	pkg_id:    string,
+	orig_name: string,
+}
+
+SelectiveMember :: struct {
+	owner_qkey: string, // e.g. "Term" or "pkg$0$codec/Packet"
+	orig_name:  string,
+}
+
+FileImports :: struct {
+	aliases:           map[string]string,          // local package name/alias -> target PackageUnit.id
+	using_pkgs:        [dynamic]string,            // target PackageUnit.ids imported via `using import` / `import pkg.*`
+	selective_syms:    map[string]SelectiveSym,    // local ident -> (target pkg_id, orig decl name)
+	hidden_syms:       map[string]bool,            // "pkg_id/Name" hidden via `import pkg.{Name as _, *}`
+	using_owners:      [dynamic]string,            // qualified enum/object keys imported via `import EnumOrObj.*`
+	selective_members: map[string]SelectiveMember, // local ident -> (owner_qkey, case/member name)
+}
+
+make_file_imports :: proc(arena: mem.Allocator) -> FileImports {
+	return FileImports {
+		aliases           = make(map[string]string, allocator = arena),
+		using_pkgs        = make([dynamic]string, 0, arena),
+		selective_syms    = make(map[string]SelectiveSym, allocator = arena),
+		hidden_syms       = make(map[string]bool, allocator = arena),
+		using_owners      = make([dynamic]string, 0, arena),
+		selective_members = make(map[string]SelectiveMember, allocator = arena),
+	}
+}
+
 DeclSiteInfo :: struct {
 	pkg_id:       string,
 	filepath:     string,

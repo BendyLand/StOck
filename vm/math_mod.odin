@@ -4,10 +4,8 @@ import "base:intrinsics"
 import "core:fmt"
 import "core:math"
 import "core:mem"
-import "core:os"
 import "core:time"
 
-import "../heap"
 import "../types"
 import "../utils"
 

@@ -29,6 +29,13 @@ ReplCompleteProc :: #type proc(
 	candidates: []ReplCompletionCandidate,
 )
 
+ReplRenderLineProc :: #type proc(
+	b: ^strings.Builder,
+	line: string,
+	cursor_byte: int,
+	is_continuation: bool,
+)
+
 LineReadStatus :: enum {
 	Line,
 	LineForceContinue,
@@ -106,6 +113,7 @@ LineEditor :: struct {
 	use_color:           bool,
 	complete_fn:         ReplCompleteProc,
 	complete_ctx:        rawptr,
+	render_line_fn:      ReplRenderLineProc,
 }
 
 init_line_editor :: proc(ed: ^LineEditor, history_path: string = "") {
@@ -968,7 +976,7 @@ editor_pop_pending_paste_line :: proc(ed: ^LineEditor, alloc: mem.Allocator) -> 
 }
 
 // ============================================================================
-// ANSI Terminal Rendering, Live Syntax Highlighting & VT100 Keystroke Reader
+// ANSI Terminal Rendering & VT100 Keystroke Reader
 // ============================================================================
 
 display_col_width :: proc(s: string) -> int {
@@ -998,141 +1006,6 @@ display_col_width :: proc(s: string) -> int {
 	return cols
 }
 
-is_highlight_keyword :: proc(w: string) -> bool {
-	switch w {
-	case "def", "val", "var", "class", "case", "trait", "object", "enum", "type", "extension",
-	     "import", "using", "package", "private", "override", "extends", "with",
-	     "match", "if", "then", "else", "for", "yield", "while", "do",
-	     "return", "break", "continue", "defer", "comptime", "new":
-		return true
-	}
-	return false
-}
-
-is_highlight_bool_or_nil :: proc(w: string) -> bool {
-	return w == "true" || w == "false" || w == "Nil" || w == "null" || w == "this"
-}
-
-matching_open_for_close :: proc(ch: u8) -> u8 {
-	switch ch {
-	case ')': return '('
-	case ']': return '['
-	case '}': return '{'
-	}
-	return 0
-}
-
-matching_close_for_open :: proc(ch: u8) -> u8 {
-	switch ch {
-	case '(': return ')'
-	case '[': return ']'
-	case '{': return '}'
-	}
-	return 0
-}
-
-// Locates matching `()`, `[]`, `{}` pair around `cursor` (skipping strings and comments).
-find_matching_delimiter :: proc(
-	line: string,
-	cursor: int,
-	highlight_unmatched_close: bool,
-) -> (
-	match_a: int,
-	match_b: int,
-	err_pos: int,
-) {
-	if len(line) == 0 {
-		return -1, -1, -1
-	}
-	code_mask := make([]bool, len(line), context.temp_allocator)
-	in_str := false
-	in_chr := false
-	for i := 0; i < len(line); i += 1 {
-		c := line[i]
-		if in_str {
-			if c == '\\' && i + 1 < len(line) {
-				i += 1
-				continue
-			}
-			if c == '"' do in_str = false
-			continue
-		}
-		if in_chr {
-			if c == '\\' && i + 1 < len(line) {
-				i += 1
-				continue
-			}
-			if c == '\'' do in_chr = false
-			continue
-		}
-		if c == '/' && i + 1 < len(line) && line[i + 1] == '/' {
-			break
-		}
-		if c == '"' {
-			in_str = true
-			continue
-		}
-		if c == '\'' {
-			in_chr = true
-			continue
-		}
-		code_mask[i] = true
-	}
-
-	focus := -1
-	if cursor < len(line) && code_mask[cursor] {
-		ch := line[cursor]
-		if matching_close_for_open(ch) != 0 || matching_open_for_close(ch) != 0 {
-			focus = cursor
-		}
-	}
-	if focus < 0 && cursor > 0 && cursor - 1 < len(line) && code_mask[cursor - 1] {
-		ch := line[cursor - 1]
-		if matching_close_for_open(ch) != 0 || matching_open_for_close(ch) != 0 {
-			focus = cursor - 1
-		}
-	}
-	if focus < 0 {
-		return -1, -1, -1
-	}
-
-	fch := line[focus]
-	if target_close := matching_close_for_open(fch); target_close != 0 {
-		depth := 0
-		for j := focus; j < len(line); j += 1 {
-			if !code_mask[j] do continue
-			if line[j] == fch {
-				depth += 1
-			} else if line[j] == target_close {
-				depth -= 1
-				if depth == 0 {
-					return focus, j, -1
-				}
-			}
-		}
-		return -1, -1, -1
-	}
-
-	if target_open := matching_open_for_close(fch); target_open != 0 {
-		depth := 0
-		for j := focus; j >= 0; j -= 1 {
-			if !code_mask[j] do continue
-			if line[j] == fch {
-				depth += 1
-			} else if line[j] == target_open {
-				depth -= 1
-				if depth == 0 {
-					return j, focus, -1
-				}
-			}
-		}
-		if highlight_unmatched_close {
-			return -1, -1, focus
-		}
-	}
-	return -1, -1, -1
-}
-
 write_expanded_byte :: proc(b: ^strings.Builder, ch: u8) {
 	if ch == '\t' {
 		strings.write_string(b, "    ")
@@ -1144,201 +1017,6 @@ write_expanded_byte :: proc(b: ^strings.Builder, ch: u8) {
 write_expanded_slice :: proc(b: ^strings.Builder, s: string) {
 	for i := 0; i < len(s); i += 1 {
 		write_expanded_byte(b, s[i])
-	}
-}
-
-write_syntax_highlighted_line :: proc(
-	b: ^strings.Builder,
-	line: string,
-	match_a: int,
-	match_b: int,
-	err_pos: int,
-) {
-	n := len(line)
-	if n == 0 {
-		return
-	}
-
-	// REPL `:meta` command at start of line
-	ws := 0
-	for ws < n && (line[ws] == ' ' || line[ws] == '\t') {
-		write_expanded_byte(b, line[ws])
-		ws += 1
-	}
-	if ws < n && line[ws] == ':' && (ws + 1 >= n || line[ws + 1] != ':') {
-		cmd_end := ws + 1
-		for cmd_end < n && line[cmd_end] != ' ' && line[cmd_end] != '\t' {
-			cmd_end += 1
-		}
-		strings.write_string(b, "\x1b[1;36m")
-		write_expanded_slice(b, line[ws:cmd_end])
-		strings.write_string(b, "\x1b[0m")
-		write_syntax_highlighted_code_span(b, line, cmd_end, n, match_a, match_b, err_pos)
-		return
-	}
-	write_syntax_highlighted_code_span(b, line, ws, n, match_a, match_b, err_pos)
-}
-
-write_syntax_highlighted_code_span :: proc(
-	b: ^strings.Builder,
-	line: string,
-	start_idx: int,
-	n: int,
-	match_a: int,
-	match_b: int,
-	err_pos: int,
-) {
-	i := start_idx
-	for i < n {
-		if i == err_pos {
-			strings.write_string(b, "\x1b[1;31m")
-			write_expanded_byte(b, line[i])
-			strings.write_string(b, "\x1b[0m")
-			i += 1
-			continue
-		}
-		if i == match_a || i == match_b {
-			strings.write_string(b, "\x1b[1;4;33m")
-			write_expanded_byte(b, line[i])
-			strings.write_string(b, "\x1b[0m")
-			i += 1
-			continue
-		}
-
-		c := line[i]
-
-		// Line comment `//...`
-		if c == '/' && i + 1 < n && line[i + 1] == '/' {
-			strings.write_string(b, "\x1b[2m")
-			write_expanded_slice(b, line[i:n])
-			strings.write_string(b, "\x1b[0m")
-			break
-		}
-		// Block comment `/*...*/`
-		if c == '/' && i + 1 < n && line[i + 1] == '*' {
-			j := i + 2
-			for j < n {
-				if line[j] == '*' && j + 1 < n && line[j + 1] == '/' {
-					j += 2
-					break
-				}
-				j += 1
-			}
-			strings.write_string(b, "\x1b[2m")
-			write_expanded_slice(b, line[i:j])
-			strings.write_string(b, "\x1b[0m")
-			i = j
-			continue
-		}
-
-		// Interpolated `s"..."` or regular `"..."` / `"""..."""` string literal
-		is_s_str := c == 's' && i + 1 < n && line[i + 1] == '"'
-		if c == '"' || is_s_str {
-			j := i
-			if is_s_str do j += 1
-			is_triple := j + 2 < n && line[j + 1] == '"' && line[j + 2] == '"'
-			j += 3 if is_triple else 1
-			for j < n {
-				if is_triple {
-					if j + 2 < n && line[j] == '"' && line[j + 1] == '"' && line[j + 2] == '"' {
-						j += 3
-						break
-					}
-					j += 1
-				} else {
-					if line[j] == '\\' && j + 1 < n {
-						j += 2
-						continue
-					}
-					if line[j] == '"' {
-						j += 1
-						break
-					}
-					j += 1
-				}
-			}
-			strings.write_string(b, "\x1b[32m")
-			write_expanded_slice(b, line[i:j])
-			strings.write_string(b, "\x1b[0m")
-			i = j
-			continue
-		}
-
-		// Character literal `'a'`
-		if c == '\'' {
-			j := i + 1
-			for j < n {
-				if line[j] == '\\' && j + 1 < n {
-					j += 2
-					continue
-				}
-				if line[j] == '\'' {
-					j += 1
-					break
-				}
-				j += 1
-			}
-			strings.write_string(b, "\x1b[32m")
-			write_expanded_slice(b, line[i:j])
-			strings.write_string(b, "\x1b[0m")
-			i = j
-			continue
-		}
-
-		// `@annotation`
-		if c == '@' && i + 1 < n && ((line[i + 1] >= 'a' && line[i + 1] <= 'z') || (line[i + 1] >= 'A' && line[i + 1] <= 'Z') || line[i + 1] == '_') {
-			j := i + 1
-			for j < n && is_word_byte(line[j]) && line[j] < 0x80 {
-				j += 1
-			}
-			strings.write_string(b, "\x1b[1;35m")
-			write_expanded_slice(b, line[i:j])
-			strings.write_string(b, "\x1b[0m")
-			i = j
-			continue
-		}
-
-		// Numeric literal
-		if c >= '0' && c <= '9' {
-			j := i + 1
-			for j < n && ((line[j] >= '0' && line[j] <= '9') || (line[j] >= 'a' && line[j] <= 'z') || (line[j] >= 'A' && line[j] <= 'Z') || line[j] == '_' || (line[j] == '.' && j + 1 < n && line[j + 1] >= '0' && line[j + 1] <= '9')) {
-				j += 1
-			}
-			strings.write_string(b, "\x1b[33m")
-			write_expanded_slice(b, line[i:j])
-			strings.write_string(b, "\x1b[0m")
-			i = j
-			continue
-		}
-
-		// Identifier / keyword / type name
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
-			j := i + 1
-			for j < n && ((line[j] >= 'a' && line[j] <= 'z') || (line[j] >= 'A' && line[j] <= 'Z') || (line[j] >= '0' && line[j] <= '9') || line[j] == '_') {
-				j += 1
-			}
-			word := line[i:j]
-			if is_highlight_keyword(word) {
-				strings.write_string(b, "\x1b[1;35m")
-				write_expanded_slice(b, word)
-				strings.write_string(b, "\x1b[0m")
-			} else if is_highlight_bool_or_nil(word) {
-				strings.write_string(b, "\x1b[33m")
-				write_expanded_slice(b, word)
-				strings.write_string(b, "\x1b[0m")
-			} else if c >= 'A' && c <= 'Z' {
-				strings.write_string(b, "\x1b[36m")
-				write_expanded_slice(b, word)
-				strings.write_string(b, "\x1b[0m")
-			} else {
-				write_expanded_slice(b, word)
-			}
-			i = j
-			continue
-		}
-
-		write_expanded_byte(b, c)
-		i += 1
 	}
 }
 
@@ -1380,9 +1058,8 @@ redraw_prompt_line :: proc(ed: ^LineEditor, prompt: string, show_ghost: bool = t
 	strings.write_string(&b, prompt)
 	line := editor_line(ed)
 
-	if ed.use_color && !ed.cur_opts.disable_auto_edit {
-		ma, mb, epos := find_matching_delimiter(line, ed.cursor, !ed.cur_opts.is_continuation)
-		write_syntax_highlighted_line(&b, line, ma, mb, epos)
+	if ed.use_color && !ed.cur_opts.disable_auto_edit && ed.render_line_fn != nil {
+		ed.render_line_fn(&b, line, ed.cursor, ed.cur_opts.is_continuation)
 	} else {
 		write_expanded_slice(&b, line)
 	}

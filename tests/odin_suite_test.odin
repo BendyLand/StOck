@@ -2212,3 +2212,448 @@ def openAndWrite(p: String): Result[String, IoError] =
 		testing.expectf(t, matched, "Expected diagnostic containing '%s' for %s, got: %v", nc.frag, nc.name, diags)
 	}
 }
+
+// ============================================================================
+// Architectural Invariant: Strictly Upwards File & Package Dependency DAG
+// ============================================================================
+
+@(private = "file")
+is_odin_ident_start :: proc(c: u8) -> bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+@(private = "file")
+is_odin_ident_char :: proc(c: u8) -> bool {
+	return is_odin_ident_start(c) || (c >= '0' && c <= '9')
+}
+
+@(private = "file")
+strip_odin_comments_and_literals :: proc(src: string, alloc: mem.Allocator) -> string {
+	b := strings.builder_make(alloc)
+	i := 0
+	n := len(src)
+	for i < n {
+		if i + 1 < n && src[i] == '/' && src[i + 1] == '/' {
+			i += 2
+			for i < n && src[i] != '\n' {
+				i += 1
+			}
+			continue
+		}
+		if i + 1 < n && src[i] == '/' && src[i + 1] == '*' {
+			depth := 1
+			i += 2
+			for i < n && depth > 0 {
+				if i + 1 < n && src[i] == '/' && src[i + 1] == '*' {
+					depth += 1
+					i += 2
+				} else if i + 1 < n && src[i] == '*' && src[i + 1] == '/' {
+					depth -= 1
+					i += 2
+				} else {
+					if src[i] == '\n' do strings.write_byte(&b, '\n')
+					i += 1
+				}
+			}
+			continue
+		}
+		if src[i] == '`' {
+			i += 1
+			for i < n && src[i] != '`' {
+				if src[i] == '\n' do strings.write_byte(&b, '\n')
+				i += 1
+			}
+			if i < n do i += 1
+			strings.write_byte(&b, ' ')
+			continue
+		}
+		if src[i] == '"' {
+			i += 1
+			for i < n && src[i] != '"' {
+				if src[i] == '\\' && i + 1 < n {
+					i += 2
+					continue
+				}
+				i += 1
+			}
+			if i < n do i += 1
+			strings.write_byte(&b, ' ')
+			continue
+		}
+		if src[i] == '\'' {
+			i += 1
+			for i < n && src[i] != '\'' {
+				if src[i] == '\\' && i + 1 < n {
+					i += 2
+					continue
+				}
+				i += 1
+			}
+			if i < n do i += 1
+			strings.write_byte(&b, ' ')
+			continue
+		}
+		strings.write_byte(&b, src[i])
+		i += 1
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+extract_odin_file_top_defs :: proc(clean: string, alloc: mem.Allocator) -> map[string]bool {
+	defs := make(map[string]bool, allocator = alloc)
+	when_depths := make(map[int]bool, allocator = alloc)
+	brace_depth := 0
+	paren_depth := 0
+	pending_top_block := false
+	next_is_file_private := false
+	line_start := true
+
+	i := 0
+	n := len(clean)
+	for i < n {
+		ch := clean[i]
+		if ch == '\n' {
+			line_start = true
+			i += 1
+			continue
+		}
+		if ch == '(' || ch == '[' {
+			paren_depth += 1
+			i += 1
+			continue
+		}
+		if ch == ')' || ch == ']' {
+			if paren_depth > 0 do paren_depth -= 1
+			i += 1
+			continue
+		}
+		if ch == '{' {
+			brace_depth += 1
+			if pending_top_block && paren_depth == 0 {
+				when_depths[brace_depth] = true
+			}
+			pending_top_block = false
+			i += 1
+			continue
+		}
+		if ch == '}' {
+			delete_key(&when_depths, brace_depth)
+			if brace_depth > 0 do brace_depth -= 1
+			pending_top_block = false
+			i += 1
+			continue
+		}
+
+		if line_start {
+			line_start = false
+			eol := i
+			for eol < n && clean[eol] != '\n' {
+				eol += 1
+			}
+			line := strings.trim_space(clean[i:eol])
+			is_top := paren_depth == 0 && (brace_depth == 0 || when_depths[brace_depth])
+			if is_top && len(line) > 0 {
+				// Check for `@(private = "file")` / `@(private="file")` attribute on previous/same line
+				// Note: string literal `"file"` was stripped to `' '`, leaving `@(private =  )` or `@(private)`
+				if strings.has_prefix(line, "@(") {
+					close_attr := strings.index_byte(line, ')')
+					if close_attr > 0 {
+						attr_head := line[:close_attr + 1]
+						if strings.contains(attr_head, "private") && strings.contains(attr_head, "=") {
+							next_is_file_private = true
+						}
+						rest := strings.trim_space(line[close_attr + 1:])
+						if len(rest) == 0 {
+							i += 1
+							continue
+						}
+						line = rest
+					}
+				}
+
+				if strings.has_prefix(line, "when ") || strings.has_prefix(line, "else when ") ||
+				   strings.has_prefix(line, "} else when ") || strings.has_prefix(line, "foreign ") {
+					pending_top_block = true
+					next_is_file_private = false
+				} else if is_odin_ident_start(line[0]) {
+					id_end := 1
+					for id_end < len(line) && is_odin_ident_char(line[id_end]) {
+						id_end += 1
+					}
+					ident := line[0:id_end]
+					after := strings.trim_left_space(line[id_end:])
+					is_decl := strings.has_prefix(after, "::") || strings.has_prefix(after, ":=") ||
+					           (strings.has_prefix(after, ":") && !strings.has_prefix(after, "::"))
+					if is_decl && ident != "package" && ident != "import" && ident != "foreign" && ident != "when" && ident != "else" {
+						if !next_is_file_private {
+							defs[ident] = true
+						}
+					}
+					next_is_file_private = false
+				} else {
+					next_is_file_private = false
+				}
+			}
+		}
+		i += 1
+	}
+	return defs
+}
+
+@(test)
+test_codebase_strict_upwards_file_dependency_dag :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	repo_root := "."
+	if !os.is_file("main.odin") && os.is_file("../main.odin") {
+		repo_root = ".."
+	}
+	testing.expect(t, os.is_file(utils.path_join(repo_root, "main.odin", h.alloc)), "Expected to locate repository root main.odin")
+
+	pkg_dirs := [?]string{
+		".", "ast", "compile", "format", "heap", "instructions", "lsp",
+		"ops", "parser", "repl", "testrunner", "tests", "tokens", "types", "utils", "vm",
+	}
+
+	all_files := make([dynamic]string, 0, 96, h.alloc)
+	pkg_to_files := make(map[string][dynamic]string, allocator = h.alloc)
+	file_to_pkg := make(map[string]string, allocator = h.alloc)
+	cleaned_src := make(map[string]string, allocator = h.alloc)
+	file_defs := make(map[string]map[string]bool, allocator = h.alloc)
+	pkg_sym_owners := make(map[string]map[string][dynamic]string, allocator = h.alloc)
+	file_imports := make(map[string]map[string]string, allocator = h.alloc) // file -> alias -> target pkg_dir
+
+	for pd in pkg_dirs {
+		dir_path := repo_root if pd == "." else utils.path_join(repo_root, pd, h.alloc)
+		fd, oerr := os.open(dir_path)
+		testing.expectf(t, oerr == nil, "Failed to open package dir '%s': %v", dir_path, oerr)
+		if oerr != nil do continue
+		entries, rerr := os.read_dir(fd, -1, h.alloc)
+		os.close(fd)
+		testing.expectf(t, rerr == nil, "Failed to read package dir '%s': %v", dir_path, rerr)
+
+		flist := make([dynamic]string, 0, 16, h.alloc)
+		sym_map := make(map[string][dynamic]string, allocator = h.alloc)
+
+		for e in entries {
+			if e.type == .Directory || !strings.has_suffix(e.name, ".odin") || strings.has_suffix(e.name, "_test.odin") {
+				continue
+			}
+			rel_id := e.name if pd == "." else strings.concatenate({pd, "/", e.name}, h.alloc)
+			disk_path := utils.path_join(dir_path, e.name, h.alloc)
+			raw_bytes, ferr := os.read_entire_file(disk_path, h.alloc)
+			testing.expectf(t, ferr == nil, "Failed to read '%s': %v", disk_path, ferr)
+			if ferr != nil do continue
+			raw := string(raw_bytes)
+
+			// Parse project `import [alias] "<rel>"` lines
+			imps := make(map[string]string, allocator = h.alloc)
+			for ln in strings.split_lines(raw, h.alloc) {
+				tl := strings.trim_space(ln)
+				if !strings.has_prefix(tl, "import ") do continue
+				q1 := strings.index_byte(tl, '"')
+				q2 := strings.last_index_byte(tl, '"')
+				if q1 < 0 || q2 <= q1 do continue
+				imp_path := tl[q1 + 1 : q2]
+				if strings.contains_rune(imp_path, ':') do continue
+				between := strings.trim_space(tl[len("import"):q1])
+				target_pkg := utils.path_clean(imp_path if pd == "." else strings.concatenate({pd, "/", imp_path}, h.alloc), h.alloc)
+				alias := between if len(between) > 0 else filepath.base(target_pkg)
+				if alias != "_" {
+					imps[alias] = target_pkg
+				}
+			}
+			file_imports[rel_id] = imps
+
+			clean := strip_odin_comments_and_literals(raw, h.alloc)
+			cleaned_src[rel_id] = clean
+			defs := extract_odin_file_top_defs(clean, h.alloc)
+			file_defs[rel_id] = defs
+			for sym in defs {
+				owners, has_o := sym_map[sym]
+				if !has_o {
+					owners = make([dynamic]string, 0, 2, h.alloc)
+				}
+				append(&owners, rel_id)
+				sym_map[sym] = owners
+			}
+
+			append(&flist, rel_id)
+			append(&all_files, rel_id)
+			file_to_pkg[rel_id] = pd
+		}
+		pkg_to_files[pd] = flist
+		pkg_sym_owners[pd] = sym_map
+	}
+
+	global_deps := make(map[string]map[string]string, allocator = h.alloc) // file -> dep_file -> witness_symbol
+	intra_deps := make(map[string]map[string]string, allocator = h.alloc)
+
+	for f in all_files {
+		pd := file_to_pkg[f]
+		clean := cleaned_src[f]
+		own_defs := file_defs[f]
+		pkg_syms := pkg_sym_owners[pd]
+		imps := file_imports[f]
+
+		gset := make(map[string]string, allocator = h.alloc)
+		iset := make(map[string]string, allocator = h.alloc)
+
+		for ln in strings.split_lines(clean, h.alloc) {
+			tl := strings.trim_space(ln)
+			if strings.has_prefix(tl, "package ") || strings.has_prefix(tl, "import ") {
+				continue
+			}
+			i := 0
+			for i < len(ln) {
+				if !is_odin_ident_start(ln[i]) {
+					i += 1
+					continue
+				}
+				start := i
+				i += 1
+				for i < len(ln) && is_odin_ident_char(ln[i]) {
+					i += 1
+				}
+				ident := ln[start:i]
+				prev_non_ws := start - 1
+				for prev_non_ws >= 0 && (ln[prev_non_ws] == ' ' || ln[prev_non_ws] == '\t') {
+					prev_non_ws -= 1
+				}
+				if prev_non_ws >= 0 && ln[prev_non_ws] == '.' {
+					continue
+				}
+
+				after := strings.trim_left_space(ln[i:])
+				// Cross-package `alias.Sym` reference
+				if target_pkg, is_imp := imps[ident]; is_imp && strings.has_prefix(after, ".") {
+					rest := strings.trim_left_space(after[1:])
+					if len(rest) > 0 && is_odin_ident_start(rest[0]) {
+						me := 1
+						for me < len(rest) && is_odin_ident_char(rest[me]) {
+							me += 1
+						}
+						msym := rest[:me]
+						if tmap, ok_tm := pkg_sym_owners[target_pkg]; ok_tm {
+							for tf in tmap[msym] {
+								if _, exists := gset[tf]; !exists {
+									gset[tf] = strings.concatenate({ident, ".", msym}, h.alloc)
+								}
+							}
+						}
+					}
+					continue
+				}
+
+				// Ignore parameter/struct-field declarations `name: Type` (single `:`)
+				if strings.has_prefix(after, ":") && !strings.has_prefix(after, "::") {
+					continue
+				}
+				if own_defs[ident] {
+					continue
+				}
+				if owners, has_sym := pkg_syms[ident]; has_sym {
+					for tf in owners {
+						if tf != f {
+							if _, exists := iset[tf]; !exists {
+								iset[tf] = ident
+							}
+							if _, exists := gset[tf]; !exists {
+								gset[tf] = ident
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// Ensure any imported package (e.g. implicit `.EnumLiteral` usage) contributes to global file dependencies
+		for alias, target_pkg in imps {
+			has_from_pkg := false
+			for dep_f in gset {
+				if file_to_pkg[dep_f] == target_pkg {
+					has_from_pkg = true
+					break
+				}
+			}
+			if !has_from_pkg {
+				for tf in pkg_to_files[target_pkg] {
+					gset[tf] = alias
+				}
+			}
+		}
+
+		intra_deps[f] = iset
+		global_deps[f] = gset
+	}
+
+	compute_strict_level :: proc(
+		t: ^testing.T,
+		f: string,
+		deps_map: map[string]map[string]string,
+		levels: ^map[string]int,
+		state: ^map[string]int,
+		label: string,
+	) -> int {
+		if st := state[f]; st == 2 {
+			return levels[f]
+		} else if st == 1 {
+			testing.expectf(t, false, "[%s] Dependency cycle detected involving '%s'", label, f)
+			return 1
+		}
+		state[f] = 1
+		max_dep := 0
+		for dep_f, witness in deps_map[f] {
+			dl := compute_strict_level(t, dep_f, deps_map, levels, state, label)
+			if dl > max_dep do max_dep = dl
+			_ = witness
+		}
+		lv := 1 + max_dep
+		levels[f] = lv
+		state[f] = 2
+		return lv
+	}
+
+	// 1. Verify strictly upwards intra-package file levels in every package
+	intra_levels := make(map[string]int, allocator = h.alloc)
+	intra_state := make(map[string]int, allocator = h.alloc)
+	for f in all_files {
+		_ = compute_strict_level(t, f, intra_deps, &intra_levels, &intra_state, "intra-package")
+	}
+	for f in all_files {
+		lf := intra_levels[f]
+		for dep_f, witness in intra_deps[f] {
+			ld := intra_levels[dep_f]
+			testing.expectf(
+				t,
+				lf > ld,
+				"Intra-package dependency '%s' (L%d) -> '%s' (L%d) via '%s' violates strict upwards layering",
+				f, lf, dep_f, ld, witness,
+			)
+		}
+	}
+
+	// 2. Verify strictly upwards global file levels across all packages (and L1 files only use Odin language/core primitives)
+	global_levels := make(map[string]int, allocator = h.alloc)
+	global_state := make(map[string]int, allocator = h.alloc)
+	for f in all_files {
+		_ = compute_strict_level(t, f, global_deps, &global_levels, &global_state, "global")
+	}
+	for f in all_files {
+		lf := global_levels[f]
+		if lf == 1 {
+			testing.expectf(t, len(file_imports[f]) == 0, "Global Level-1 file '%s' must only import Odin language/core primitives", f)
+		}
+		for dep_f, witness in global_deps[f] {
+			ld := global_levels[dep_f]
+			testing.expectf(
+				t,
+				lf > ld,
+				"Global file dependency '%s' (L%d) -> '%s' (L%d) via '%s' violates strict upwards layering",
+				f, lf, dep_f, ld, witness,
+			)
+		}
+	}
+}
