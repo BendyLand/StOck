@@ -1721,7 +1721,7 @@ poll_handles_internal :: proc(
 
 	for h, i in handles {
 		if h.kind != types.ref {
-			return alloc_err_variant(vm, io_custom_error(vm, "InvalidInput", "Poll expects File, TcpStream, TcpListener, or UdpSocket handles", allocator))
+			return alloc_err_variant(vm, io_custom_error(vm, "InvalidInput", "Poll expects File, TcpStream, TcpListener, UdpSocket, UnixStream, or UnixListener handles", allocator))
 		}
 		obj := heap_at(vm, i64(h.value.(types.ref)))
 		if fh, is_fh := obj.(^heap.FileHandle); is_fh {
@@ -1743,7 +1743,7 @@ poll_handles_internal :: proc(
 				}
 			}
 		} else {
-			return alloc_err_variant(vm, io_custom_error(vm, "InvalidInput", "Poll expects File, TcpStream, TcpListener, or UdpSocket handles", allocator))
+			return alloc_err_variant(vm, io_custom_error(vm, "InvalidInput", "Poll expects File, TcpStream, TcpListener, UdpSocket, UnixStream, or UnixListener handles", allocator))
 		}
 	}
 
@@ -2234,6 +2234,8 @@ eval_concurrent_handle_property :: proc(
 		case "value", "get":
 			return types.data(intrinsics.atomic_load_explicit(&ac.val, .Acquire), nil), true
 		}
+	case .HttpServer:
+		// Handled by `http_server_mod.odin`
 	}
 	return types.Data{}, false
 }
@@ -2477,6 +2479,8 @@ handle_concurrent_handle_invoke :: proc(
 			push(vm, types.data(swapped, nil))
 			return false
 		}
+	case .HttpServer:
+		// Handled by `http_server_mod.odin`
 	}
 
 	fmt.eprintfln("Unknown %v method: %s/%d", ch.kind, method_name, arity)

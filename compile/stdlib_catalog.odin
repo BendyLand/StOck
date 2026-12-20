@@ -39,11 +39,13 @@ STDLIB_IMPORT_MODULES := [?]StdModuleDoc{
 	{"std.os", "std.os", "module std.os", "Process arguments, environment variables, working directory, and host system info (Sys)."},
 	{"std.process", "std.process", "module std.process", "Blocking subprocess execution and piped ChildProcess management (Process)."},
 	{"std.time", "std.time", "module std.time", "Monotonic timers, epoch clocks, Duration values, sleeping, and ISO-8601 DateTime calendar math."},
-	{"std.net", "std.net", "module std.net", "DNS resolution, TCP client/server streams & listeners, TLS 1.3 client streams, and UDP sockets (Net)."},
-	{"std.http", "std.http", "module std.http", "HTTP/1.1 & HTTPS client (Http) with chunked transfer decoding, redirects, and HttpResponse."},
-	{"std.json", "std.json", "module std.json", "RFC 8259 JSON ADT, parser, pretty-printer, and typed case class Json.decode[T] codec."},
+	{"std.net", "std.net", "module std.net", "DNS resolution, TCP client/server streams & listeners, TLS 1.3 client streams, UDP sockets, and Unix domain sockets (Net)."},
+	{"std.http", "std.http", "module std.http", "HTTP/1.1 & HTTPS client and local HTTP/1.1 server (Http, HttpRequest, HttpResponse, HttpServer) with transparent gzip/deflate decoding."},
+	{"std.compress", "std.compress", "module std.compress", "Zero-dependency RFC 1951 DEFLATE, RFC 1950 Zlib, and RFC 1952 Gzip compression and decompression (Gzip, Zlib, Deflate)."},
+	{"std.archive", "std.archive", "module std.archive", "Zero-dependency USTAR/PAX Tar (.tar, .tar.gz) and PKZIP (.zip) archive creation, inspection, and safe extraction (Tar, TarEntry, Zip, ZipEntry)."},
+	{"std.json", "std.json", "module std.json", "RFC 8259 JSON ADT, parser, pretty-printer, and symmetric typed Json.encode / Json.decode[T] codec."},
 	{"std.csv", "std.csv", "module std.csv", "RFC 4180 CSV parser and formatter (row lists and header-keyed maps)."},
-	{"std.toml", "std.toml", "module std.toml", "TOML v1.0 configuration parser and serializer."},
+	{"std.toml", "std.toml", "module std.toml", "TOML v1.0 configuration parser, serializer, and symmetric typed Toml.encode / Toml.decode[T] codec."},
 	{"std.encoding", "std.encoding", "module std.encoding", "RFC 4648 Base64 and RFC 3986 URL percent/query encoding & parsing (Base64, Url)."},
 	{"std.cli", "std.cli", "module std.cli", "Schemaless and declarative CLI argument parser with typed options, subcommands, and --help generation (Cli, Args)."},
 	{"std.crypto", "std.crypto", "module std.crypto", "OS CSPRNG randomness, CRC32/Adler32 checksums, SHA-2/SHA-3/BLAKE2b/BLAKE3 digests, and HMACs (Crypto)."},
@@ -85,16 +87,24 @@ STDLIB_MODULE_DOCS := [?]StdModuleDoc{
 	{"DateTime", "std.time", "object DateTime", "Comptime-safe UTC/offset date-time construction, ISO-8601 & custom pattern parsing/formatting, and calendar arithmetic."},
 	{"Duration", "std.time", "object Duration", "Signed nanosecond-precision time span with ISO-8601 & human duration parsing, formatting, and arithmetic."},
 	{"ULong", "std.math", "object ULong", "Unsigned 64-bit integer operations (u64 range 0..18446744073709551615, unsigned comparison, division, radix formatting, and ordering)."},
-	{"Crypto", "std.crypto", "object Crypto", "OS CSPRNG randomBytes/randomUuid, CRC32/Adler32, SHA-256/384/512, SHA3-256, BLAKE2b, BLAKE3, HMAC, and constantTimeEquals."},
+	{"Crypto", "std.crypto", "object Crypto", "OS CSPRNG randomBytes/uuidV4/uuidV7, CRC32/Adler32, SHA-256/384/512, SHA3-256, BLAKE2b, BLAKE3, HMAC, XChaCha20-Poly1305 / AES-256-GCM AEAD encryption, and constantTimeEquals."},
+	{"Gzip", "std.compress", "object Gzip", "RFC 1952 Gzip compression, decompression, and convenience file readers/writers (compress, decompress, decompressString, readFile, readText, writeFile)."},
+	{"Zlib", "std.compress", "object Zlib", "RFC 1950 Zlib compression and decompression with Adler-32 integrity verification (compress, decompress, decompressString)."},
+	{"Deflate", "std.compress", "object Deflate", "Raw RFC 1951 DEFLATE stream compression and decompression (compress, decompress, decompressString)."},
+	{"Tar", "std.archive", "object Tar", "USTAR & PAX Tar (.tar, .tar.gz) reader, writer, directory packer, and traversal-safe extractor."},
+	{"TarEntry", "std.archive", "case class TarEntry / object TarEntry", "Tar archive entry record (path, data, mode, mtime, isDir) constructed via TarEntry(path, data, mode = 0o644) or Tar.read."},
+	{"Zip", "std.archive", "object Zip", "PKZIP (.zip) reader, writer, directory packer, and traversal-safe extractor supporting STORE & DEFLATE with CRC-32 verification."},
+	{"ZipEntry", "std.archive", "case class ZipEntry / object ZipEntry", "ZIP archive entry record (path, data, mode, crc32, compressedSize, size, isDir) constructed via ZipEntry(path, data, mode = 0o644) or Zip.read."},
 	{"Base64", "std.encoding", "object Base64", "RFC 4648 standard and URL-safe Base64 encoder and decoder."},
 	{"Url", "std.encoding", "object Url", "RFC 3986 URL parser (ParsedUrl), percent-encoding, and query-string codec."},
-	{"Json", "std.json", "object Json", "Pattern-matchable JSON ADT (Null, Bool, Num, Str, Arr, Obj), RFC 8259 parser/serializer, and typed Json.decode[T]."},
+	{"Json", "std.json", "object Json", "Pattern-matchable JSON ADT (Null, Bool, Num, Str, Arr, Obj), RFC 8259 parser/serializer, and symmetric typed Json.encode / Json.decode[T]."},
 	{"Csv", "std.csv", "object Csv", "RFC 4180 CSV parser and formatter with configurable delimiter and header-map mode."},
-	{"Toml", "std.toml", "object Toml", "TOML v1.0 document parser (into Json or Map) and serializer."},
+	{"Toml", "std.toml", "object Toml", "TOML v1.0 document parser, serializer, and symmetric typed Toml.encode / Toml.decode[T]."},
 	{"Cli", "std.cli", "object Cli", "Declarative CLI specification builder (Cli.spec) and schemaless argument parser."},
 	{"Args", "std.cli", "object Args", "CLI argument parser alias for Cli (Args.parseSys, Args.parse, Args.spec)."},
-	{"Net", "std.net", "object Net", "Cross-platform DNS, TCP (TcpStream, TcpListener), TLS 1.3 (connectTls), and UDP (UdpSocket) networking returning NetError."},
-	{"Http", "std.http", "object Http", "HTTP/1.1 & HTTPS client (get, post, postJson, put, delete, head, request) returning Result[HttpResponse, NetError]."},
+	{"Net", "std.net", "object Net", "Cross-platform DNS, TCP (TcpStream, TcpListener), TLS 1.3 (connectTls), UDP (UdpSocket), and Unix domain sockets (UnixStream, UnixListener) returning NetError."},
+	{"Http", "std.http", "object Http", "HTTP/1.1 & HTTPS client (with transparent gzip/deflate decoding) and local HTTP/1.1 server (serve, serveOnce, serveListener, serveAsync)."},
+	{"HttpResponse", "std.http", "case class HttpResponse / object HttpResponse", "HTTP/1.1 response record & server response builder (HttpResponse.ok, text, html, json, bytes, status, notFound, badRequest, redirect, withHeader)."},
 	{"Task", "std.concurrent", "object Task", "Spawns isolated multi-core worker-VM threads (Task.spawn, Task.all, Task.firstCompleted, Task.parMap, Task.parForeach)."},
 	{"Future", "std.concurrent", "object Future", "Asynchronous computation handle companion (Future.spawn, Future.resolved, Future.all, Future.race)."},
 	{"Channel", "std.concurrent", "object Channel", "Thread-safe MPMC message channel companion (Channel.unbounded, Channel.bounded, Channel.rendezvous, Channel.select)."},
@@ -178,6 +188,7 @@ FS_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"removeAll", true, "(path: String)", "Result[Unit, IoError]", "def removeAll(path: String): Result[Unit, IoError]", "Recursively deletes a file or directory tree at path."},
 	{"copy", true, "(src: String, dst: String)", "Result[Unit, IoError]", "def copy(src: String, dst: String): Result[Unit, IoError]", "Copies a file from src to dst."},
 	{"rename", true, "(src: String, dst: String)", "Result[Unit, IoError]", "def rename(src: String, dst: String): Result[Unit, IoError]", "Renames or moves src to dst."},
+	{"chmod", true, "(path: String, mode: Int)", "Result[Unit, IoError]", "def chmod(path: String, mode: Int): Result[Unit, IoError]", "Changes POSIX permissions on path (e.g. Fs.chmod(bin, 0o755))."},
 	{"tempDir", true, "(prefix: String = \"stock-\")", "Result[String, IoError]", "def tempDir(prefix: String = \"stock-\"): Result[String, IoError]", "Creates a unique temporary directory and returns its path."},
 }
 
@@ -225,6 +236,8 @@ MATH_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"lcm", true, "(a: Int, b: Int)", "Int", "def lcm(a: Int, b: Int): Int", "Least common multiple of integers a and b."},
 	{"floorDiv", true, "(a: Int, b: Int)", "Int", "def floorDiv(a: Int, b: Int): Int", "Euclidean floor division rounding toward negative infinity."},
 	{"floorMod", true, "(a: Int, b: Int)", "Int", "def floorMod(a: Int, b: Int): Int", "Floor modulus matching floorDiv."},
+	{"shuffle", true, "(seq: Seq[T])", "List[T]", "def shuffle[T](seq: Seq[T]): List[T]", "Returns a new List[T] containing elements of seq shuffled via Fisher-Yates using the VM PRNG."},
+	{"sample", true, "(seq: Seq[T], count?: Int)", "Option[T] | List[T]", "def sample[T](seq: Seq[T]): Option[T] / def sample[T](seq: Seq[T], count: Int): List[T]", "Picks 1 random element as Option[T] (1 arg) or count distinct elements without replacement as List[T] (2 args)."},
 }
 
 SYS_MODULE_MEMBERS := [?]StdMemberInfo{
@@ -256,6 +269,9 @@ PROCESS_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"run", true, "(cmd: List[String], cwd: String = \"\", env: Option[Map[String, String]] = None, stdin: String = \"\")", "Result[ProcessResult, IoError]", "def run(cmd: List[String], cwd: String = \"\", env: Option[Map[String, String]] = None, stdin: String = \"\"): Result[ProcessResult, IoError]", "Executes cmd synchronously and captures exitCode, stdout, and stderr."},
 	{"shell", true, "(cmd: String, cwd: String = \"\")", "Result[ProcessResult, IoError]", "def shell(cmd: String, cwd: String = \"\"): Result[ProcessResult, IoError]", "Executes a shell command string synchronously."},
 	{"spawn", true, "(cmd: List[String], cwd: String = \"\", env: Option[Map[String, String]] = None)", "Result[ChildProcess, IoError]", "def spawn(cmd: List[String], cwd: String = \"\", env: Option[Map[String, String]] = None): Result[ChildProcess, IoError]", "Spawns an asynchronous ChildProcess with piped standard streams."},
+	{"quote", true, "(arg: String)", "String", "def quote(arg: String): String", "POSIX single-quote shell-escapes arg so arbitrary bytes pass safely as a single token."},
+	{"quoteArgs", true, "(args: Seq[String])", "String", "def quoteArgs(args: Seq[String]): String", "Shell-escapes and space-joins an argument sequence."},
+	{"splitCmd", true, "(cmdLine: String)", "Result[List[String], String]", "def splitCmd(cmdLine: String): Result[List[String], String]", "Splits a POSIX shell command line into tokens, handling single/double quotes and backslash escapes."},
 }
 
 TIME_MODULE_MEMBERS := [?]StdMemberInfo{
@@ -352,6 +368,7 @@ STDIN_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"hasNext", false, "", "Boolean", "def hasNext: Boolean", "True if unread bytes remain on this input stream."},
 	{"hasNextWord", false, "", "Boolean", "def hasNextWord: Boolean", "True if another non-whitespace token remains on this input stream."},
 	{"eof", false, "", "Boolean", "def eof: Boolean", "True when the input stream has reached EOF."},
+	{"isTty", true, "()", "Boolean", "def isTty(): Boolean", "True if standard input is attached to an interactive terminal (TTY) rather than a pipe or in-memory buffer."},
 	{"fromString", true, "(input: String)", "StdIn", "def fromString(input: String): StdIn", "Creates an in-memory StdIn scanner backed by input."},
 }
 
@@ -365,9 +382,12 @@ STDOUT_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"writeBytes", true, "(data: Bytes)", "Unit", "def writeBytes(data: Bytes): Unit", "Writes raw Bytes to this stream."},
 	{"flush", true, "()", "Unit", "def flush(): Unit", "Flushes buffered output on this stream."},
 	{"setBuffered", true, "(enabled: Boolean)", "Unit", "def setBuffered(enabled: Boolean): Unit", "Enables or disables explicit output buffering."},
-	{"styled", true, "(style: String, text: Any)", "String", "def styled(style: String, text: Any): String", "Wraps text in ANSI SGR escape codes (e.g. \"bold,cyan\")."},
-	{"printStyled", true, "(style: String, text: Any)", "Unit", "def printStyled(style: String, text: Any): Unit", "Writes ANSI-styled text to this stream."},
-	{"printlnStyled", true, "(style: String, text: Any)", "Unit", "def printlnStyled(style: String, text: Any): Unit", "Writes ANSI-styled text followed by a newline."},
+	{"isTty", true, "()", "Boolean", "def isTty(): Boolean", "True if this output stream is attached to an interactive terminal (TTY)."},
+	{"colorsEnabled", true, "()", "Boolean", "def colorsEnabled(): Boolean", "True when ANSI colors should be emitted on this stream (respects NO_COLOR, FORCE_COLOR, TERM=dumb, and isTty)."},
+	{"styled", true, "(text: Any, style: String)", "String", "def styled(text: Any, style: String): String", "Wraps text in ANSI SGR escape codes (e.g. \"bold,cyan\")."},
+	{"styledAuto", true, "(text: Any, style: String)", "String", "def styledAuto(text: Any, style: String): String", "Wraps text in ANSI SGR escape codes only when colorsEnabled() is true."},
+	{"printStyled", true, "(text: Any, style: String)", "Unit", "def printStyled(text: Any, style: String): Unit", "Writes ANSI-styled text to this stream."},
+	{"printlnStyled", true, "(text: Any, style: String)", "Unit", "def printlnStyled(text: Any, style: String): Unit", "Writes ANSI-styled text followed by a newline."},
 	{"clearLine", true, "()", "Unit", "def clearLine(): Unit", "Emits ANSI escape sequence to clear the current terminal line."},
 	{"clearScreen", true, "()", "Unit", "def clearScreen(): Unit", "Emits ANSI escape sequence to clear the terminal screen."},
 }
@@ -381,9 +401,18 @@ CONSOLE_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"printf", true, "(fmt: String, args: Any*)", "Unit", "def printf(fmt: String, args: Any*): Unit", "Formats and prints values to Console.out."},
 	{"readLine", true, "(prompt: String = \"\")", "String", "def readLine(prompt: String = \"\"): String", "Optionally prints prompt and reads a line from Console.in."},
 	{"readLineOpt", true, "(prompt: String = \"\")", "Option[String]", "def readLineOpt(prompt: String = \"\"): Option[String]", "Optionally prints prompt and reads Some(line) or None on EOF."},
-	{"styled", true, "(style: String, text: Any)", "String", "def styled(style: String, text: Any): String", "Formats text with ANSI style names (bold, dim, red, green, yellow, blue, cyan, ...)."},
-	{"printStyled", true, "(style: String, text: Any)", "Unit", "def printStyled(style: String, text: Any): Unit", "Prints ANSI-styled text to Console.out."},
-	{"printlnStyled", true, "(style: String, text: Any)", "Unit", "def printlnStyled(style: String, text: Any): Unit", "Prints ANSI-styled text followed by a newline to Console.out."},
+	{"readPassword", true, "(prompt: String = \"\")", "String", "def readPassword(prompt: String = \"\"): String", "Prompts and reads a secret line with terminal echo disabled (restoring termios even on Ctrl-C/EOF)."},
+	{"readPasswordOpt", true, "(prompt: String = \"\")", "Option[String]", "def readPasswordOpt(prompt: String = \"\"): Option[String]", "Prompts and reads Some(secret) with terminal echo disabled, or None on EOF/interrupt."},
+	{"isTty", true, "()", "Boolean", "def isTty(): Boolean", "True if standard output is attached to an interactive terminal (TTY)."},
+	{"isStdinTty", true, "()", "Boolean", "def isStdinTty(): Boolean", "True if standard input is attached to an interactive terminal (TTY)."},
+	{"isStderrTty", true, "()", "Boolean", "def isStderrTty(): Boolean", "True if standard error is attached to an interactive terminal (TTY)."},
+	{"colorsEnabled", true, "()", "Boolean", "def colorsEnabled(): Boolean", "True when ANSI colors are enabled on Console.out (respecting NO_COLOR, FORCE_COLOR, and TTY status)."},
+	{"termSize", true, "()", "(Int, Int)", "def termSize(): (Int, Int)", "Queries terminal (cols, rows) via TIOCGWINSZ / COLUMNS & LINES, falling back to (80, 24)."},
+	{"termSizeOpt", true, "()", "Option[(Int, Int)]", "def termSizeOpt(): Option[(Int, Int)]", "Queries terminal (cols, rows) if attached to a sized TTY, or None."},
+	{"styled", true, "(text: Any, style: String)", "String", "def styled(text: Any, style: String): String", "Formats text with ANSI style names (bold, dim, red, green, yellow, blue, cyan, ...)."},
+	{"styledAuto", true, "(text: Any, style: String)", "String", "def styledAuto(text: Any, style: String): String", "Formats text with ANSI escape codes only when colorsEnabled() is true."},
+	{"printStyled", true, "(text: Any, style: String)", "Unit", "def printStyled(text: Any, style: String): Unit", "Prints ANSI-styled text to Console.out."},
+	{"printlnStyled", true, "(text: Any, style: String)", "Unit", "def printlnStyled(text: Any, style: String): Unit", "Prints ANSI-styled text followed by a newline to Console.out."},
 	{"flush", true, "()", "Unit", "def flush(): Unit", "Flushes Console.out and Console.err."},
 }
 
@@ -920,6 +949,8 @@ CRYPTO_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"randomHex", true, "(byteCount: Int)", "String", "def randomHex(byteCount: Int): String", "Generates byteCount random bytes encoded as 2*byteCount hex chars."},
 	{"randomInt", true, "(boundOrLo: Int, hiExclusive: Int?)", "Int", "def randomInt(bound: Int): Int", "Unbiased CSPRNG integer in [0, bound) or [lo, hiExclusive)."},
 	{"randomUuid", true, "()", "String", "def randomUuid(): String", "Generates an RFC 4122 v4 random UUID string."},
+	{"uuidV4", true, "()", "String", "def uuidV4(): String", "Generates an RFC 9562 / 4122 version-4 random UUID string."},
+	{"uuidV7", true, "()", "String", "def uuidV7(): String", "Generates a time-sortable RFC 9562 version-7 UUID string (48-bit Unix ms + 74 CSPRNG bits)."},
 	{"crc32", true, "(data: String | Bytes)", "Int", "def crc32(data: String | Bytes): Int", "Computes unsigned IEEE 802.3 CRC-32 checksum."},
 	{"crc32Hex", true, "(data: String | Bytes)", "String", "def crc32Hex(data: String | Bytes): String", "Computes 8-character lowercase hex CRC-32 checksum."},
 	{"adler32", true, "(data: String | Bytes)", "Int", "def adler32(data: String | Bytes): Int", "Computes RFC 1950 Adler-32 checksum."},
@@ -935,7 +966,94 @@ CRYPTO_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"hmacSha256", true, "(key: String | Bytes, data: String | Bytes)", "String", "def hmacSha256(key: String | Bytes, data: String | Bytes): String", "Computes lowercase hex HMAC-SHA256."},
 	{"hmacSha512", true, "(key: String | Bytes, data: String | Bytes)", "String", "def hmacSha512(key: String | Bytes, data: String | Bytes): String", "Computes lowercase hex HMAC-SHA512."},
 	{"hmac", true, "(algorithm: String, key: String | Bytes, data: String | Bytes)", "Result[String, String]", "def hmac(algorithm: String, key: String | Bytes, data: String | Bytes): Result[String, String]", "Computes HMAC for algorithm (\"sha256\", \"sha384\", \"sha512\", \"sha3-256\")."},
+	{"encrypt", true, "(key32: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\")", "Result[Bytes, String]", "def encrypt(key32: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]", "Encrypts and authenticates plaintext using XChaCha20-Poly1305 with a fresh 24-byte CSPRNG nonce (returns nonce24 || ciphertext || tag16)."},
+	{"decrypt", true, "(key32: String | Bytes, sealed: Bytes, aad: String | Bytes = \"\")", "Result[Bytes, String]", "def decrypt(key32: String | Bytes, sealed: Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]", "Verifies and decrypts an XChaCha20-Poly1305 payload produced by Crypto.encrypt."},
+	{"decryptString", true, "(key32: String | Bytes, sealed: Bytes, aad: String | Bytes = \"\")", "Result[String, String]", "def decryptString(key32: String | Bytes, sealed: Bytes, aad: String | Bytes = \"\"): Result[String, String]", "Verifies and decrypts an XChaCha20-Poly1305 payload directly into a UTF-8 String."},
+	{"xchacha20Poly1305Seal", true, "(key32: String | Bytes, nonce24: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\")", "Result[Bytes, String]", "def xchacha20Poly1305Seal(key32: String | Bytes, nonce24: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]", "Deterministic explicit-nonce XChaCha20-Poly1305 seal returning ciphertext || tag16."},
+	{"xchacha20Poly1305Open", true, "(key32: String | Bytes, nonce24: String | Bytes, ciphertextAndTag: Bytes, aad: String | Bytes = \"\")", "Result[Bytes, String]", "def xchacha20Poly1305Open(key32: String | Bytes, nonce24: String | Bytes, ciphertextAndTag: Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]", "Deterministic explicit-nonce XChaCha20-Poly1305 open."},
+	{"chacha20Poly1305Seal", true, "(key32: String | Bytes, nonce12: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\")", "Result[Bytes, String]", "def chacha20Poly1305Seal(key32: String | Bytes, nonce12: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]", "Deterministic RFC 8439 ChaCha20-Poly1305 seal (12-byte nonce) returning ciphertext || tag16."},
+	{"chacha20Poly1305Open", true, "(key32: String | Bytes, nonce12: String | Bytes, ciphertextAndTag: Bytes, aad: String | Bytes = \"\")", "Result[Bytes, String]", "def chacha20Poly1305Open(key32: String | Bytes, nonce12: String | Bytes, ciphertextAndTag: Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]", "Deterministic RFC 8439 ChaCha20-Poly1305 open (12-byte nonce)."},
+	{"aes256GcmSeal", true, "(key32: String | Bytes, nonce12: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\")", "Result[Bytes, String]", "def aes256GcmSeal(key32: String | Bytes, nonce12: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]", "Deterministic AES-256-GCM seal (12-byte nonce) returning ciphertext || tag16."},
+	{"aes256GcmOpen", true, "(key32: String | Bytes, nonce12: String | Bytes, ciphertextAndTag: Bytes, aad: String | Bytes = \"\")", "Result[Bytes, String]", "def aes256GcmOpen(key32: String | Bytes, nonce12: String | Bytes, ciphertextAndTag: Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]", "Deterministic AES-256-GCM open (12-byte nonce)."},
 	{"constantTimeEquals", true, "(a: String | Bytes, b: String | Bytes)", "Boolean", "def constantTimeEquals(a: String | Bytes, b: String | Bytes): Boolean", "Compares two byte/string secrets in constant time."},
+}
+
+GZIP_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"compress", true, "(data: String | Bytes)", "Bytes", "def compress(data: String | Bytes): Bytes", "Compresses data into an RFC 1952 Gzip byte stream with CRC-32 trailer."},
+	{"decompress", true, "(data: Bytes)", "Result[Bytes, String]", "def decompress(data: Bytes): Result[Bytes, String]", "Decompresses an RFC 1952 Gzip stream (including concatenated multi-member streams) and verifies CRC-32 & ISIZE."},
+	{"decompressString", true, "(data: Bytes)", "Result[String, String]", "def decompressString(data: Bytes): Result[String, String]", "Decompresses an RFC 1952 Gzip stream directly into a UTF-8 String."},
+	{"readFile", true, "(path: String)", "Result[Bytes, IoError]", "def readFile(path: String): Result[Bytes, IoError]", "Reads and gunzips file path into Bytes."},
+	{"readText", true, "(path: String)", "Result[String, IoError]", "def readText(path: String): Result[String, IoError]", "Reads and gunzips file path into a UTF-8 String."},
+	{"writeFile", true, "(path: String, data: String | Bytes)", "Result[Unit, IoError]", "def writeFile(path: String, data: String | Bytes): Result[Unit, IoError]", "Gzip-compresses data and writes it to file path."},
+}
+
+ZLIB_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"compress", true, "(data: String | Bytes)", "Bytes", "def compress(data: String | Bytes): Bytes", "Compresses data into an RFC 1950 Zlib stream with Adler-32 checksum."},
+	{"decompress", true, "(data: Bytes)", "Result[Bytes, String]", "def decompress(data: Bytes): Result[Bytes, String]", "Decompresses an RFC 1950 Zlib stream and verifies its Adler-32 checksum."},
+	{"decompressString", true, "(data: Bytes)", "Result[String, String]", "def decompressString(data: Bytes): Result[String, String]", "Decompresses an RFC 1950 Zlib stream directly into a UTF-8 String."},
+}
+
+DEFLATE_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"compress", true, "(data: String | Bytes)", "Bytes", "def compress(data: String | Bytes): Bytes", "Compresses data into a raw RFC 1951 DEFLATE bitstream."},
+	{"decompress", true, "(data: Bytes)", "Result[Bytes, String]", "def decompress(data: Bytes): Result[Bytes, String]", "Decompresses a raw RFC 1951 DEFLATE bitstream into Bytes."},
+	{"decompressString", true, "(data: Bytes)", "Result[String, String]", "def decompressString(data: Bytes): Result[String, String]", "Decompresses a raw RFC 1951 DEFLATE bitstream into a UTF-8 String."},
+}
+
+TAR_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"create", true, "(entries: Seq[TarEntry | (String, String | Bytes)])", "Bytes", "def create(entries: Seq[TarEntry]): Bytes", "Builds a POSIX USTAR/PAX .tar archive in memory from TarEntry items or (path, data) tuples."},
+	{"createGz", true, "(entries: Seq[TarEntry | (String, String | Bytes)])", "Bytes", "def createGz(entries: Seq[TarEntry]): Bytes", "Builds a gzip-compressed .tar.gz archive in memory."},
+	{"read", true, "(tarBytes: Bytes)", "Result[List[TarEntry], String]", "def read(tarBytes: Bytes): Result[List[TarEntry], String]", "Parses a USTAR/PAX/GNU .tar byte buffer into a List[TarEntry]."},
+	{"readGz", true, "(tgzBytes: Bytes)", "Result[List[TarEntry], String]", "def readGz(tgzBytes: Bytes): Result[List[TarEntry], String]", "Decompresses and parses a .tar.gz byte buffer into a List[TarEntry]."},
+	{"list", true, "(pathOrBytes: String | Bytes)", "Result[List[String], String]", "def list(pathOrBytes: String | Bytes): Result[List[String], String]", "Lists entry paths inside a .tar or .tar.gz file path or byte buffer."},
+	{"readEntry", true, "(pathOrBytes: String | Bytes, entryPath: String)", "Result[Option[Bytes], String]", "def readEntry(pathOrBytes: String | Bytes, entryPath: String): Result[Option[Bytes], String]", "Reads a single entry's raw Bytes by path from a .tar or .tar.gz file or buffer."},
+	{"extract", true, "(tarOrTgzPath: String, destDir: String)", "Result[List[String], IoError]", "def extract(tarOrTgzPath: String, destDir: String): Result[List[String], IoError]", "Safely extracts a .tar or .tar.gz file into destDir (rejecting path traversal / Tar-Slip and restoring file modes)."},
+	{"extractBytes", true, "(tarOrTgzBytes: Bytes, destDir: String)", "Result[List[String], IoError]", "def extractBytes(tarOrTgzBytes: Bytes, destDir: String): Result[List[String], IoError]", "Safely extracts an in-memory .tar or .tar.gz buffer into destDir."},
+	{"packDir", true, "(srcDir: String, outPath: String = \"\", gzip: Boolean = false)", "Result[Bytes, IoError]", "def packDir(srcDir: String, outPath: String = \"\", gzip: Boolean = false): Result[Bytes, IoError]", "Recursively packs srcDir into a deterministic .tar or .tar.gz (optionally writing to outPath)."},
+}
+
+TAR_ENTRY_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"apply", true, "(path: String, data: String | Bytes = \"\", mode: Int = 0o644, mtime: Int = 0, isDir: Boolean = false)", "TarEntry", "def TarEntry(path: String, data: String | Bytes = \"\", mode: Int = 0o644, mtime: Int = 0, isDir: Boolean = false): TarEntry", "Constructs a TarEntry record."},
+	{"file", true, "(path: String, data: String | Bytes, mode: Int = 0o644, mtime: Int = 0)", "TarEntry", "def file(path: String, data: String | Bytes, mode: Int = 0o644, mtime: Int = 0): TarEntry", "Constructs a regular-file TarEntry."},
+	{"dir", true, "(path: String, mode: Int = 0o755, mtime: Int = 0)", "TarEntry", "def dir(path: String, mode: Int = 0o755, mtime: Int = 0): TarEntry", "Constructs a directory TarEntry."},
+}
+
+TAR_ENTRY_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"path", false, "", "String", "val path: String", "Normalized archive entry path."},
+	{"data", false, "", "Bytes", "val data: Bytes", "Entry payload bytes."},
+	{"size", false, "", "Int", "val size: Int", "Uncompressed payload byte length."},
+	{"mode", false, "", "Int", "val mode: Int", "POSIX permission bits (e.g. 0o644, 0o755)."},
+	{"mtime", false, "", "Int", "val mtime: Int", "Modification timestamp in Unix seconds."},
+	{"isDir", false, "", "Boolean", "val isDir: Boolean", "True if this entry is a directory."},
+	{"isFile", false, "", "Boolean", "val isFile: Boolean", "True if this entry is a regular file."},
+	{"text", true, "()", "String", "def text(): String", "Decodes entry data as a UTF-8 String."},
+}
+
+ZIP_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"create", true, "(entries: Seq[ZipEntry | (String, String | Bytes)])", "Bytes", "def create(entries: Seq[ZipEntry]): Bytes", "Builds a PKZIP (.zip) archive in memory using DEFLATE/STORE with CRC-32 and UNIX permissions."},
+	{"read", true, "(zipBytes: Bytes)", "Result[List[ZipEntry], String]", "def read(zipBytes: Bytes): Result[List[ZipEntry], String]", "Parses a .zip byte buffer via its Central Directory, decompressing entries and verifying CRC-32."},
+	{"list", true, "(pathOrBytes: String | Bytes)", "Result[List[String], String]", "def list(pathOrBytes: String | Bytes): Result[List[String], String]", "Lists entry paths inside a .zip file path or byte buffer."},
+	{"readEntry", true, "(pathOrBytes: String | Bytes, entryPath: String)", "Result[Option[Bytes], String]", "def readEntry(pathOrBytes: String | Bytes, entryPath: String): Result[Option[Bytes], String]", "Extracts a single entry's Bytes by path from a .zip file or byte buffer."},
+	{"extract", true, "(zipPath: String, destDir: String)", "Result[List[String], IoError]", "def extract(zipPath: String, destDir: String): Result[List[String], IoError]", "Safely extracts a .zip file into destDir (rejecting path traversal / Zip-Slip and restoring file modes)."},
+	{"extractBytes", true, "(zipBytes: Bytes, destDir: String)", "Result[List[String], IoError]", "def extractBytes(zipBytes: Bytes, destDir: String): Result[List[String], IoError]", "Safely extracts an in-memory .zip buffer into destDir."},
+	{"packDir", true, "(srcDir: String, outPath: String = \"\")", "Result[Bytes, IoError]", "def packDir(srcDir: String, outPath: String = \"\"): Result[Bytes, IoError]", "Recursively packs srcDir into a deterministic .zip archive (optionally writing to outPath)."},
+}
+
+ZIP_ENTRY_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"apply", true, "(path: String, data: String | Bytes = \"\", mode: Int = 0o644, isDir: Boolean = false)", "ZipEntry", "def ZipEntry(path: String, data: String | Bytes = \"\", mode: Int = 0o644, isDir: Boolean = false): ZipEntry", "Constructs a ZipEntry record."},
+	{"file", true, "(path: String, data: String | Bytes, mode: Int = 0o644)", "ZipEntry", "def file(path: String, data: String | Bytes, mode: Int = 0o644): ZipEntry", "Constructs a regular-file ZipEntry."},
+	{"dir", true, "(path: String, mode: Int = 0o755)", "ZipEntry", "def dir(path: String, mode: Int = 0o755): ZipEntry", "Constructs a directory ZipEntry."},
+}
+
+ZIP_ENTRY_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"path", false, "", "String", "val path: String", "Normalized archive entry path."},
+	{"data", false, "", "Bytes", "val data: Bytes", "Uncompressed entry payload bytes."},
+	{"size", false, "", "Int", "val size: Int", "Uncompressed byte length."},
+	{"compressedSize", false, "", "Int", "val compressedSize: Int", "Compressed byte length stored in the archive."},
+	{"crc32", false, "", "Int", "val crc32: Int", "Unsigned IEEE 802.3 CRC-32 checksum."},
+	{"mode", false, "", "Int", "val mode: Int", "POSIX permission bits (e.g. 0o644, 0o755)."},
+	{"isDir", false, "", "Boolean", "val isDir: Boolean", "True if this entry is a directory."},
+	{"isFile", false, "", "Boolean", "val isFile: Boolean", "True if this entry is a regular file."},
+	{"text", true, "()", "String", "def text(): String", "Decodes entry data as a UTF-8 String."},
 }
 
 BASE64_MODULE_MEMBERS := [?]StdMemberInfo{
@@ -981,9 +1099,10 @@ JSON_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"obj", true, "(entries: (String, Any)*)", "Json", "def obj(entries: (String, Any)*): Json", "Variadic JSON object constructor from \"key\" -> value pairs."},
 	{"from", true, "(value: Any)", "Json", "def from(value: Any): Json", "Converts any StOck primitive, collection, Option, or case class into a Json AST."},
 	{"parse", true, "(raw: String)", "Result[Json, String]", "def parse(raw: String): Result[Json, String]", "Parses an RFC 8259 JSON document with line:col error diagnostics."},
-	{"stringify", true, "(value: Any)", "String", "def stringify(value: Any): String", "Serializes a Json AST or StOck case class/collection to compact JSON text."},
+	{"stringify", true, "(value: Any)", "String", "def stringify(value: Any): String", "Serializes a Json AST or StOck case class/enum/collection to compact JSON text."},
+	{"encode", true, "(value: T)", "String", "def encode[T](value: T): String", "Serializes a typed StOck case class, enum, Option, tuple, Map, or collection symmetrically to JSON text."},
 	{"pretty", true, "(value: Any, indent: Int = 2)", "String", "def pretty(value: Any, indent: Int = 2): String", "Serializes a Json AST or StOck value to indented JSON text."},
-	{"decode", true, "(rawOrJson: String | Json)", "Result[T, String]", "def decode[T](rawOrJson: String | Json): Result[T, String]", "Decodes JSON text or a Json AST directly into typed case class / collection T."},
+	{"decode", true, "(rawOrJson: String | Json)", "Result[T, String]", "def decode[T](rawOrJson: String | Json): Result[T, String]", "Decodes JSON text or a Json AST directly into typed case class / enum / collection T."},
 }
 
 JSON_INSTANCE_MEMBERS := [?]StdMemberInfo{
@@ -1023,6 +1142,8 @@ TOML_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"parse", true, "(text: String)", "Result[Json, String]", "def parse(text: String): Result[Json, String]", "Parses a TOML v1.0 document into a Json.Obj AST (compatible with Json.decode[T])."},
 	{"parseMap", true, "(text: String)", "Result[Map[String, Any], String]", "def parseMap(text: String): Result[Map[String, Any], String]", "Parses a TOML v1.0 document into nested native StOck Maps and Lists."},
 	{"stringify", true, "(value: Any)", "String", "def stringify(value: Any): String", "Serializes a Map, Json.Obj, or case class into TOML text."},
+	{"encode", true, "(value: T)", "String", "def encode[T](value: T): String", "Serializes a typed StOck case class or Map symmetrically into TOML v1.0 text."},
+	{"decode", true, "(rawOrJson: String | Json)", "Result[T, String]", "def decode[T](rawOrJson: String | Json): Result[T, String]", "Decodes a TOML v1.0 document directly into typed case class / Map T."},
 }
 
 CLI_MODULE_MEMBERS := [?]StdMemberInfo{
@@ -1073,6 +1194,8 @@ NET_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"connectTls", true, "(host: String, port: Int = 443, timeoutMs: Int = 30000, verify: Boolean = true)", "Result[TcpStream, NetError]", "def connectTls(host: String, port: Int = 443, timeoutMs: Int = 30000, verify: Boolean = true): Result[TcpStream, NetError]", "Opens a TLS 1.3 encrypted TCP client stream with X.509 certificate verification."},
 	{"listen", true, "(addr: String, port?: Int)", "Result[TcpListener, NetError]", "def listen(addr: String): Result[TcpListener, NetError]", "Binds a TCP server listener on addr (e.g. \"127.0.0.1:0\" or (\"127.0.0.1\", 8080))."},
 	{"bindUdp", true, "(addr: String, port?: Int)", "Result[UdpSocket, NetError]", "def bindUdp(addr: String): Result[UdpSocket, NetError]", "Binds a UDP datagram socket on addr."},
+	{"connectUnix", true, "(path: String)", "Result[UnixStream, NetError]", "def connectUnix(path: String): Result[UnixStream, NetError]", "Connects to a local AF_UNIX SOCK_STREAM domain socket at path."},
+	{"listenUnix", true, "(path: String, backlog: Int = 128)", "Result[UnixListener, NetError]", "def listenUnix(path: String, backlog: Int = 128): Result[UnixListener, NetError]", "Binds a local AF_UNIX SOCK_STREAM server listener at path."},
 }
 
 TCP_STREAM_INSTANCE_MEMBERS := [?]StdMemberInfo{
@@ -1114,8 +1237,31 @@ UDP_SOCKET_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"localPort", false, "", "Int", "def localPort: Int", "Bound local UDP port."},
 }
 
+UNIX_STREAM_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"read", true, "(maxBytes: Int = 4096)", "Result[Bytes, NetError]", "def read(maxBytes: Int = 4096): Result[Bytes, NetError]", "Reads up to maxBytes from the Unix stream (empty Bytes on EOF)."},
+	{"readExact", true, "(numBytes: Int)", "Result[Bytes, NetError]", "def readExact(numBytes: Int): Result[Bytes, NetError]", "Reads exactly numBytes or returns Err(NetError.ProtocolError) on early EOF."},
+	{"readAll", true, "(maxBytes: Int = 16777216)", "Result[Bytes, NetError]", "def readAll(maxBytes: Int = 16777216): Result[Bytes, NetError]", "Reads remaining bytes until peer closes the Unix stream."},
+	{"readString", true, "()", "Result[String, NetError]", "def readString(): Result[String, NetError]", "Reads remaining stream payload as a UTF-8 String."},
+	{"readLine", true, "()", "Result[Option[String], NetError]", "def readLine(): Result[Option[String], NetError]", "Reads a line stripping \\n / \\r\\n, or Ok(None) at EOF."},
+	{"write", true, "(data: String | Bytes)", "Result[Int, NetError]", "def write(data: String | Bytes): Result[Int, NetError]", "Writes all bytes of data to the Unix stream."},
+	{"writeLine", true, "(line: String)", "Result[Unit, NetError]", "def writeLine(line: String): Result[Unit, NetError]", "Writes line followed by '\\n' to the Unix stream."},
+	{"setTimeoutMs", true, "(millis: Int)", "Result[Unit, NetError]", "def setTimeoutMs(millis: Int): Result[Unit, NetError]", "Configures receive/send socket timeout in milliseconds."},
+	{"shutdownWrite", true, "()", "Result[Unit, NetError]", "def shutdownWrite(): Result[Unit, NetError]", "Half-closes the write side of the Unix connection."},
+	{"close", true, "()", "Result[Unit, NetError]", "def close(): Result[Unit, NetError]", "Closes the Unix stream."},
+	{"path", false, "", "String", "def path: String", "Filesystem socket path associated with this UnixStream."},
+	{"isClosed", false, "", "Boolean", "def isClosed: Boolean", "True if close() has been called."},
+}
+
+UNIX_LISTENER_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"accept", true, "()", "Result[UnixStream, NetError]", "def accept(): Result[UnixStream, NetError]", "Accepts the next incoming UnixStream connection."},
+	{"setTimeoutMs", true, "(millis: Int)", "Result[Unit, NetError]", "def setTimeoutMs(millis: Int): Result[Unit, NetError]", "Configures accept timeout in milliseconds."},
+	{"close", true, "()", "Result[Unit, NetError]", "def close(): Result[Unit, NetError]", "Closes the listening socket and unlinks its socket file."},
+	{"path", false, "", "String", "def path: String", "Bound filesystem socket path."},
+	{"isClosed", false, "", "Boolean", "def isClosed: Boolean", "True if listener is closed."},
+}
+
 HTTP_MODULE_MEMBERS := [?]StdMemberInfo{
-	{"get", true, "(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def get(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Performs an HTTP/HTTPS GET request."},
+	{"get", true, "(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def get(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Performs an HTTP/HTTPS GET request (transparently decoding gzip/deflate responses)."},
 	{"post", true, "(url: String, body: String | Bytes, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def post(url: String, body: String | Bytes, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Performs an HTTP/HTTPS POST request."},
 	{"postJson", true, "(url: String, payload: Any, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def postJson(url: String, payload: Any, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Serializes payload as application/json and sends an HTTP/HTTPS POST request."},
 	{"put", true, "(url: String, body: String | Bytes, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def put(url: String, body: String | Bytes, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Performs an HTTP/HTTPS PUT request."},
@@ -1124,6 +1270,51 @@ HTTP_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"delete", true, "(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def delete(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Performs an HTTP/HTTPS DELETE request."},
 	{"head", true, "(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)", "Result[HttpResponse, NetError]", "def head(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]", "Performs an HTTP/HTTPS HEAD request."},
 	{"request", true, "(method: String, url: String, headers: Map[String, String] = Map.empty, body: String | Bytes = \"\", timeoutMs: Int = 30000, followRedirects: Boolean = true, verifyTls: Boolean = true)", "Result[HttpResponse, NetError]", "def request(method: String, url: String, headers: Map[String, String] = Map.empty, body: String | Bytes = \"\", timeoutMs: Int = 30000, followRedirects: Boolean = true, verifyTls: Boolean = true): Result[HttpResponse, NetError]", "Performs a configurable HTTP/1.1 or HTTPS request."},
+	{"serve", true, "(addr: String, handler: HttpRequest => HttpResponse)", "Result[Unit, NetError]", "def serve(addr: String, handler: HttpRequest => HttpResponse): Result[Unit, NetError]", "Binds a blocking local HTTP/1.1 server on addr (e.g. \"127.0.0.1:8080\") supporting keep-alive and chunked request bodies."},
+	{"serveOnce", true, "(addr: String, handler: HttpRequest => HttpResponse, timeoutMs: Int = 30000)", "Result[Unit, NetError]", "def serveOnce(addr: String, handler: HttpRequest => HttpResponse, timeoutMs: Int = 30000): Result[Unit, NetError]", "Binds addr, handles exactly one HTTP/1.1 request (ideal for OAuth callbacks), and closes the listener."},
+	{"serveListener", true, "(listener: TcpListener, handler: HttpRequest => HttpResponse, maxRequests: Int = 0)", "Result[Int, NetError]", "def serveListener(listener: TcpListener, handler: HttpRequest => HttpResponse, maxRequests: Int = 0): Result[Int, NetError]", "Serves HTTP/1.1 requests on an existing TcpListener until closed or maxRequests are handled."},
+	{"serveAsync", true, "(addr: String, handler: HttpRequest => HttpResponse)", "Result[HttpServer, NetError]", "def serveAsync(addr: String, handler: HttpRequest => HttpResponse): Result[HttpServer, NetError]", "Binds addr (supports port 0) and serves HTTP/1.1 requests on a background worker-VM thread, returning an HttpServer handle."},
+}
+
+HTTP_REQUEST_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"method", false, "", "String", "val method: String", "Uppercase HTTP method (e.g. \"GET\", \"POST\")."},
+	{"path", false, "", "String", "val path: String", "Decoded request URL path without query string (e.g. \"/api/items\")."},
+	{"query", false, "", "String", "val query: String", "Raw URL query string without leading '?'."},
+	{"target", false, "", "String", "val target: String", "Raw HTTP request-target (path + optional '?query')."},
+	{"version", false, "", "String", "val version: String", "HTTP protocol version (e.g. \"HTTP/1.1\")."},
+	{"headers", false, "", "Map[String, String]", "val headers: Map[String, String]", "Lowercase-keyed request headers map."},
+	{"queryParams", false, "", "Map[String, String]", "val queryParams: Map[String, String]", "URL-decoded query parameters map."},
+	{"body", false, "", "String", "val body: String", "Request body decoded as UTF-8 text."},
+	{"bodyBytes", false, "", "Bytes", "val bodyBytes: Bytes", "Raw request body Bytes."},
+	{"remoteAddr", false, "", "String", "val remoteAddr: String", "Remote client \"host:port\" address."},
+	{"header", true, "(name: String)", "Option[String]", "def header(name: String): Option[String]", "Case-insensitive request header lookup."},
+	{"queryParam", true, "(name: String)", "Option[String]", "def queryParam(name: String): Option[String]", "Looks up a decoded query parameter by name."},
+	{"json", true, "()", "Result[Json, String]", "def json(): Result[Json, String]", "Parses the request body as an RFC 8259 Json document."},
+}
+
+HTTP_SERVER_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"addr", false, "", "String", "def addr: String", "Bound \"host:port\" address."},
+	{"host", false, "", "String", "def host: String", "Bound host/IP address."},
+	{"port", false, "", "Int", "def port: Int", "Bound TCP port (useful when started on \"127.0.0.1:0\")."},
+	{"url", false, "", "String", "def url: String", "Base URL \"http://host:port\" for local requests."},
+	{"isRunning", false, "", "Boolean", "def isRunning: Boolean", "True while the background HTTP server loop is active."},
+	{"isClosed", false, "", "Boolean", "def isClosed: Boolean", "True once close() / stop() has shut down the server."},
+	{"requestCount", false, "", "Int", "def requestCount: Int", "Total number of HTTP requests handled so far."},
+	{"close", true, "()", "Unit", "def close(): Unit", "Stops the background HTTP server, closes the listener, and joins the worker thread."},
+	{"stop", true, "()", "Unit", "def stop(): Unit", "Alias for close()."},
+}
+
+HTTP_RESPONSE_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"apply", true, "(status: Int = 200, body: String | Bytes = \"\", headers: Map[String, String] = Map.empty)", "HttpResponse", "def HttpResponse(status: Int = 200, body: String | Bytes = \"\", headers: Map[String, String] = Map.empty): HttpResponse", "Constructs an HttpResponse directly."},
+	{"ok", true, "(body: String | Bytes = \"\", contentType: String = \"text/plain; charset=utf-8\")", "HttpResponse", "def ok(body: String | Bytes = \"\", contentType: String = \"text/plain; charset=utf-8\"): HttpResponse", "Constructs a 200 OK HttpResponse."},
+	{"text", true, "(body: String, status: Int = 200)", "HttpResponse", "def text(body: String, status: Int = 200): HttpResponse", "Constructs a text/plain; charset=utf-8 HttpResponse."},
+	{"html", true, "(body: String, status: Int = 200)", "HttpResponse", "def html(body: String, status: Int = 200): HttpResponse", "Constructs a text/html; charset=utf-8 HttpResponse."},
+	{"bytes", true, "(data: Bytes, contentType: String = \"application/octet-stream\", status: Int = 200)", "HttpResponse", "def bytes(data: Bytes, contentType: String = \"application/octet-stream\", status: Int = 200): HttpResponse", "Constructs a binary HttpResponse."},
+	{"json", true, "(payload: Any, status: Int = 200)", "HttpResponse", "def json(payload: Any, status: Int = 200): HttpResponse", "Serializes payload as application/json and returns an HttpResponse."},
+	{"status", true, "(code: Int, body: String | Bytes = \"\")", "HttpResponse", "def status(code: Int, body: String | Bytes = \"\"): HttpResponse", "Constructs an HttpResponse with explicit HTTP status code."},
+	{"notFound", true, "(body: String = \"Not Found\")", "HttpResponse", "def notFound(body: String = \"Not Found\"): HttpResponse", "Constructs a 404 Not Found HttpResponse."},
+	{"badRequest", true, "(body: String = \"Bad Request\")", "HttpResponse", "def badRequest(body: String = \"Bad Request\"): HttpResponse", "Constructs a 400 Bad Request HttpResponse."},
+	{"redirect", true, "(location: String, status: Int = 302)", "HttpResponse", "def redirect(location: String, status: Int = 302): HttpResponse", "Constructs a 3xx redirect HttpResponse with Location header."},
 }
 
 HTTP_RESPONSE_INSTANCE_MEMBERS := [?]StdMemberInfo{
@@ -1137,6 +1328,10 @@ HTTP_RESPONSE_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"ok", false, "", "Boolean", "val ok: Boolean", "Alias for isOk (status in 200..299)."},
 	{"header", true, "(name: String)", "Option[String]", "def header(name: String): Option[String]", "Case-insensitive response header lookup."},
 	{"json", true, "()", "Result[Json, String]", "def json(): Result[Json, String]", "Parses response body as an RFC 8259 Json document."},
+	{"withHeader", true, "(name: String, value: String)", "HttpResponse", "def withHeader(name: String, value: String): HttpResponse", "Returns a copy of this HttpResponse with header name set to value."},
+	{"withHeaders", true, "(extra: Map[String, String])", "HttpResponse", "def withHeaders(extra: Map[String, String]): HttpResponse", "Returns a copy of this HttpResponse merging extra headers."},
+	{"withStatus", true, "(code: Int)", "HttpResponse", "def withStatus(code: Int): HttpResponse", "Returns a copy of this HttpResponse with HTTP status code."},
+	{"withContentType", true, "(contentType: String)", "HttpResponse", "def withContentType(contentType: String): HttpResponse", "Returns a copy of this HttpResponse with content-type header set."},
 }
 
 TASK_MODULE_MEMBERS := [?]StdMemberInfo{
@@ -1328,6 +1523,14 @@ get_stdlib_module_members :: proc(mod_name: string) -> []StdMemberInfo {
 	case "CliSpec":       return CLI_SPEC_MODULE_MEMBERS[:]
 	case "Net":           return NET_MODULE_MEMBERS[:]
 	case "Http":          return HTTP_MODULE_MEMBERS[:]
+	case "HttpResponse":  return HTTP_RESPONSE_MODULE_MEMBERS[:]
+	case "Gzip":          return GZIP_MODULE_MEMBERS[:]
+	case "Zlib":          return ZLIB_MODULE_MEMBERS[:]
+	case "Deflate":       return DEFLATE_MODULE_MEMBERS[:]
+	case "Tar":           return TAR_MODULE_MEMBERS[:]
+	case "TarEntry":      return TAR_ENTRY_MODULE_MEMBERS[:]
+	case "Zip":           return ZIP_MODULE_MEMBERS[:]
+	case "ZipEntry":      return ZIP_ENTRY_MODULE_MEMBERS[:]
 	case "Task", "Future": return TASK_MODULE_MEMBERS[:]
 	case "Channel":       return CHANNEL_MODULE_MEMBERS[:]
 	case "Mutex":         return MUTEX_MODULE_MEMBERS[:]
@@ -1417,8 +1620,20 @@ get_stdlib_instance_members :: proc(type_head: string) -> []StdMemberInfo {
 		return TCP_LISTENER_INSTANCE_MEMBERS[:]
 	case "UdpSocket":
 		return UDP_SOCKET_INSTANCE_MEMBERS[:]
+	case "UnixStream":
+		return UNIX_STREAM_INSTANCE_MEMBERS[:]
+	case "UnixListener":
+		return UNIX_LISTENER_INSTANCE_MEMBERS[:]
+	case "HttpRequest":
+		return HTTP_REQUEST_INSTANCE_MEMBERS[:]
 	case "HttpResponse":
 		return HTTP_RESPONSE_INSTANCE_MEMBERS[:]
+	case "HttpServer":
+		return HTTP_SERVER_INSTANCE_MEMBERS[:]
+	case "TarEntry":
+		return TAR_ENTRY_INSTANCE_MEMBERS[:]
+	case "ZipEntry":
+		return ZIP_ENTRY_INSTANCE_MEMBERS[:]
 	case "Future", "Task":
 		return FUTURE_INSTANCE_MEMBERS[:]
 	case "Channel":
@@ -1502,7 +1717,13 @@ STDLIB_BUILTIN_TYPE_DOCS := [?]StdModuleDoc{
 	{"TcpStream", "std.net", "class TcpStream", "Connected TCP or TLS 1.3 client/accepted socket stream supporting buffered, exact, line-oriented, and timeout-bounded I/O."},
 	{"TcpListener", "std.net", "class TcpListener", "Bound TCP server listening socket accepting incoming TcpStream connections."},
 	{"UdpSocket", "std.net", "class UdpSocket", "Bound connectionless UDP datagram socket supporting sendTo / recvFrom / recvStringFrom."},
-	{"HttpResponse", "std.http", "case class HttpResponse", "HTTP/1.1 & HTTPS response record (status, statusText, url, headers, body, bodyBytes, isOk, header, json)."},
+	{"UnixStream", "std.net", "class UnixStream", "Connected local AF_UNIX SOCK_STREAM socket supporting buffered, exact, line-oriented, and Poll-multiplexed I/O."},
+	{"UnixListener", "std.net", "class UnixListener", "Bound local AF_UNIX SOCK_STREAM server socket accepting UnixStream connections."},
+	{"HttpRequest", "std.http", "case class HttpRequest", "Incoming HTTP/1.1 server request record (method, path, query, target, version, headers, queryParams, body, bodyBytes, remoteAddr, header, queryParam, json)."},
+	{"HttpResponse", "std.http", "case class HttpResponse / object HttpResponse", "HTTP/1.1 response record & builder (status, statusText, url, headers, body, bodyBytes, isOk, header, json, withHeader, HttpResponse.ok/text/html/json/bytes/status)."},
+	{"HttpServer", "std.http", "class HttpServer", "Background HTTP/1.1 server handle returned by Http.serveAsync (addr, host, port, url, isRunning, requestCount, close)."},
+	{"TarEntry", "std.archive", "case class TarEntry / object TarEntry", "USTAR/PAX Tar archive entry record (path, data, size, mode, mtime, isDir, isFile, text)."},
+	{"ZipEntry", "std.archive", "case class ZipEntry / object ZipEntry", "PKZIP archive entry record (path, data, size, compressedSize, crc32, mode, isDir, isFile, text)."},
 	{"DynLib", "std.ffi", "class DynLib", "Loaded native shared library handle (.so / .dylib / .dll) supporting symbol lookup and C-ABI function binding."},
 	{"FfiFn", "std.ffi", "class FfiFn", "Bound native C ABI function callable via fn(args...) or fn.call(args...)."},
 	{"String", "std.text", "class String", "Immutable UTF-8 string supporting slicing, searching, case conversion, regex compilation, and safe numeric parsing."},
@@ -1565,8 +1786,10 @@ STD_COLLECTIONS_ITEMS := [?]StdImportItem{
 	{"PriorityQueue", "class PriorityQueue[T] / object PriorityQueue", "Binary min/max/custom-comparator heap priority queue", "", "PriorityQueue"},
 	{"Map", "class Map[K, V] / object Map", "Immutable structural hash map", "", "Map"},
 	{"MutableMap", "class MutableMap[K, V] / object MutableMap", "In-place mutable structural hash map (+ put, remove, getOrUpdate, clear, toMap)", "", "MutableMap"},
-	{"Set", "class Set[T] / object Set", "Immutable structural hash set (also MutableSet[T] for in-place mutation)", "", "Set"},
-	{"Iterator", "class Iterator[T] / object Iterator", "Lazy O(1)-memory streaming pipeline (alias: View)", "Iterator", "Iterator"},
+	{"Set", "class Set[T] / object Set", "Immutable structural hash set", "", "Set"},
+	{"MutableSet", "class MutableSet[T] / object MutableSet", "In-place mutable structural hash set (+ add, remove, clear, toSet)", "", "MutableSet"},
+	{"Iterator", "class Iterator[T] / object Iterator", "Lazy O(1)-memory streaming pipeline", "Iterator", "Iterator"},
+	{"View", "class View[T] / object View", "Alias for Iterator — lazy O(1)-memory streaming collection view", "", ""},
 	{"Ordering", "class Ordering[T] / object Ordering", "Composable comparators for sorting and PriorityQueue", "Ordering", "Ordering"},
 }
 
@@ -1607,17 +1830,34 @@ STD_TIME_ITEMS := [?]StdImportItem{
 }
 
 STD_NET_ITEMS := [?]StdImportItem{
-	{"Net", "object Net", "DNS resolution, TCP client/server connections, TLS 1.3 encrypted streams, and UDP sockets", "Net", ""},
+	{"Net", "object Net", "DNS resolution, TCP client/server connections, TLS 1.3 encrypted streams, UDP sockets, and Unix domain sockets", "Net", ""},
 	{"TcpStream", "class TcpStream", "Connected TCP or TLS 1.3 byte/line stream", "", "TcpStream"},
 	{"TcpListener", "class TcpListener", "Listening TCP server socket accepting TcpStream connections", "", "TcpListener"},
 	{"UdpSocket", "class UdpSocket", "Bound connectionless UDP datagram socket", "", "UdpSocket"},
+	{"UnixStream", "class UnixStream", "Connected local AF_UNIX SOCK_STREAM byte/line stream", "", "UnixStream"},
+	{"UnixListener", "class UnixListener", "Listening local AF_UNIX SOCK_STREAM server socket accepting UnixStream connections", "", "UnixListener"},
 	{"NetError", "enum NetError", "Typed network failure ADT (ConnectionRefused, TimedOut, DnsFailed, TlsFailed, ...)", "", ""},
 }
 
 STD_HTTP_ITEMS := [?]StdImportItem{
-	{"Http", "object Http", "HTTP/1.1 & HTTPS client (get, post, postJson, put, putJson, patch, delete, head, request)", "Http", ""},
-	{"HttpResponse", "case class HttpResponse", "HTTP response status, headers, UTF-8/raw body, and .json() decoder", "", "HttpResponse"},
+	{"Http", "object Http", "HTTP/1.1 & HTTPS client (with gzip/deflate decoding) and local HTTP/1.1 server (serve, serveOnce, serveListener, serveAsync)", "Http", ""},
+	{"HttpRequest", "case class HttpRequest", "Incoming HTTP/1.1 server request record (method, path, queryParams, headers, body, json)", "", "HttpRequest"},
+	{"HttpResponse", "case class HttpResponse / object HttpResponse", "HTTP response status, headers, body, .json() decoder, and server response builders (ok, text, html, json, status, withHeader)", "HttpResponse", "HttpResponse"},
+	{"HttpServer", "class HttpServer", "Background HTTP/1.1 server handle returned by Http.serveAsync (addr, port, url, close)", "", "HttpServer"},
 	{"NetError", "enum NetError", "Typed network/HTTP error ADT returned in Result[HttpResponse, NetError]", "", ""},
+}
+
+STD_COMPRESS_ITEMS := [?]StdImportItem{
+	{"Gzip", "object Gzip", "RFC 1952 Gzip compression, decompression, and convenience file readers/writers", "Gzip", ""},
+	{"Zlib", "object Zlib", "RFC 1950 Zlib compression and decompression with Adler-32 checksum", "Zlib", ""},
+	{"Deflate", "object Deflate", "Raw RFC 1951 DEFLATE bitstream compression and decompression", "Deflate", ""},
+}
+
+STD_ARCHIVE_ITEMS := [?]StdImportItem{
+	{"Tar", "object Tar", "USTAR & PAX Tar (.tar, .tar.gz) creation, listing, reading, directory packing, and traversal-safe extraction", "Tar", ""},
+	{"TarEntry", "case class TarEntry / object TarEntry", "Tar archive entry record (path, data, size, mode, mtime, isDir)", "TarEntry", "TarEntry"},
+	{"Zip", "object Zip", "PKZIP (.zip) creation, Central Directory reading, directory packing, and traversal-safe extraction", "Zip", ""},
+	{"ZipEntry", "case class ZipEntry / object ZipEntry", "ZIP archive entry record (path, data, size, compressedSize, crc32, mode, isDir)", "ZipEntry", "ZipEntry"},
 }
 
 STD_JSON_ITEMS := [?]StdImportItem{
@@ -1639,7 +1879,8 @@ STD_ENCODING_ITEMS := [?]StdImportItem{
 }
 
 STD_CLI_ITEMS := [?]StdImportItem{
-	{"Cli", "object Cli (alias: Args)", "Schemaless CLI parser (parse, parseSys) and declarative schema builder (Cli.spec)", "Cli", ""},
+	{"Cli", "object Cli", "Schemaless CLI parser (parse, parseSys) and declarative schema builder (Cli.spec)", "Cli", ""},
+	{"Args", "object Args", "CLI argument parser alias for Cli (Args.parseSys, Args.parse, Args.spec)", "", ""},
 	{"CliSpec", "class CliSpec / object CliSpec", "Declarative CLI flags, typed options, positionals, subcommands, and --help builder (CliSpec(name, desc))", "CliSpec", "CliSpec"},
 	{"ParsedArgs", "class ParsedArgs", "Parsed flags, typed option getters, positionals, and subcommand results (returned by Cli.parse / spec.parse)", "", "ParsedArgs"},
 }
@@ -1697,11 +1938,13 @@ STDLIB_IMPORT_OVERVIEWS := [?]StdImportOverview{
 	{"std.os", "std/os", "Process CLI arguments, environment variables, working directory, OS signal helpers, and host system info (Sys).", "os", "Sys", STD_OS_ITEMS[:]},
 	{"std.process", "std/process", "Synchronous subprocess execution (ProcessResult) and asynchronous piped ChildProcess management.", "process", "Process", STD_PROCESS_ITEMS[:]},
 	{"std.time", "std/time", "Monotonic timers, epoch clocks, Duration spans, sleeping, and ISO-8601 DateTime calendar arithmetic.", "time", "Time", STD_TIME_ITEMS[:]},
-	{"std.net", "std/net", "DNS resolution, TCP client/server streams & listeners, TLS 1.3 client streams, and UDP sockets returning NetError.", "net", "Net", STD_NET_ITEMS[:]},
-	{"std.http", "std/http", "HTTP/1.1 & HTTPS client with chunked transfer decoding, redirects, JSON helpers, and HttpResponse.", "http", "Http", STD_HTTP_ITEMS[:]},
-	{"std.json", "std/json", "RFC 8259 JSON ADT (Json), parser, pretty-printer, and typed case class Json.decode[T] codec.", "json", "Json", STD_JSON_ITEMS[:]},
+	{"std.net", "std/net", "DNS resolution, TCP client/server streams & listeners, TLS 1.3 client streams, UDP sockets, and Unix domain sockets returning NetError.", "net", "Net", STD_NET_ITEMS[:]},
+	{"std.http", "std/http", "HTTP/1.1 & HTTPS client (with transparent gzip/deflate decoding) and local HTTP/1.1 server (Http, HttpRequest, HttpResponse, HttpServer).", "http", "Http", STD_HTTP_ITEMS[:]},
+	{"std.compress", "std/compress", "Zero-dependency RFC 1951 DEFLATE, RFC 1950 Zlib, and RFC 1952 Gzip compression and decompression (Gzip, Zlib, Deflate).", "", "", STD_COMPRESS_ITEMS[:]},
+	{"std.archive", "std/archive", "Zero-dependency USTAR/PAX Tar (.tar, .tar.gz) and PKZIP (.zip) archive creation, inspection, and traversal-safe extraction (Tar, TarEntry, Zip, ZipEntry).", "", "", STD_ARCHIVE_ITEMS[:]},
+	{"std.json", "std/json", "RFC 8259 JSON ADT (Json), parser, pretty-printer, and symmetric typed Json.encode / Json.decode[T] codec.", "json", "Json", STD_JSON_ITEMS[:]},
 	{"std.csv", "std/csv", "RFC 4180 CSV parser and formatter supporting row lists and header-keyed maps.", "csv", "Csv", STD_CSV_ITEMS[:]},
-	{"std.toml", "std/toml", "TOML v1.0 configuration parser (into Json.Obj or Map) and serializer.", "toml", "Toml", STD_TOML_ITEMS[:]},
+	{"std.toml", "std/toml", "TOML v1.0 configuration parser, serializer, and symmetric typed Toml.encode / Toml.decode[T] codec.", "toml", "Toml", STD_TOML_ITEMS[:]},
 	{"std.encoding", "std/encoding", "RFC 4648 Base64 and RFC 3986 URL percent/form/query encoding & URL parsing (Base64, Url, ParsedUrl).", "", "", STD_ENCODING_ITEMS[:]},
 	{"std.cli", "std/cli", "Schemaless and declarative CLI argument parser with typed options, subcommands, and --help generation (Cli, Args, CliSpec, ParsedArgs).", "cli", "Cli", STD_CLI_ITEMS[:]},
 	{"std.crypto", "std/crypto", "OS CSPRNG randomness, CRC32/Adler32 checksums, SHA-2/SHA-3/BLAKE2b/BLAKE3 digests, and HMACs.", "crypto", "Crypto", STD_CRYPTO_ITEMS[:]},
@@ -1735,6 +1978,10 @@ lookup_stdlib_import_overview :: proc(raw_path: string) -> (StdImportOverview, b
 		p = "std.collections"
 	case "std.base64", "std/base64", "std.url", "std/url":
 		p = "std.encoding"
+	case "std.gzip", "std/gzip", "std.zlib", "std/zlib", "std.deflate", "std/deflate":
+		p = "std.compress"
+	case "std.tar", "std/tar", "std.zip", "std/zip":
+		p = "std.archive"
 	}
 	for ov in STDLIB_IMPORT_OVERVIEWS {
 		if ov.name == p || ov.slash_path == p {
@@ -1791,6 +2038,9 @@ STDLIB_TYPE_CREATION_TABLE := [?]StdTypeCreationInfo{
 	{"File", .Direct_Ctor, "File(path, mode = \"r\"), File.open(path, mode = \"r\"), Fs.open(path, mode = \"r\"), or Fs.withFile(path, mode, fn)"},
 	{"CliSpec", .Direct_Ctor, "CliSpec(name, description = \"\") or Cli.spec(name, description = \"\")"},
 	{"CPtr", .Direct_Ctor, "CPtr(address = 0), CPtr.nullPtr, CPtr.fromAddress(addr), Ffi.alloc(size), or Ffi.withBuffer(size, fn)"},
+	{"HttpResponse", .Direct_Ctor, "HttpResponse(status = 200, body = \"\", headers = Map.empty), HttpResponse.ok(body), HttpResponse.json(val), or Http.get(url)"},
+	{"TarEntry", .Direct_Ctor, "TarEntry(path, data, mode = 0o644), TarEntry.file(path, data), TarEntry.dir(path), or Tar.read(bytes)"},
+	{"ZipEntry", .Direct_Ctor, "ZipEntry(path, data, mode = 0o644), ZipEntry.file(path, data), ZipEntry.dir(path), or Zip.read(bytes)"},
 
 	// Algebraic data types constructed via variants
 	{"Option", .Enum_Variants, "Some(value) or None"},
@@ -1810,7 +2060,10 @@ STDLIB_TYPE_CREATION_TABLE := [?]StdTypeCreationInfo{
 	{"TcpStream", .Factory_Method, "Net.connect(host, port), Net.connectTls(host, port), or listener.accept()"},
 	{"TcpListener", .Factory_Method, "Net.listen(addr)"},
 	{"UdpSocket", .Factory_Method, "Net.bindUdp(addr)"},
-	{"HttpResponse", .Factory_Method, "Http.get(url), Http.post(url, body), or Http.request(method, url, ...)"},
+	{"UnixStream", .Factory_Method, "Net.connectUnix(path) or unixListener.accept()"},
+	{"UnixListener", .Factory_Method, "Net.listenUnix(path)"},
+	{"HttpRequest", .Factory_Method, "passed to handler callback in Http.serve(addr, fn), Http.serveOnce(addr, fn), or Http.serveAsync(addr, fn)"},
+	{"HttpServer", .Factory_Method, "Http.serveAsync(addr, handler)"},
 	{"DynLib", .Factory_Method, "Ffi.open(path), Ffi.libc(), or Ffi.libm()"},
 	{"FfiFn", .Factory_Method, "lib.bind(symbolName, paramTypes, returnType) on a DynLib"},
 
@@ -1828,7 +2081,12 @@ STDLIB_TYPE_CREATION_TABLE := [?]StdTypeCreationInfo{
 	{"Sys", .Module_Singleton, "Sys.args(), Sys.env(name), Sys.cwd(), Sys.os(), ..."},
 	{"Process", .Module_Singleton, "Process.run(cmd), Process.shell(cmd), or Process.spawn(cmd)"},
 	{"Time", .Module_Singleton, "Time.nowMillis(), Time.nowNanos(), Time.sleep(ms), or Time.measure(fn)"},
-	{"Crypto", .Module_Singleton, "Crypto.sha256(data), Crypto.blake3(data), Crypto.randomBytes(n), or Crypto.randomUuid()"},
+	{"Crypto", .Module_Singleton, "Crypto.sha256(data), Crypto.blake3(data), Crypto.uuidV4(), Crypto.uuidV7(), or Crypto.encrypt(key, data)"},
+	{"Gzip", .Module_Singleton, "Gzip.compress(data), Gzip.decompress(bytes), Gzip.decompressString(bytes), or Gzip.readFile(path)"},
+	{"Zlib", .Module_Singleton, "Zlib.compress(data), Zlib.decompress(bytes), or Zlib.decompressString(bytes)"},
+	{"Deflate", .Module_Singleton, "Deflate.compress(data), Deflate.decompress(bytes), or Deflate.decompressString(bytes)"},
+	{"Tar", .Module_Singleton, "Tar.create(entries), Tar.createGz(entries), Tar.read(bytes), Tar.extract(path, dir), or Tar.packDir(dir)"},
+	{"Zip", .Module_Singleton, "Zip.create(entries), Zip.read(bytes), Zip.list(path), Zip.extract(path, dir), or Zip.packDir(dir)"},
 	{"Base64", .Module_Singleton, "Base64.encode(data) or Base64.decode(b64)"},
 	{"Url", .Module_Singleton, "Url.parse(url), Url.encode(str), or Url.decode(str)"},
 	{"Csv", .Module_Singleton, "Csv.parse(text), Csv.parseWithHeaders(text), or Csv.format(rows)"},
@@ -1914,6 +2172,14 @@ is_stdlib_import_exported_symbol :: proc(ov: StdImportOverview, sym: string) -> 
 		}
 	case "std.concurrent":
 		if sym == "Mutex" || sym == "AtomicInt" {
+			return sym, true
+		}
+	case "std.compress":
+		if sym == "Tar" || sym == "TarEntry" || sym == "Zip" || sym == "ZipEntry" {
+			return sym, true
+		}
+	case "std.archive":
+		if sym == "Gzip" || sym == "Zlib" || sym == "Deflate" {
 			return sym, true
 		}
 	}
@@ -2552,7 +2818,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		     "readInt", "readIntOpt", "readLong", "readLongOpt",
 		     "readDouble", "readDoubleOpt", "readBoolean", "readBooleanOpt",
 		     "nextInt", "nextIntOpt", "nextDouble", "nextDoubleOpt",
-		     "hasNext", "hasNextLine", "hasNextWord", "hasNextToken", "eof", "isEOF":
+		     "hasNext", "hasNextLine", "hasNextWord", "hasNextToken", "eof", "isEOF", "isTty":
 			return true
 		}
 	case "IO#StdOut", "IO#StdErr":
@@ -2560,7 +2826,8 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		case "buffer", "print", "println", "newline", "printf", "format",
 		     "write", "writeChar", "writeByte", "writeBytes",
 		     "printLines", "printRepeat", "printJoined",
-		     "printStyled", "printlnStyled", "styled",
+		     "printStyled", "printlnStyled", "styled", "styledAuto",
+		     "isTty", "colorsEnabled",
 		     "flush", "clear", "clearLine", "clearScreen", "setBuffered",
 		     "output", "size", "length", "bytesWritten", "isBuffered":
 			return true
@@ -2568,7 +2835,11 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 	case "IO#Console":
 		switch name {
 		case "in", "out", "err", "print", "println", "printf", "flush",
-		     "readLine", "readLineOpt", "readInt", "readLong", "readDouble", "readBoolean", "readWord", "readAll", "readLines":
+		     "readLine", "readLineOpt", "readPassword", "readPasswordOpt",
+		     "isTty", "isStdinTty", "isStderrTty", "colorsEnabled",
+		     "termSize", "termSizeOpt",
+		     "styled", "styledAuto", "printStyled", "printlnStyled",
+		     "readInt", "readLong", "readDouble", "readBoolean", "readWord", "readAll", "readLines":
 			return true
 		}
 	case "Math#Module":
@@ -2586,7 +2857,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		     "isNaN", "isInfinite", "isFinite",
 		     "floorDiv", "floorMod", "gcd", "lcm",
 		     "bitCount", "leadingZeros", "trailingZeros", "highestOneBit", "lowestOneBit", "nextPowerOfTwo",
-		     "random", "randomInt", "randomBetween", "setSeed":
+		     "random", "randomInt", "randomBetween", "setSeed", "shuffle", "sample", "choice":
 			return true
 		}
 	case "Bytes#Module":
@@ -2639,7 +2910,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		     "appendString", "appendText", "appendBytes", "open", "withFile",
 		     "exists", "isFile", "isDir", "isDirectory", "isSymlink",
 		     "stat", "lstat", "listDir", "readDir", "walkDir", "walkDirIter", "glob",
-		     "mkdir", "mkdirAll", "remove", "removeAll", "rename", "move", "copy", "copyFile",
+		     "mkdir", "mkdirAll", "remove", "removeAll", "rename", "move", "copy", "copyFile", "chmod",
 		     "canonicalize", "absPath", "symlink", "readLink",
 		     "createTempFile", "openTempFile", "createTempDir", "tempDir":
 			return true
@@ -2666,7 +2937,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Process#Module":
 		switch name {
-		case "run", "spawn", "shell":
+		case "run", "spawn", "shell", "quote", "quoteArgs", "splitCmd":
 			return true
 		}
 	case "Time#Module":
@@ -2699,13 +2970,42 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Crypto#Module":
 		switch name {
-		case "randomBytes", "randomHex", "randomInt", "randomUuid", "uuid4",
+		case "randomBytes", "randomHex", "randomInt", "randomUuid", "uuid4", "uuidV4", "uuid7", "uuidV7",
 		     "crc32", "crc32Hex", "adler32",
 		     "sha256", "sha256Bytes", "sha384", "sha384Bytes", "sha512", "sha512Bytes",
 		     "sha3_256", "sha3_256Bytes", "blake2b", "blake2bBytes",
 		     "blake3", "blake3Bytes", "blake3Keyed", "blake3KeyedBytes",
 		     "hmacSha256", "hmacSha256Bytes", "hmacSha512", "hmacSha512Bytes", "hmac", "hmacBytes",
+		     "encrypt", "decrypt", "decryptString",
+		     "xchacha20Poly1305Seal", "xchacha20Poly1305Open",
+		     "chacha20Poly1305Seal", "chacha20Poly1305Open",
+		     "aes256GcmSeal", "aes256GcmOpen",
 		     "constantTimeEquals", "secureEquals":
+			return true
+		}
+	case "Gzip#Module":
+		switch name {
+		case "compress", "decompress", "decompressString", "readFile", "readText", "writeFile":
+			return true
+		}
+	case "Zlib#Module", "Deflate#Module":
+		switch name {
+		case "compress", "decompress", "decompressString":
+			return true
+		}
+	case "Tar#Module":
+		switch name {
+		case "create", "createGz", "read", "readGz", "list", "readEntry", "extract", "extractBytes", "packDir":
+			return true
+		}
+	case "TarEntry#Module", "ZipEntry#Module":
+		switch name {
+		case "apply", "of", "file", "dir":
+			return true
+		}
+	case "Zip#Module":
+		switch name {
+		case "create", "read", "list", "readEntry", "extract", "extractBytes", "packDir":
 			return true
 		}
 	case "Base64#Module":
@@ -2733,7 +3033,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Toml#Module":
 		switch name {
-		case "parse", "parseMap", "stringify", "encode":
+		case "parse", "parseMap", "stringify", "format", "encode", "decode":
 			return true
 		}
 	case "Args#Module", "Cli#Module":
@@ -2750,12 +3050,19 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		switch name {
 		case "resolve", "resolveIp4", "resolveIp6",
 		     "connect", "dialTcp", "connectTls", "dialTls",
-		     "listen", "listenTcp", "bindUdp":
+		     "listen", "listenTcp", "bindUdp",
+		     "connectUnix", "dialUnix", "listenUnix":
 			return true
 		}
 	case "Http#Module":
 		switch name {
-		case "get", "delete", "head", "post", "put", "patch", "postJson", "putJson", "request":
+		case "get", "delete", "head", "post", "put", "patch", "postJson", "putJson", "request",
+		     "serve", "serveOnce", "serveListener", "serveAsync":
+			return true
+		}
+	case "HttpResponse#Module":
+		switch name {
+		case "apply", "of", "ok", "text", "html", "bytes", "json", "status", "notFound", "badRequest", "redirect":
 			return true
 		}
 	case "Task#Module", "Future#Module":

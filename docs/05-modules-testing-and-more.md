@@ -182,7 +182,7 @@ import std.ffi.{Ffi}
 
 When you have lookup tables, pre-compiled regular expressions, or binary headers that don't depend on runtime input, wrap them in **`comptime`**.
 
-StOck runs the `comptime` block in a sandboxed VM *during compilation* and bakes the finished `List`, `Map`, `Set`, `Bytes`, `Regex`, `DateTime`, `Duration`, `Json`, or digest `String` directly into the `.star` constant pool—meaning zero startup cost at runtime!
+StOck runs the `comptime` block in a sandboxed VM *during compilation* and bakes the finished `List`, `Map`, `Set`, `Bytes` (including `Gzip` / `Zlib` / `Deflate` / `Tar` / `Zip` payloads), `Regex`, `DateTime`, `Duration`, `Json`, or digest `String` directly into the `.star` constant pool—meaning zero startup cost at runtime!
 
 ```st
 // Compiled and validated at compile time!
@@ -204,8 +204,8 @@ val CUBES: Map[Int, Int] = comptime:
 
 ## Where to Go Next
 
-- **Browse the Standard Library:** Open [`docs/index.html`](index.html) in your browser and press `/` (or `Ctrl+K`) to search every built-in module (`String`, `List`, `Map`, `Task`, `Future`, `Channel`, `Poll`, `Mutex`, `AtomicInt`, `Signal`, `Json`, `Toml`, `Csv`, `Http`, `Net`, `Cli`, `Crypto`, `Fs`, `Path`, `Regex`, `Process`, `Time`, `Duration`, `ULong`, `Math`, and more).
-- **Read a Complete Program:** Explore [`../examples/logscope.st`](../examples/logscope.st) (~420 lines) to see enums, pattern matching, CLI parsing, file streaming, and formatting working together in a real CLI tool.
+- **Browse the Standard Library:** Open [`docs/index.html`](index.html) in your browser and press `/` (or `Ctrl+K`) to search every built-in module (`String`, `List`, `Map`, `Task`, `Future`, `Channel`, `Poll`, `Mutex`, `AtomicInt`, `Signal`, `Gzip`, `Zlib`, `Deflate`, `Tar`, `Zip`, `Json`, `Toml`, `Csv`, `Http`, `HttpServer`, `Net`, `UnixStream`, `Cli`, `Crypto`, `Fs`, `Path`, `Regex`, `Process`, `Console`, `Time`, `Duration`, `ULong`, `Math`, and more).
+- **Read Complete CLI Programs:** Explore [`../examples/logscope.st`](../examples/logscope.st) (~420 lines) and [`../examples/shipctl.st`](../examples/shipctl.st) (~150 lines) to see enums, pattern matching, symmetric TOML/JSON codecs, `.tar.gz`/`.zip` packaging, AEAD encryption, local HTTP/1.1 servers, CLI parsing, and `stock bundle` working together.
 
 ---
 

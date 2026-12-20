@@ -422,6 +422,18 @@ scan_surface_lines :: proc(
 					if peek_ch(src, pos) == 'L' || peek_ch(src, pos) == 'l' {
 						pos += 1
 					}
+				} else if c == '0' && (peek_ch(src, pos) == 'o' || peek_ch(src, pos) == 'O') {
+					pos += 1
+					for (peek_ch(src, pos) >= '0' && peek_ch(src, pos) <= '7') || peek_ch(src, pos) == '_' {
+						pos += 1
+					}
+					if (peek_ch(src, pos) == 'u' || peek_ch(src, pos) == 'U') &&
+					   (!is_alnum_ch(peek_ch(src, pos + 1)) || ((peek_ch(src, pos + 1) == 'L' || peek_ch(src, pos + 1) == 'l') && !is_alnum_ch(peek_ch(src, pos + 2)))) {
+						pos += 1
+					}
+					if peek_ch(src, pos) == 'L' || peek_ch(src, pos) == 'l' {
+						pos += 1
+					}
 				} else {
 					for is_digit_ch(peek_ch(src, pos)) || peek_ch(src, pos) == '_' {
 						pos += 1

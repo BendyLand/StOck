@@ -399,6 +399,36 @@ handle_math_invoke_method :: proc(
 			assert_msg(bound > 0, "Math.randomInt bound must be positive", vm, allocator)
 			push(vm, types.data(i64(math_next_u64(vm) % u64(bound)), nil))
 			return false
+		case "shuffle":
+			if vm.comptime_mode {
+				vm.comptime_aborted = true
+				return true
+			}
+			elems := extract_seq_slice(vm, a, allocator)
+			n := len(elems)
+			out := make([]types.Data, n, allocator)
+			if n > 0 {
+				copy(out, elems)
+				for i := n - 1; i > 0; i -= 1 {
+					j := int(math_next_u64(vm) % u64(i + 1))
+					out[i], out[j] = out[j], out[i]
+				}
+			}
+			push(vm, make_list_from_slice(vm, out))
+			return false
+		case "sample", "choice":
+			if vm.comptime_mode {
+				vm.comptime_aborted = true
+				return true
+			}
+			elems := extract_seq_slice(vm, a, allocator)
+			if len(elems) == 0 {
+				push(vm, alloc_none_variant(vm))
+			} else {
+				idx := int(math_next_u64(vm) % u64(len(elems)))
+				push(vm, alloc_some_variant(vm, elems[idx]))
+			}
+			return false
 		}
 	}
 
@@ -506,6 +536,28 @@ handle_math_invoke_method :: proc(
 				span := u64(hi - lo)
 				push(vm, types.data(lo + i64(math_next_u64(vm) % span), nil))
 			}
+			return false
+		case "sample":
+			if vm.comptime_mode {
+				vm.comptime_aborted = true
+				return true
+			}
+			elems := extract_seq_slice(vm, a, allocator)
+			k := int(utils.to_int(b.value))
+			assert_msg(k >= 0, "Math.sample count must be non-negative", vm, allocator)
+			n := len(elems)
+			take := min(k, n)
+			if take == 0 {
+				push(vm, make_list_from_slice(vm, nil))
+				return false
+			}
+			pool := make([]types.Data, n, allocator)
+			copy(pool, elems)
+			for i in 0 ..< take {
+				j := i + int(math_next_u64(vm) % u64(n - i))
+				pool[i], pool[j] = pool[j], pool[i]
+			}
+			push(vm, make_list_from_slice(vm, pool[:take]))
 			return false
 		}
 	}

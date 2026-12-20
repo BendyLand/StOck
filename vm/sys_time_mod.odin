@@ -444,6 +444,148 @@ exec_process_with_stdin :: proc(
 	return state, stdout_b[:], stderr_b[:], err
 }
 
+@(private = "file")
+is_safe_unquoted_shell_byte :: #force_inline proc(c: u8) -> bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+	       c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '@' ||
+	       c == '%' || c == '+' || c == '=' || c == ','
+}
+
+shell_quote_arg :: proc(arg: string, allocator: mem.Allocator) -> string {
+	if len(arg) == 0 {
+		return "''"
+	}
+	all_safe := true
+	for i in 0 ..< len(arg) {
+		if !is_safe_unquoted_shell_byte(arg[i]) {
+			all_safe = false
+			break
+		}
+	}
+	if all_safe {
+		return strings.clone(arg, allocator)
+	}
+	b := strings.builder_make(allocator)
+	strings.write_byte(&b, '\'')
+	for i in 0 ..< len(arg) {
+		if arg[i] == '\'' {
+			strings.write_string(&b, "'\\''")
+		} else {
+			strings.write_byte(&b, arg[i])
+		}
+	}
+	strings.write_byte(&b, '\'')
+	return strings.to_string(b)
+}
+
+shell_split_command :: proc(cmd: string, allocator: mem.Allocator) -> ([]types.Data, string, bool) {
+	tokens := make([dynamic]types.Data, 0, 8, allocator)
+	cur := strings.builder_make(allocator)
+	has_tok := false
+	in_single := false
+	in_double := false
+
+	i := 0
+	for i < len(cmd) {
+		ch := cmd[i]
+		if in_single {
+			if ch == '\'' {
+				in_single = false
+			} else {
+				strings.write_byte(&cur, ch)
+			}
+			i += 1
+			continue
+		}
+		if in_double {
+			if ch == '"' {
+				in_double = false
+				i += 1
+				continue
+			}
+			if ch == '\\' {
+				if i + 1 >= len(cmd) {
+					return nil, "Trailing backslash escape inside double-quoted command string", false
+				}
+				nxt := cmd[i + 1]
+				if nxt == '\n' {
+					i += 2
+					continue
+				}
+				if nxt == '"' || nxt == '\\' || nxt == '$' || nxt == '`' {
+					strings.write_byte(&cur, nxt)
+					i += 2
+					continue
+				}
+				strings.write_byte(&cur, '\\')
+				strings.write_byte(&cur, nxt)
+				i += 2
+				continue
+			}
+			strings.write_byte(&cur, ch)
+			i += 1
+			continue
+		}
+
+		// Outside quotes
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			if has_tok {
+				append(&tokens, types.Data{kind = string, value = strings.clone(strings.to_string(cur), allocator)})
+				strings.builder_reset(&cur)
+				has_tok = false
+			}
+			i += 1
+			continue
+		}
+		if ch == '#' && !has_tok {
+			for i < len(cmd) && cmd[i] != '\n' {
+				i += 1
+			}
+			continue
+		}
+		if ch == '\'' {
+			in_single = true
+			has_tok = true
+			i += 1
+			continue
+		}
+		if ch == '"' {
+			in_double = true
+			has_tok = true
+			i += 1
+			continue
+		}
+		if ch == '\\' {
+			if i + 1 >= len(cmd) {
+				return nil, "Trailing backslash escape in command string", false
+			}
+			nxt := cmd[i + 1]
+			if nxt == '\n' {
+				i += 2
+				continue
+			}
+			has_tok = true
+			strings.write_byte(&cur, nxt)
+			i += 2
+			continue
+		}
+		has_tok = true
+		strings.write_byte(&cur, ch)
+		i += 1
+	}
+
+	if in_single {
+		return nil, "Unterminated single quote in command string", false
+	}
+	if in_double {
+		return nil, "Unterminated double quote in command string", false
+	}
+	if has_tok {
+		append(&tokens, types.Data{kind = string, value = strings.clone(strings.to_string(cur), allocator)})
+	}
+	return tokens[:], "", true
+}
+
 handle_process_module_invoke :: proc(
 	vm: ^VM,
 	method_name: string,
@@ -454,6 +596,34 @@ handle_process_module_invoke :: proc(
 		_ = pop(vm, allocator)
 		push(vm, types.Data{kind = string, value = "Process"})
 		return false
+	}
+
+	// Pure comptime-safe shell escaping & splitting helpers
+	if arity == 1 && (method_name == "quote" || method_name == "quoteArgs" || method_name == "splitCmd") {
+		arg0 := pop(vm, allocator)
+		_ = pop(vm, allocator)
+		switch method_name {
+		case "quote":
+			push(vm, types.Data{kind = string, value = shell_quote_arg(utils.to_string(arg0.value), allocator)})
+			return false
+		case "quoteArgs":
+			seq := extract_seq_slice(vm, arg0, allocator)
+			b := strings.builder_make(allocator)
+			for el, idx in seq {
+				if idx > 0 do strings.write_byte(&b, ' ')
+				strings.write_string(&b, shell_quote_arg(format_data(vm, el, allocator), allocator))
+			}
+			push(vm, types.Data{kind = string, value = strings.to_string(b)})
+			return false
+		case "splitCmd":
+			parts, serr, ok_s := shell_split_command(utils.to_string(arg0.value), allocator)
+			if !ok_s {
+				push(vm, alloc_err_variant(vm, types.Data{kind = string, value = serr}))
+			} else {
+				push(vm, alloc_ok_variant(vm, make_list_from_slice(vm, parts)))
+			}
+			return false
+		}
 	}
 
 	if vm.comptime_mode {

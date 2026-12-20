@@ -99,6 +99,8 @@ NetSocketKind :: enum u8 {
 	TcpListener,
 	UdpSocket,
 	TlsStream,
+	UnixStream,
+	UnixListener,
 }
 
 NetSocket :: struct {
@@ -120,6 +122,7 @@ ConcurrentKind :: enum u8 {
 	Channel,
 	Mutex,
 	AtomicInt,
+	HttpServer,
 }
 
 ConcurrentHandle :: struct {

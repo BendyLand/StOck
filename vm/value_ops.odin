@@ -896,26 +896,37 @@ format_data_into_visited :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, 
 			strings.write_string(b, "<iterator>")
 			return
 		case ^heap.NetSocket:
-			label := "TcpStream"
-			switch x.kind {
-			case .TcpStream:   label = "TcpStream"
-			case .TcpListener: label = "TcpListener"
-			case .UdpSocket:   label = "UdpSocket"
-			case .TlsStream:   label = "TcpStream(TLS)"
-			}
 			state_s := "closed" if x.closed else "open"
-			fmt.sbprintf(b, "%s(%s:%d, %s)", label, x.local_addr, x.local_port, state_s)
-			return
+			switch x.kind {
+			case .UnixStream:
+				fmt.sbprintf(b, "UnixStream(%s, %s)", x.local_addr, state_s)
+				return
+			case .UnixListener:
+				fmt.sbprintf(b, "UnixListener(%s, %s)", x.local_addr, state_s)
+				return
+			case .TcpStream, .TcpListener, .UdpSocket, .TlsStream:
+				label := "TcpStream"
+				switch x.kind {
+				case .TcpStream:   label = "TcpStream"
+				case .TcpListener: label = "TcpListener"
+				case .UdpSocket:   label = "UdpSocket"
+				case .TlsStream:   label = "TcpStream(TLS)"
+				case .UnixStream, .UnixListener:
+				}
+				fmt.sbprintf(b, "%s(%s:%d, %s)", label, x.local_addr, x.local_port, state_s)
+				return
+			}
 		case ^heap.ConcurrentHandle:
 			if x.format_fn != nil && x.ptr != nil {
 				x.format_fn(x.ptr, b)
 				return
 			}
 			switch x.kind {
-			case .Future:    strings.write_string(b, "Future(...)")
-			case .Channel:   strings.write_string(b, "Channel(...)")
-			case .Mutex:     strings.write_string(b, "Mutex")
-			case .AtomicInt: strings.write_string(b, "AtomicInt(...)")
+			case .Future:     strings.write_string(b, "Future(...)")
+			case .Channel:    strings.write_string(b, "Channel(...)")
+			case .Mutex:      strings.write_string(b, "Mutex")
+			case .AtomicInt:  strings.write_string(b, "AtomicInt(...)")
+			case .HttpServer: strings.write_string(b, "HttpServer(...)")
 			}
 			return
 		case ^heap.FfiHandle:

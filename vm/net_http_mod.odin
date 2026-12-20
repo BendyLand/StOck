@@ -168,7 +168,29 @@ net_socket_cleanup :: proc(ns: ^heap.NetSocket) {
 			net.close(net.UDP_Socket(net.Socket(ns.sock_fd)))
 			ns.sock_fd = 0
 		}
+	case .UnixStream, .UnixListener:
+		if ns.sock_fd != 0 {
+			os_unix_close(ns.sock_fd)
+			ns.sock_fd = 0
+		}
 	}
+}
+
+alloc_unix_socket_obj :: proc(
+	vm: ^VM,
+	kind: heap.NetSocketKind,
+	sock_fd: i64,
+	sock_path: string,
+) -> (^heap.NetSocket, types.Data) {
+	ns := new(heap.NetSocket)
+	ns.kind = kind
+	ns.closed = false
+	ns.sock_fd = sock_fd
+	ns.cleanup_fn = net_socket_cleanup
+	ns.local_addr = strings.clone(sock_path, context.allocator)
+	ns.peer_addr = strings.clone(sock_path, context.allocator)
+	id := alloc_heap_obj(vm, ns)
+	return ns, types.data(types.ref(id), nil)
 }
 
 alloc_net_socket_obj :: proc(
@@ -413,6 +435,13 @@ net_stream_write_all :: proc(vm: ^VM, ns: ^heap.NetSocket, data: []u8, allocator
 		}
 		return written, types.Data{}, true
 	}
+	if ns.kind == .UnixStream {
+		n, ekind, emsg, ok := os_unix_send(ns.sock_fd, data)
+		if !ok {
+			return n, make_net_error(vm, ekind, fmt.aprintf("UnixStream.write: %s", emsg, allocator = allocator), allocator), false
+		}
+		return n, types.Data{}, true
+	}
 	sock := net.TCP_Socket(net.Socket(ns.sock_fd))
 	n, serr := net.send_tcp(sock, data)
 	if serr != nil {
@@ -437,6 +466,13 @@ net_stream_recv_once :: proc(vm: ^VM, ns: ^heap.NetSocket, dst: []u8, allocator:
 		}
 		if terr != nil {
 			return n, map_odin_tls_error(vm, terr, "TcpStream.read", allocator), false
+		}
+		return n, types.Data{}, true
+	}
+	if ns.kind == .UnixStream {
+		n, ekind, emsg, ok := os_unix_recv(ns.sock_fd, dst)
+		if !ok {
+			return n, make_net_error(vm, ekind, fmt.aprintf("UnixStream.read: %s", emsg, allocator = allocator), allocator), false
 		}
 		return n, types.Data{}, true
 	}
@@ -746,6 +782,34 @@ handle_net_module_invoke :: proc(
 		return false
 	}
 
+	// Unix Domain Socket Connect (`Net.connectUnix(path, timeoutMs = 0)`)
+	if (method_name == "connectUnix" || method_name == "dialUnix") && (arity == 1 || arity == 2) {
+		sock_path := utils.to_string(args[0].value)
+		timeout_ms := int(utils.to_int(args[1].value)) if arity == 2 else 0
+		ufd, ekind, emsg, ok_u := os_unix_connect(sock_path, timeout_ms)
+		if !ok_u {
+			push(vm, alloc_err_variant(vm, make_net_error(vm, ekind, fmt.aprintf("%s: %s", sock_path, emsg, allocator = allocator), allocator)))
+			return false
+		}
+		_, sref := alloc_unix_socket_obj(vm, .UnixStream, ufd, sock_path)
+		push(vm, alloc_ok_variant(vm, sref))
+		return false
+	}
+
+	// Unix Domain Socket Listener (`Net.listenUnix(path)`)
+	if method_name == "listenUnix" && (arity == 1 || arity == 2) {
+		sock_path := utils.to_string(args[0].value)
+		backlog := int(utils.to_int(args[1].value)) if arity == 2 else 128
+		lfd, ekind, emsg, ok_u := os_unix_listen(sock_path, backlog)
+		if !ok_u {
+			push(vm, alloc_err_variant(vm, make_net_error(vm, ekind, fmt.aprintf("%s: %s", sock_path, emsg, allocator = allocator), allocator)))
+			return false
+		}
+		_, lref := alloc_unix_socket_obj(vm, .UnixListener, lfd, sock_path)
+		push(vm, alloc_ok_variant(vm, lref))
+		return false
+	}
+
 	fmt.eprintfln("Unknown Net method: %s/%d", method_name, arity)
 	vm_fatal_exit(vm)
 }
@@ -762,13 +826,21 @@ eval_net_socket_property :: proc(
 		return types.data(ns.closed, nil), true
 	case "isTls":
 		return types.data(ns.kind == .TlsStream, nil), true
+	case "path":
+		return types.Data{kind = string, value = strings.clone(ns.local_addr, allocator)}, true
 	case "localAddr":
+		if ns.kind == .UnixStream || ns.kind == .UnixListener {
+			return types.Data{kind = string, value = strings.clone(ns.local_addr, allocator)}, true
+		}
 		return types.Data{kind = string, value = fmt.aprintf("%s:%d", ns.local_addr, ns.local_port, allocator = allocator)}, true
 	case "localHost":
 		return types.Data{kind = string, value = strings.clone(ns.local_addr, allocator)}, true
 	case "localPort":
 		return types.data(i64(ns.local_port), nil), true
 	case "peerAddr", "remoteAddr":
+		if ns.kind == .UnixStream || ns.kind == .UnixListener {
+			return types.Data{kind = string, value = strings.clone(ns.peer_addr, allocator)}, true
+		}
 		return types.Data{kind = string, value = fmt.aprintf("%s:%d", ns.peer_addr, ns.peer_port, allocator = allocator)}, true
 	case "peerHost", "remoteHost":
 		return types.Data{kind = string, value = strings.clone(ns.peer_addr, allocator)}, true
@@ -816,11 +888,30 @@ handle_net_socket_invoke :: proc(
 					push(vm, alloc_err_variant(vm, map_odin_net_error(vm, serr, "shutdownWrite", allocator)))
 					return false
 				}
+			} else if ns.kind == .UnixStream {
+				if ekind, emsg, ok_s := os_unix_shutdown_write(ns.sock_fd); !ok_s {
+					push(vm, alloc_err_variant(vm, make_net_error(vm, ekind, fmt.aprintf("shutdownWrite: %s", emsg, allocator = allocator), allocator)))
+					return false
+				}
 			}
 			push(vm, alloc_ok_variant(vm, types.data(nil, nil)))
 			return false
 		case "accept":
-			assert_msg(ns.kind == .TcpListener, "accept() is only valid on a TcpListener", vm, allocator)
+			if ns.kind == .UnixListener {
+				if ns.closed {
+					push(vm, alloc_err_variant(vm, make_net_error(vm, "Closed", "UnixListener is closed", allocator)))
+					return false
+				}
+				cfd, ekind, emsg, ok_a := os_unix_accept(ns.sock_fd)
+				if !ok_a {
+					push(vm, alloc_err_variant(vm, make_net_error(vm, ekind, fmt.aprintf("UnixListener.accept: %s", emsg, allocator = allocator), allocator)))
+					return false
+				}
+				_, cref := alloc_unix_socket_obj(vm, .UnixStream, cfd, ns.local_addr)
+				push(vm, alloc_ok_variant(vm, cref))
+				return false
+			}
+			assert_msg(ns.kind == .TcpListener, "accept() is only valid on a TcpListener or UnixListener", vm, allocator)
 			if ns.closed {
 				push(vm, alloc_err_variant(vm, make_net_error(vm, "Closed", "TcpListener is closed", allocator)))
 				return false
@@ -959,6 +1050,14 @@ handle_net_socket_invoke :: proc(
 				return false
 			}
 			ms := max(0, utils.to_int(args[0].value))
+			if ns.kind == .UnixStream || ns.kind == .UnixListener {
+				if ekind, emsg, ok_t := os_unix_set_timeout_ms(ns.sock_fd, ms); !ok_t {
+					push(vm, alloc_err_variant(vm, make_net_error(vm, ekind, fmt.aprintf("setTimeoutMs: %s", emsg, allocator = allocator), allocator)))
+					return false
+				}
+				push(vm, alloc_ok_variant(vm, types.data(nil, nil)))
+				return false
+			}
 			dur := time.Duration(ms) * time.Millisecond
 			any_s: net.Any_Socket = net.UDP_Socket(net.Socket(ns.sock_fd)) if ns.kind == .UdpSocket else net.TCP_Socket(net.Socket(ns.sock_fd))
 			if oerr := net.set_option(any_s, .Receive_Timeout, dur); oerr != nil {
@@ -1148,6 +1247,7 @@ perform_http_request :: proc(
 		has_conn := false
 		has_ct := false
 		has_cl := false
+		has_ae := false
 
 		if headers_arg.kind == types.ref {
 			if hm, is_hm := heap_at(vm, i64(headers_arg.value.(types.ref))).(^heap.Map); is_hm {
@@ -1160,6 +1260,7 @@ perform_http_request :: proc(
 					if strings.equal_fold(hk, "connection") do has_conn = true
 					if strings.equal_fold(hk, "content-type") do has_ct = true
 					if strings.equal_fold(hk, "content-length") do has_cl = true
+					if strings.equal_fold(hk, "accept-encoding") do has_ae = true
 					fmt.sbprintf(&req_b, "%s: %s\r\n", hk, hv)
 				}
 			}
@@ -1171,6 +1272,9 @@ perform_http_request :: proc(
 		}
 		if !has_ua {
 			strings.write_string(&req_b, "User-Agent: StOck/1.0\r\n")
+		}
+		if !has_ae {
+			strings.write_string(&req_b, "Accept-Encoding: gzip, deflate\r\n")
 		}
 		if !has_conn {
 			strings.write_string(&req_b, "Connection: close\r\n")
@@ -1229,6 +1333,7 @@ perform_http_request :: proc(
 		content_length := -1
 		is_chunked := false
 		location_hdr := ""
+		content_encoding_hdr := ""
 
 		for {
 			hline, has_hl, herr, ok_hl := net_stream_read_line(vm, ns, allocator)
@@ -1260,6 +1365,8 @@ perform_http_request :: proc(
 				is_chunked = true
 			} else if hk_low == "location" {
 				location_hdr = hv
+			} else if hk_low == "content-encoding" {
+				content_encoding_hdr = hv
 			}
 		}
 
@@ -1279,6 +1386,27 @@ perform_http_request :: proc(
 				gc_restore_roots(vm, rm)
 				net_socket_cleanup(ns)
 				return types.Data{}, berr, false
+			}
+			// Transparent `Content-Encoding: gzip` / `deflate` decompression
+			if len(resp_body) > 0 && len(content_encoding_hdr) > 0 {
+				ce_low := strings.to_lower(strings.trim_space(content_encoding_hdr), allocator)
+				if ce_low == "gzip" || ce_low == "x-gzip" {
+					dec_b, derr, ok_dec := decompress_gzip_raw(resp_body, allocator)
+					if !ok_dec {
+						gc_restore_roots(vm, rm)
+						net_socket_cleanup(ns)
+						return types.Data{}, make_net_error(vm, "ProtocolError", derr, allocator), false
+					}
+					resp_body = dec_b
+				} else if ce_low == "deflate" {
+					dec_b, derr, ok_dec := decompress_zlib_or_deflate_raw(resp_body, allocator)
+					if !ok_dec {
+						gc_restore_roots(vm, rm)
+						net_socket_cleanup(ns)
+						return types.Data{}, make_net_error(vm, "ProtocolError", derr, allocator), false
+					}
+					resp_body = dec_b
+				}
 			}
 		}
 		net_socket_cleanup(ns)

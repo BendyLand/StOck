@@ -157,13 +157,14 @@ Most everyday types and modules (`println`, `String`, `List`, `Map`, `Set`, `Opt
 | Area | Modules & Types | Highlights |
 | --- | --- | --- |
 | **Core & Errors** | Prelude, `Option[T]`, `Result[T, E]`, `IoError`, `NetError` | `println`, `printf`, `readLine` (`Option[String]`), `?` early-return, monadic `for ... yield` |
-| **Text, Bytes & Regex** | `String`, `Char`, `StringBuilder`, `Bytes`, `Regex`, `ULong` | UTF-8 helpers, `u64` `ULong` (`0xFFuL`), `f32`/`f64`/`u64` endian binary I/O, capture groups |
-| **Data & Encodings** | `Json`, `Csv`, `Toml`, `Base64`, `Url` (`ParsedUrl`) | RFC 8259 JSON ADT & typed `Json.decode[T]`, RFC 4180 CSV, TOML v1.0, Base64, and URL query codecs |
-| **Networking & HTTP** | `Net`, `TcpStream`, `TcpListener`, `UdpSocket`, `Http`, `HttpResponse` | DNS, TCP client/server, pure-Odin TLS 1.3 (`connectTls`), UDP sockets, and HTTP/1.1 + HTTPS client |
-| **Concurrency, Poll & Signals** | `Task`, `Future[T]`, `Channel[T]`, `Poll`, `Mutex`, `AtomicInt`, `Signal` | Multi-core worker-VM `Task.spawn` / `Task.parMap`, bounded/rendezvous MPMC `Channel` + `select`, non-blocking pipe/socket `Poll`, and async-signal-safe OS `Signal` trapping |
-| **Collections & Streams** | `List`, `Array`, `ArrayBuffer`, `Deque`, `PriorityQueue`, `Map`, `MutableMap`, `Set`, `MutableSet`, `Iterator`, `Ordering` | Immutable & mutable collections, lazy `O(1)`-memory `Iterator`/`View`, `a -> b`, `++`, `|>`, `Ordering.by` |
-| **Files, CLI, OS & Time** | `Path`, `Fs`, `File`, `Cli`/`Args`, `StdIn`/`StdOut`/`Console`, `Sys`, `Process`, `Time`, `DateTime`, `Duration` | Declarative `Cli.spec` arg parser, file I/O, deadlock-free `ChildProcess.communicate` & `Sys.onSignal`, `Duration` & `DateTime` calendar math |
-| **Crypto, FFI, Math & Testing** | `Crypto`, `Ffi` (`DynLib`, `FfiFn`, `CPtr`), `Math`, `@test`, `Assert` (`std.test`) | OS CSPRNG, SHA-2/SHA-3/BLAKE2b/BLAKE3/HMAC/CRC32, cross-platform C `dlopen`/`dlsym` FFI bindings, math intrinsics, and `@test` unit test suites |
+| **Text, Bytes & Regex** | `String`, `Char`, `StringBuilder`, `Bytes`, `Regex`, `ULong` | UTF-8 helpers, `0o755` octal & `u64` `ULong` (`0xFFuL`) literals, `f32`/`f64`/`u64` endian binary I/O, capture groups |
+| **Data & Encodings** | `Json`, `Csv`, `Toml`, `Base64`, `Url` (`ParsedUrl`) | RFC 8259 JSON ADT & symmetric typed `Json.encode` / `Json.decode[T]`, TOML v1.0 & typed `Toml.encode` / `Toml.decode[T]`, RFC 4180 CSV, Base64, and URL codecs |
+| **Compression & Archives** | `Gzip`, `Zlib`, `Deflate`, `Tar` (`TarEntry`), `Zip` (`ZipEntry`) | Zero-dependency RFC 1951 DEFLATE / Zlib / Gzip (runtime & `comptime`), USTAR/PAX `.tar`/`.tar.gz` & PKZIP `.zip` creation, directory packing, and traversal-safe extraction |
+| **Networking & HTTP** | `Net`, `TcpStream`, `TcpListener`, `UdpSocket`, `UnixStream`, `UnixListener`, `Http`, `HttpRequest`, `HttpResponse`, `HttpServer` | DNS, TCP, pure-Odin TLS 1.3 (`connectTls`), UDP, Unix domain sockets (`connectUnix`/`listenUnix`), HTTP/1.1 + HTTPS client (with transparent `gzip`/`deflate` decoding), and local HTTP/1.1 server (`Http.serve` / `serveOnce` / `serveAsync`) |
+| **Concurrency, Poll & Signals** | `Task`, `Future[T]`, `Channel[T]`, `Poll`, `Mutex`, `AtomicInt`, `Signal` | Multi-core worker-VM `Task.spawn` / `Task.parMap`, bounded/rendezvous MPMC `Channel` + `select`, non-blocking pipe/TCP/UDP/Unix-socket `Poll`, and async-signal-safe OS `Signal` trapping |
+| **Collections & Streams** | `List`, `Array`, `ArrayBuffer`, `Deque`, `PriorityQueue`, `Map`, `MutableMap`, `Set`, `MutableSet`, `Iterator`, `View`, `Ordering` | Immutable & mutable collections, lazy `O(1)`-memory `Iterator`/`View`, `a -> b`, `++`, `|>`, `Ordering.by` |
+| **Files, CLI, OS & Time** | `Path`, `Fs`, `File`, `Cli`/`Args`, `StdIn`/`StdOut`/`Console`, `Sys`, `Process`, `Time`, `DateTime`, `Duration` | Declarative `Cli.spec` arg parser, file I/O & `Fs.chmod`, TTY detection (`Console.isTty`, `termSize`, `readPassword`, `styledAuto`), shell quoting (`Process.quote`/`splitCmd`), `ChildProcess.communicate`, `Duration` & `DateTime` math |
+| **Crypto, FFI, Math & Testing** | `Crypto`, `Ffi` (`DynLib`, `FfiFn`, `CPtr`), `Math`, `@test`, `Assert` (`std.test`) | OS CSPRNG, `uuidV4`/`uuidV7`, SHA-2/SHA-3/BLAKE2b/BLAKE3/HMAC/CRC32, XChaCha20-Poly1305 & AES-256-GCM AEAD (`Crypto.encrypt`/`decrypt`), C `dlopen`/`dlsym` FFI, `Math.shuffle`/`sample`, and `@test` suites |
 
 ---
 
@@ -243,13 +244,13 @@ For contributors or anyone curious about how StOck works internally:
 ├── instructions/      # Bytecode label resolver, disassembler, .star archives & `STKBUNDL` trailer
 ├── types/ & heap/     # Tagged runtime values & heap/constant-pool/concurrent/FFI object schemas
 ├── utils/             # Arena helpers & pure cross-platform lexical path utilities
-├── vm/                # Stack VM execution, mark-and-sweep GC & 20+ domain-split stdlib modules
+├── vm/                # Stack VM execution, mark-and-sweep GC & 28 built-in std.* domain modules
 ├── repl/              # Raw-mode interactive REPL (Tab completion, ~/.stock_history, :type/:doc/:disasm/:load)
 ├── testrunner/        # Discovery & execution runner for `stock test` (@test suites)
 ├── lsp/               # Native JSON-RPC 2.0 Language Server (diagnostics, hover, rename, symbols, fmt)
 ├── editors/           # First-party Tree-sitter grammar & Helix editor queries
-├── examples/          # Example programs, multi-file packages, error showcases & logscope.st
-├── tests/             # Odin unit suites (63 tests across 7 packages) & 22 StOck (.st / .star) suites (112 @test cases)
+├── examples/          # Example programs, multi-file packages, error showcases, logscope.st & shipctl.st
+├── tests/             # Odin unit suites (63 tests across 7 packages) & 24 StOck (.st / .star) suites (120 @test cases)
 └── docs/              # Beginner Markdown guides & offline HTML docs (docs/index.html)
 ```
 
@@ -259,7 +260,7 @@ For contributors or anyone curious about how StOck works internally:
 # Debug or optimized build
 odin build . -o:speed -out:stock
 
-# 1. Run all 22 StOck language & stdlib suites (.st source + .star archive round-trip)
+# 1. Run all 24 StOck language & stdlib suites (.st source + .star archive round-trip)
 ./run_tests.sh
 
 # 2. Run Odin compiler, serializer, formatter, REPL, LSP, and VM suites with leak/bad-free detection

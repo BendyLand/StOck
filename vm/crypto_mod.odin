@@ -1,6 +1,8 @@
 package vm
 
 import "core:crypto"
+import "core:crypto/aes"
+import "core:crypto/chacha20poly1305"
 import crypto_hash "core:crypto/hash"
 import "core:crypto/hmac"
 import "core:fmt"
@@ -8,6 +10,8 @@ import "core:hash"
 import "core:math/bits"
 import "core:mem"
 import "core:strings"
+import "core:time"
+import "core:unicode/utf8"
 
 import "../heap"
 import "../types"
@@ -294,12 +298,20 @@ handle_crypto_module_get_member :: proc(vm: ^VM, member: string, allocator: mem.
 		push(vm, types.Data{kind = string, value = "Crypto"})
 		return false
 	}
-	if member == "randomUuid" {
+	if member == "randomUuid" || member == "uuid4" || member == "uuidV4" {
 		if vm.comptime_mode {
 			vm.comptime_aborted = true
 			return false
 		}
 		push(vm, types.Data{kind = string, value = generate_uuid_v4(allocator)})
+		return false
+	}
+	if member == "uuid7" || member == "uuidV7" {
+		if vm.comptime_mode {
+			vm.comptime_aborted = true
+			return false
+		}
+		push(vm, types.Data{kind = string, value = generate_uuid_v7(allocator)})
 		return false
 	}
 	fmt.eprintfln("Unknown Crypto member '%s'", member)
@@ -310,7 +322,7 @@ generate_uuid_v4 :: proc(allocator: mem.Allocator) -> string {
 	raw: [16]u8
 	crypto.rand_bytes(raw[:])
 	raw[6] = (raw[6] & 0x0F) | 0x40 // version 4
-	raw[8] = (raw[8] & 0x3F) | 0x80 // RFC 4122 variant
+	raw[8] = (raw[8] & 0x3F) | 0x80 // RFC 9562 variant
 	return fmt.aprintf(
 		"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
 		raw[0], raw[1], raw[2], raw[3],
@@ -320,6 +332,131 @@ generate_uuid_v4 :: proc(allocator: mem.Allocator) -> string {
 		raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
 		allocator = allocator,
 	)
+}
+
+generate_uuid_v7 :: proc(allocator: mem.Allocator) -> string {
+	raw: [16]u8
+	unix_ms := u64(max(i64(0), time.now()._nsec / 1_000_000))
+	raw[0] = u8((unix_ms >> 40) & 0xFF)
+	raw[1] = u8((unix_ms >> 32) & 0xFF)
+	raw[2] = u8((unix_ms >> 24) & 0xFF)
+	raw[3] = u8((unix_ms >> 16) & 0xFF)
+	raw[4] = u8((unix_ms >> 8) & 0xFF)
+	raw[5] = u8(unix_ms & 0xFF)
+	crypto.rand_bytes(raw[6:16])
+	raw[6] = (raw[6] & 0x0F) | 0x70 // version 7
+	raw[8] = (raw[8] & 0x3F) | 0x80 // RFC 9562 variant
+	return fmt.aprintf(
+		"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		raw[0], raw[1], raw[2], raw[3],
+		raw[4], raw[5],
+		raw[6], raw[7],
+		raw[8], raw[9],
+		raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
+		allocator = allocator,
+	)
+}
+
+@(private = "file")
+aead_seal_chacha_internal :: proc(
+	is_xchacha: bool,
+	key, nonce, plaintext, aad: []u8,
+	allocator: mem.Allocator,
+) -> ([]u8, string, bool) {
+	want_nonce := chacha20poly1305.XIV_SIZE if is_xchacha else chacha20poly1305.IV_SIZE
+	alg_name := "XChaCha20-Poly1305" if is_xchacha else "ChaCha20-Poly1305"
+	if len(key) != chacha20poly1305.KEY_SIZE {
+		return nil, fmt.aprintf("%s requires a 32-byte key, got %d bytes", alg_name, len(key), allocator = allocator), false
+	}
+	if len(nonce) != want_nonce {
+		return nil, fmt.aprintf("%s requires a %d-byte nonce, got %d bytes", alg_name, want_nonce, len(nonce), allocator = allocator), false
+	}
+	out := make([]u8, len(plaintext) + chacha20poly1305.TAG_SIZE, allocator)
+	ctx: chacha20poly1305.Context
+	if is_xchacha {
+		chacha20poly1305.init_xchacha(&ctx, key)
+	} else {
+		chacha20poly1305.init(&ctx, key)
+	}
+	defer chacha20poly1305.reset(&ctx)
+	chacha20poly1305.seal(&ctx, out[:len(plaintext)], out[len(plaintext):], nonce, aad, plaintext)
+	return out, "", true
+}
+
+@(private = "file")
+aead_open_chacha_internal :: proc(
+	is_xchacha: bool,
+	key, nonce, ct_with_tag, aad: []u8,
+	allocator: mem.Allocator,
+) -> ([]u8, string, bool) {
+	want_nonce := chacha20poly1305.XIV_SIZE if is_xchacha else chacha20poly1305.IV_SIZE
+	alg_name := "XChaCha20-Poly1305" if is_xchacha else "ChaCha20-Poly1305"
+	if len(key) != chacha20poly1305.KEY_SIZE {
+		return nil, fmt.aprintf("%s requires a 32-byte key, got %d bytes", alg_name, len(key), allocator = allocator), false
+	}
+	if len(nonce) != want_nonce {
+		return nil, fmt.aprintf("%s requires a %d-byte nonce, got %d bytes", alg_name, want_nonce, len(nonce), allocator = allocator), false
+	}
+	if len(ct_with_tag) < chacha20poly1305.TAG_SIZE {
+		return nil, fmt.aprintf("%s ciphertext too short (missing 16-byte authentication tag)", alg_name, allocator = allocator), false
+	}
+	ct_len := len(ct_with_tag) - chacha20poly1305.TAG_SIZE
+	out := make([]u8, ct_len, allocator)
+	ctx: chacha20poly1305.Context
+	if is_xchacha {
+		chacha20poly1305.init_xchacha(&ctx, key)
+	} else {
+		chacha20poly1305.init(&ctx, key)
+	}
+	defer chacha20poly1305.reset(&ctx)
+	if !chacha20poly1305.open(&ctx, out, nonce, aad, ct_with_tag[:ct_len], ct_with_tag[ct_len:]) {
+		return nil, fmt.aprintf("%s authentication failed (invalid key, nonce, AAD, or tampered ciphertext)", alg_name, allocator = allocator), false
+	}
+	return out, "", true
+}
+
+@(private = "file")
+aead_seal_aes256_gcm_internal :: proc(
+	key, nonce, plaintext, aad: []u8,
+	allocator: mem.Allocator,
+) -> ([]u8, string, bool) {
+	if len(key) != 32 {
+		return nil, fmt.aprintf("AES-256-GCM requires a 32-byte key, got %d bytes", len(key), allocator = allocator), false
+	}
+	if len(nonce) != aes.GCM_IV_SIZE {
+		return nil, fmt.aprintf("AES-256-GCM requires a 12-byte nonce, got %d bytes", len(nonce), allocator = allocator), false
+	}
+	out := make([]u8, len(plaintext) + aes.GCM_TAG_SIZE, allocator)
+	ctx: aes.Context_GCM
+	aes.init_gcm(&ctx, key)
+	defer aes.reset_gcm(&ctx)
+	aes.seal_gcm(&ctx, out[:len(plaintext)], out[len(plaintext):], nonce, aad, plaintext)
+	return out, "", true
+}
+
+@(private = "file")
+aead_open_aes256_gcm_internal :: proc(
+	key, nonce, ct_with_tag, aad: []u8,
+	allocator: mem.Allocator,
+) -> ([]u8, string, bool) {
+	if len(key) != 32 {
+		return nil, fmt.aprintf("AES-256-GCM requires a 32-byte key, got %d bytes", len(key), allocator = allocator), false
+	}
+	if len(nonce) != aes.GCM_IV_SIZE {
+		return nil, fmt.aprintf("AES-256-GCM requires a 12-byte nonce, got %d bytes", len(nonce), allocator = allocator), false
+	}
+	if len(ct_with_tag) < aes.GCM_TAG_SIZE {
+		return nil, "AES-256-GCM ciphertext too short (missing 16-byte authentication tag)", false
+	}
+	ct_len := len(ct_with_tag) - aes.GCM_TAG_SIZE
+	out := make([]u8, ct_len, allocator)
+	ctx: aes.Context_GCM
+	aes.init_gcm(&ctx, key)
+	defer aes.reset_gcm(&ctx)
+	if !aes.open_gcm(&ctx, out, nonce, aad, ct_with_tag[:ct_len], ct_with_tag[ct_len:]) {
+		return nil, "AES-256-GCM authentication failed (invalid key, nonce, AAD, or tampered ciphertext)", false
+	}
+	return out, "", true
 }
 
 handle_crypto_module_invoke :: proc(
@@ -588,6 +725,103 @@ handle_crypto_module_invoke :: proc(
 			push(vm, alloc_ok_variant(vm, make_bytes_from_slice(vm, tag_slice)))
 		} else {
 			push(vm, alloc_ok_variant(vm, types.Data{kind = string, value = encode_bytes_hex(tag_slice, allocator)}))
+		}
+		return false
+	}
+
+	// High-level XChaCha20-Poly1305 AEAD envelope (`nonce[24] || ciphertext || tag[16]`)
+	if method_name == "encrypt" && (arity == 2 || arity == 3) {
+		if vm.comptime_mode {
+			vm.comptime_aborted = true
+			return false
+		}
+		key := extract_bytes_or_string_view(vm, args[0], "Crypto.encrypt key", allocator)
+		pt := extract_bytes_or_string_view(vm, args[1], "Crypto.encrypt plaintext", allocator)
+		aad: []u8 = extract_bytes_or_string_view(vm, args[2], "Crypto.encrypt aad", allocator) if arity == 3 else nil
+		if vm.test_failed do return false
+		if len(key) != chacha20poly1305.KEY_SIZE {
+			push(vm, alloc_err_variant(vm, types.Data{kind = string, value = fmt.aprintf("Crypto.encrypt requires a 32-byte key, got %d bytes", len(key), allocator = allocator)}))
+			return false
+		}
+		envelope := make([]u8, chacha20poly1305.XIV_SIZE + len(pt) + chacha20poly1305.TAG_SIZE, allocator)
+		nonce := envelope[:chacha20poly1305.XIV_SIZE]
+		crypto.rand_bytes(nonce)
+		ctx: chacha20poly1305.Context
+		chacha20poly1305.init_xchacha(&ctx, key)
+		defer chacha20poly1305.reset(&ctx)
+		ct_dst := envelope[chacha20poly1305.XIV_SIZE : chacha20poly1305.XIV_SIZE + len(pt)]
+		tag_dst := envelope[chacha20poly1305.XIV_SIZE + len(pt):]
+		chacha20poly1305.seal(&ctx, ct_dst, tag_dst, nonce, aad, pt)
+		push(vm, alloc_ok_variant(vm, make_bytes_from_slice(vm, envelope)))
+		return false
+	}
+
+	if (method_name == "decrypt" || method_name == "decryptString") && (arity == 2 || arity == 3) {
+		key := extract_bytes_or_string_view(vm, args[0], "Crypto.decrypt key", allocator)
+		envelope := extract_bytes_or_string_view(vm, args[1], "Crypto.decrypt payload", allocator)
+		aad: []u8 = extract_bytes_or_string_view(vm, args[2], "Crypto.decrypt aad", allocator) if arity == 3 else nil
+		if vm.test_failed do return false
+		if len(envelope) < chacha20poly1305.XIV_SIZE + chacha20poly1305.TAG_SIZE {
+			push(vm, alloc_err_variant(vm, types.Data{kind = string, value = "Crypto.decrypt: payload too short (expected >= 40 bytes for 24B nonce + 16B tag)"}))
+			return false
+		}
+		pt, derr, ok_d := aead_open_chacha_internal(
+			true,
+			key,
+			envelope[:chacha20poly1305.XIV_SIZE],
+			envelope[chacha20poly1305.XIV_SIZE:],
+			aad,
+			allocator,
+		)
+		if !ok_d {
+			push(vm, alloc_err_variant(vm, types.Data{kind = string, value = derr}))
+			return false
+		}
+		if method_name == "decryptString" {
+			s := string(pt)
+			if !utf8.valid_string(s) {
+				push(vm, alloc_err_variant(vm, types.Data{kind = string, value = "Crypto.decryptString: decrypted plaintext is not valid UTF-8"}))
+				return false
+			}
+			push(vm, alloc_ok_variant(vm, types.Data{kind = string, value = strings.clone(s, allocator)}))
+			return false
+		}
+		push(vm, alloc_ok_variant(vm, make_bytes_from_slice(vm, pt)))
+		return false
+	}
+
+	// Deterministic explicit-nonce AEAD primitives (`xchacha20Poly1305Seal/Open`, `chacha20Poly1305Seal/Open`, `aes256GcmSeal/Open`)
+	if (arity == 3 || arity == 4) &&
+	   (method_name == "xchacha20Poly1305Seal" || method_name == "xchacha20Poly1305Open" ||
+	    method_name == "chacha20Poly1305Seal" || method_name == "chacha20Poly1305Open" ||
+	    method_name == "aes256GcmSeal" || method_name == "aes256GcmOpen") {
+		key := extract_bytes_or_string_view(vm, args[0], method_name, allocator)
+		nonce := extract_bytes_or_string_view(vm, args[1], method_name, allocator)
+		payload := extract_bytes_or_string_view(vm, args[2], method_name, allocator)
+		aad: []u8 = extract_bytes_or_string_view(vm, args[3], method_name, allocator) if arity == 4 else nil
+		if vm.test_failed do return false
+
+		out: []u8
+		aerr: string
+		ok_a: bool
+		switch method_name {
+		case "xchacha20Poly1305Seal":
+			out, aerr, ok_a = aead_seal_chacha_internal(true, key, nonce, payload, aad, allocator)
+		case "xchacha20Poly1305Open":
+			out, aerr, ok_a = aead_open_chacha_internal(true, key, nonce, payload, aad, allocator)
+		case "chacha20Poly1305Seal":
+			out, aerr, ok_a = aead_seal_chacha_internal(false, key, nonce, payload, aad, allocator)
+		case "chacha20Poly1305Open":
+			out, aerr, ok_a = aead_open_chacha_internal(false, key, nonce, payload, aad, allocator)
+		case "aes256GcmSeal":
+			out, aerr, ok_a = aead_seal_aes256_gcm_internal(key, nonce, payload, aad, allocator)
+		case "aes256GcmOpen":
+			out, aerr, ok_a = aead_open_aes256_gcm_internal(key, nonce, payload, aad, allocator)
+		}
+		if !ok_a {
+			push(vm, alloc_err_variant(vm, types.Data{kind = string, value = aerr}))
+		} else {
+			push(vm, alloc_ok_variant(vm, make_bytes_from_slice(vm, out)))
 		}
 		return false
 	}

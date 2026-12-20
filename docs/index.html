@@ -1583,7 +1583,7 @@ score += <span class="nu">10</span></code></pre>
 
           <h3>Core Built-In Types</h3>
           <ul>
-            <li><strong>Numbers:</strong> <code>Int</code> (e.g. <code>42</code>, <code>1_000_000</code>, <code>0xFF</code>, <code>0b1010</code>), <code>Long</code> (<code>9000000000L</code>), <code>ULong</code> (unsigned 64-bit <code>0uL</code>, <code>0xFFFF_FFFF_FFFF_FFFFuL</code>), <code>Double</code> (<code>3.14</code>, <code>2.5e-3</code>)</li>
+            <li><strong>Numbers:</strong> <code>Int</code> (e.g. <code>42</code>, <code>1_000_000</code>, <code>0xFF</code>, <code>0o755</code>, <code>0b1010</code>), <code>Long</code> (<code>9000000000L</code>), <code>ULong</code> (unsigned 64-bit <code>0uL</code>, <code>0xFFFF_FFFF_FFFF_FFFFuL</code>), <code>Double</code> (<code>3.14</code>, <code>2.5e-3</code>)</li>
             <li><strong>Booleans &amp; Text:</strong> <code>Boolean</code> (<code>true</code>, <code>false</code> with short-circuit <code>&amp;&amp;</code>, <code>||</code>, <code>!</code>), <code>Char</code> (<code>'A'</code>, <code>'\u0041'</code>), <code>String</code> (<code>"UTF-8 text"</code>)</li>
             <li><strong>No meaningful value:</strong> <code>Unit</code> (returned by side-effecting functions like <code>println</code>). Reserved keywords can be escaped as identifiers using backticks (<code>val `type` = "json"</code>).</li>
           </ul>
@@ -1981,7 +1981,7 @@ stock bundle app.st -o my_app</code></pre>
   <!-- ==================================================================== -->
   <script id="stock-api-json" type="application/json">
 {
-  "version": "0.1.6",
+  "version": "0.1.7",
   "lexer": {
     "keywords": ["package", "import", "using", "comptime", "class", "object", "enum", "case", "match", "def", "val", "var", "private", "new", "if", "then", "else", "while", "do", "for", "return", "true", "false", "Nil", "null", "sealed", "trait", "extends", "with", "override", "type", "yield", "break", "continue", "defer", "extension"],
     "operators": ["::", "@", "?", "=>", "<-", "->", "<:", "++", "**", "|>", "~>", "<->", "<+>", "<|>", "+", "-", "*", "/", "%", "+=", "-=", "*=", "/=", "%=", "&", "&=", "|", "|=", "^", "^=", "~", "<<", "<<=", ">>", ">>=", ">>>", ">>>=", "=", "==", "!=", "<", "<=", ">", ">=", "!", "&&", "||"]
@@ -3952,7 +3952,7 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "Set",
           "decl_head": "class Set[T] / object Set",
-          "summary": "Immutable structural hash set (also MutableSet[T] for in-place mutation)",
+          "summary": "Immutable structural hash set",
           "module_owner": "",
           "instance_type": "Set",
           "creation": {
@@ -3961,14 +3961,36 @@ stock bundle app.st -o my_app</code></pre>
           }
         },
         {
+          "name": "MutableSet",
+          "decl_head": "class MutableSet[T] / object MutableSet",
+          "summary": "In-place mutable structural hash set (+ add, remove, clear, toSet)",
+          "module_owner": "",
+          "instance_type": "MutableSet",
+          "creation": {
+            "kind": "direct_ctor",
+            "how_to_create": "MutableSet(e1, e2, ...) or MutableSet.empty()"
+          }
+        },
+        {
           "name": "Iterator",
           "decl_head": "class Iterator[T] / object Iterator",
-          "summary": "Lazy O(1)-memory streaming pipeline (alias: View)",
+          "summary": "Lazy O(1)-memory streaming pipeline",
           "module_owner": "Iterator",
           "instance_type": "Iterator",
           "creation": {
             "kind": "direct_ctor",
             "how_to_create": "Iterator(e1, e2, ...), Iterator.range(lo, hi), Iterator.iterate(seed, next), or seq.iterator"
+          }
+        },
+        {
+          "name": "View",
+          "decl_head": "class View[T] / object View",
+          "summary": "Alias for Iterator — lazy O(1)-memory streaming collection view",
+          "module_owner": "",
+          "instance_type": "",
+          "creation": {
+            "kind": "direct_ctor",
+            "how_to_create": "View(e1, e2, ...) or Iterator.range(lo, hi)"
           }
         },
         {
@@ -4215,14 +4237,14 @@ stock bundle app.st -o my_app</code></pre>
     {
       "name": "std.net",
       "slash_path": "std/net",
-      "description": "DNS resolution, TCP client/server streams & listeners, TLS 1.3 client streams, and UDP sockets returning NetError.",
+      "description": "DNS resolution, TCP client/server streams & listeners, TLS 1.3 client streams, UDP sockets, and Unix domain sockets returning NetError.",
       "default_alias": "net",
       "wildcard_owner": "Net",
       "items": [
         {
           "name": "Net",
           "decl_head": "object Net",
-          "summary": "DNS resolution, TCP client/server connections, TLS 1.3 encrypted streams, and UDP sockets",
+          "summary": "DNS resolution, TCP client/server connections, TLS 1.3 encrypted streams, UDP sockets, and Unix domain sockets",
           "module_owner": "Net",
           "instance_type": "",
           "creation": {
@@ -4264,6 +4286,28 @@ stock bundle app.st -o my_app</code></pre>
           }
         },
         {
+          "name": "UnixStream",
+          "decl_head": "class UnixStream",
+          "summary": "Connected local AF_UNIX SOCK_STREAM byte/line stream",
+          "module_owner": "",
+          "instance_type": "UnixStream",
+          "creation": {
+            "kind": "factory_method",
+            "how_to_create": "Net.connectUnix(path) or unixListener.accept()"
+          }
+        },
+        {
+          "name": "UnixListener",
+          "decl_head": "class UnixListener",
+          "summary": "Listening local AF_UNIX SOCK_STREAM server socket accepting UnixStream connections",
+          "module_owner": "",
+          "instance_type": "UnixListener",
+          "creation": {
+            "kind": "factory_method",
+            "how_to_create": "Net.listenUnix(path)"
+          }
+        },
+        {
           "name": "NetError",
           "decl_head": "enum NetError",
           "summary": "Typed network failure ADT (ConnectionRefused, TimedOut, DnsFailed, TlsFailed, ...)",
@@ -4279,14 +4323,14 @@ stock bundle app.st -o my_app</code></pre>
     {
       "name": "std.http",
       "slash_path": "std/http",
-      "description": "HTTP/1.1 & HTTPS client with chunked transfer decoding, redirects, JSON helpers, and HttpResponse.",
+      "description": "HTTP/1.1 & HTTPS client (with transparent gzip/deflate decoding) and local HTTP/1.1 server (Http, HttpRequest, HttpResponse, HttpServer).",
       "default_alias": "http",
       "wildcard_owner": "Http",
       "items": [
         {
           "name": "Http",
           "decl_head": "object Http",
-          "summary": "HTTP/1.1 & HTTPS client (get, post, postJson, put, putJson, patch, delete, head, request)",
+          "summary": "HTTP/1.1 & HTTPS client (with gzip/deflate decoding) and local HTTP/1.1 server (serve, serveOnce, serveListener, serveAsync)",
           "module_owner": "Http",
           "instance_type": "",
           "creation": {
@@ -4295,14 +4339,36 @@ stock bundle app.st -o my_app</code></pre>
           }
         },
         {
-          "name": "HttpResponse",
-          "decl_head": "case class HttpResponse",
-          "summary": "HTTP response status, headers, UTF-8/raw body, and .json() decoder",
+          "name": "HttpRequest",
+          "decl_head": "case class HttpRequest",
+          "summary": "Incoming HTTP/1.1 server request record (method, path, queryParams, headers, body, json)",
           "module_owner": "",
-          "instance_type": "HttpResponse",
+          "instance_type": "HttpRequest",
           "creation": {
             "kind": "factory_method",
-            "how_to_create": "Http.get(url), Http.post(url, body), or Http.request(method, url, ...)"
+            "how_to_create": "passed to handler callback in Http.serve(addr, fn), Http.serveOnce(addr, fn), or Http.serveAsync(addr, fn)"
+          }
+        },
+        {
+          "name": "HttpResponse",
+          "decl_head": "case class HttpResponse / object HttpResponse",
+          "summary": "HTTP response status, headers, body, .json() decoder, and server response builders (ok, text, html, json, status, withHeader)",
+          "module_owner": "HttpResponse",
+          "instance_type": "HttpResponse",
+          "creation": {
+            "kind": "direct_ctor",
+            "how_to_create": "HttpResponse(status = 200, body = \"\", headers = Map.empty), HttpResponse.ok(body), HttpResponse.json(val), or Http.get(url)"
+          }
+        },
+        {
+          "name": "HttpServer",
+          "decl_head": "class HttpServer",
+          "summary": "Background HTTP/1.1 server handle returned by Http.serveAsync (addr, port, url, close)",
+          "module_owner": "",
+          "instance_type": "HttpServer",
+          "creation": {
+            "kind": "factory_method",
+            "how_to_create": "Http.serveAsync(addr, handler)"
           }
         },
         {
@@ -4319,9 +4385,104 @@ stock bundle app.st -o my_app</code></pre>
       ]
     },
     {
+      "name": "std.compress",
+      "slash_path": "std/compress",
+      "description": "Zero-dependency RFC 1951 DEFLATE, RFC 1950 Zlib, and RFC 1952 Gzip compression and decompression (Gzip, Zlib, Deflate).",
+      "default_alias": "",
+      "wildcard_owner": "",
+      "items": [
+        {
+          "name": "Gzip",
+          "decl_head": "object Gzip",
+          "summary": "RFC 1952 Gzip compression, decompression, and convenience file readers/writers",
+          "module_owner": "Gzip",
+          "instance_type": "",
+          "creation": {
+            "kind": "module_singleton",
+            "how_to_create": "Gzip.compress(data), Gzip.decompress(bytes), Gzip.decompressString(bytes), or Gzip.readFile(path)"
+          }
+        },
+        {
+          "name": "Zlib",
+          "decl_head": "object Zlib",
+          "summary": "RFC 1950 Zlib compression and decompression with Adler-32 checksum",
+          "module_owner": "Zlib",
+          "instance_type": "",
+          "creation": {
+            "kind": "module_singleton",
+            "how_to_create": "Zlib.compress(data), Zlib.decompress(bytes), or Zlib.decompressString(bytes)"
+          }
+        },
+        {
+          "name": "Deflate",
+          "decl_head": "object Deflate",
+          "summary": "Raw RFC 1951 DEFLATE bitstream compression and decompression",
+          "module_owner": "Deflate",
+          "instance_type": "",
+          "creation": {
+            "kind": "module_singleton",
+            "how_to_create": "Deflate.compress(data), Deflate.decompress(bytes), or Deflate.decompressString(bytes)"
+          }
+        }
+      ]
+    },
+    {
+      "name": "std.archive",
+      "slash_path": "std/archive",
+      "description": "Zero-dependency USTAR/PAX Tar (.tar, .tar.gz) and PKZIP (.zip) archive creation, inspection, and traversal-safe extraction (Tar, TarEntry, Zip, ZipEntry).",
+      "default_alias": "",
+      "wildcard_owner": "",
+      "items": [
+        {
+          "name": "Tar",
+          "decl_head": "object Tar",
+          "summary": "USTAR & PAX Tar (.tar, .tar.gz) creation, listing, reading, directory packing, and traversal-safe extraction",
+          "module_owner": "Tar",
+          "instance_type": "",
+          "creation": {
+            "kind": "module_singleton",
+            "how_to_create": "Tar.create(entries), Tar.createGz(entries), Tar.read(bytes), Tar.extract(path, dir), or Tar.packDir(dir)"
+          }
+        },
+        {
+          "name": "TarEntry",
+          "decl_head": "case class TarEntry / object TarEntry",
+          "summary": "Tar archive entry record (path, data, size, mode, mtime, isDir)",
+          "module_owner": "TarEntry",
+          "instance_type": "TarEntry",
+          "creation": {
+            "kind": "direct_ctor",
+            "how_to_create": "TarEntry(path, data, mode = 0o644), TarEntry.file(path, data), TarEntry.dir(path), or Tar.read(bytes)"
+          }
+        },
+        {
+          "name": "Zip",
+          "decl_head": "object Zip",
+          "summary": "PKZIP (.zip) creation, Central Directory reading, directory packing, and traversal-safe extraction",
+          "module_owner": "Zip",
+          "instance_type": "",
+          "creation": {
+            "kind": "module_singleton",
+            "how_to_create": "Zip.create(entries), Zip.read(bytes), Zip.list(path), Zip.extract(path, dir), or Zip.packDir(dir)"
+          }
+        },
+        {
+          "name": "ZipEntry",
+          "decl_head": "case class ZipEntry / object ZipEntry",
+          "summary": "ZIP archive entry record (path, data, size, compressedSize, crc32, mode, isDir)",
+          "module_owner": "ZipEntry",
+          "instance_type": "ZipEntry",
+          "creation": {
+            "kind": "direct_ctor",
+            "how_to_create": "ZipEntry(path, data, mode = 0o644), ZipEntry.file(path, data), ZipEntry.dir(path), or Zip.read(bytes)"
+          }
+        }
+      ]
+    },
+    {
       "name": "std.json",
       "slash_path": "std/json",
-      "description": "RFC 8259 JSON ADT (Json), parser, pretty-printer, and typed case class Json.decode[T] codec.",
+      "description": "RFC 8259 JSON ADT (Json), parser, pretty-printer, and symmetric typed Json.encode / Json.decode[T] codec.",
       "default_alias": "json",
       "wildcard_owner": "Json",
       "items": [
@@ -4361,7 +4522,7 @@ stock bundle app.st -o my_app</code></pre>
     {
       "name": "std.toml",
       "slash_path": "std/toml",
-      "description": "TOML v1.0 configuration parser (into Json.Obj or Map) and serializer.",
+      "description": "TOML v1.0 configuration parser, serializer, and symmetric typed Toml.encode / Toml.decode[T] codec.",
       "default_alias": "toml",
       "wildcard_owner": "Toml",
       "items": [
@@ -4429,13 +4590,24 @@ stock bundle app.st -o my_app</code></pre>
       "items": [
         {
           "name": "Cli",
-          "decl_head": "object Cli (alias: Args)",
+          "decl_head": "object Cli",
           "summary": "Schemaless CLI parser (parse, parseSys) and declarative schema builder (Cli.spec)",
           "module_owner": "Cli",
           "instance_type": "",
           "creation": {
             "kind": "module_singleton",
             "how_to_create": "Cli.spec(name, desc), Cli.parse(args), or Cli.parseSys()"
+          }
+        },
+        {
+          "name": "Args",
+          "decl_head": "object Args",
+          "summary": "CLI argument parser alias for Cli (Args.parseSys, Args.parse, Args.spec)",
+          "module_owner": "",
+          "instance_type": "",
+          "creation": {
+            "kind": "module_singleton",
+            "how_to_create": "Args.spec(name, desc), Args.parse(args), or Args.parseSys()"
           }
         },
         {
@@ -4477,7 +4649,7 @@ stock bundle app.st -o my_app</code></pre>
           "instance_type": "",
           "creation": {
             "kind": "module_singleton",
-            "how_to_create": "Crypto.sha256(data), Crypto.blake3(data), Crypto.randomBytes(n), or Crypto.randomUuid()"
+            "how_to_create": "Crypto.sha256(data), Crypto.blake3(data), Crypto.uuidV4(), Crypto.uuidV7(), or Crypto.encrypt(key, data)"
           }
         }
       ]
@@ -4870,6 +5042,14 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "True when the input stream has reached EOF."
         },
         {
+          "name": "isTty",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Boolean",
+          "signature": "def isTty(): Boolean",
+          "doc": "True if standard input is attached to an interactive terminal (TTY) rather than a pipe or in-memory buffer."
+        },
+        {
           "name": "fromString",
           "is_method": true,
           "params": "(input: String)",
@@ -4964,27 +5144,51 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "Enables or disables explicit output buffering."
         },
         {
+          "name": "isTty",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Boolean",
+          "signature": "def isTty(): Boolean",
+          "doc": "True if this output stream is attached to an interactive terminal (TTY)."
+        },
+        {
+          "name": "colorsEnabled",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Boolean",
+          "signature": "def colorsEnabled(): Boolean",
+          "doc": "True when ANSI colors should be emitted on this stream (respects NO_COLOR, FORCE_COLOR, TERM=dumb, and isTty)."
+        },
+        {
           "name": "styled",
           "is_method": true,
-          "params": "(style: String, text: Any)",
+          "params": "(text: Any, style: String)",
           "return_type": "String",
-          "signature": "def styled(style: String, text: Any): String",
+          "signature": "def styled(text: Any, style: String): String",
           "doc": "Wraps text in ANSI SGR escape codes (e.g. \"bold,cyan\")."
+        },
+        {
+          "name": "styledAuto",
+          "is_method": true,
+          "params": "(text: Any, style: String)",
+          "return_type": "String",
+          "signature": "def styledAuto(text: Any, style: String): String",
+          "doc": "Wraps text in ANSI SGR escape codes only when colorsEnabled() is true."
         },
         {
           "name": "printStyled",
           "is_method": true,
-          "params": "(style: String, text: Any)",
+          "params": "(text: Any, style: String)",
           "return_type": "Unit",
-          "signature": "def printStyled(style: String, text: Any): Unit",
+          "signature": "def printStyled(text: Any, style: String): Unit",
           "doc": "Writes ANSI-styled text to this stream."
         },
         {
           "name": "printlnStyled",
           "is_method": true,
-          "params": "(style: String, text: Any)",
+          "params": "(text: Any, style: String)",
           "return_type": "Unit",
-          "signature": "def printlnStyled(style: String, text: Any): Unit",
+          "signature": "def printlnStyled(text: Any, style: String): Unit",
           "doc": "Writes ANSI-styled text followed by a newline."
         },
         {
@@ -5090,27 +5294,51 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "Enables or disables explicit output buffering."
         },
         {
+          "name": "isTty",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Boolean",
+          "signature": "def isTty(): Boolean",
+          "doc": "True if this output stream is attached to an interactive terminal (TTY)."
+        },
+        {
+          "name": "colorsEnabled",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Boolean",
+          "signature": "def colorsEnabled(): Boolean",
+          "doc": "True when ANSI colors should be emitted on this stream (respects NO_COLOR, FORCE_COLOR, TERM=dumb, and isTty)."
+        },
+        {
           "name": "styled",
           "is_method": true,
-          "params": "(style: String, text: Any)",
+          "params": "(text: Any, style: String)",
           "return_type": "String",
-          "signature": "def styled(style: String, text: Any): String",
+          "signature": "def styled(text: Any, style: String): String",
           "doc": "Wraps text in ANSI SGR escape codes (e.g. \"bold,cyan\")."
+        },
+        {
+          "name": "styledAuto",
+          "is_method": true,
+          "params": "(text: Any, style: String)",
+          "return_type": "String",
+          "signature": "def styledAuto(text: Any, style: String): String",
+          "doc": "Wraps text in ANSI SGR escape codes only when colorsEnabled() is true."
         },
         {
           "name": "printStyled",
           "is_method": true,
-          "params": "(style: String, text: Any)",
+          "params": "(text: Any, style: String)",
           "return_type": "Unit",
-          "signature": "def printStyled(style: String, text: Any): Unit",
+          "signature": "def printStyled(text: Any, style: String): Unit",
           "doc": "Writes ANSI-styled text to this stream."
         },
         {
           "name": "printlnStyled",
           "is_method": true,
-          "params": "(style: String, text: Any)",
+          "params": "(text: Any, style: String)",
           "return_type": "Unit",
-          "signature": "def printlnStyled(style: String, text: Any): Unit",
+          "signature": "def printlnStyled(text: Any, style: String): Unit",
           "doc": "Writes ANSI-styled text followed by a newline."
         },
         {
@@ -5208,27 +5436,99 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "Optionally prints prompt and reads Some(line) or None on EOF."
         },
         {
+          "name": "readPassword",
+          "is_method": true,
+          "params": "(prompt: String = \"\")",
+          "return_type": "String",
+          "signature": "def readPassword(prompt: String = \"\"): String",
+          "doc": "Prompts and reads a secret line with terminal echo disabled (restoring termios even on Ctrl-C/EOF)."
+        },
+        {
+          "name": "readPasswordOpt",
+          "is_method": true,
+          "params": "(prompt: String = \"\")",
+          "return_type": "Option[String]",
+          "signature": "def readPasswordOpt(prompt: String = \"\"): Option[String]",
+          "doc": "Prompts and reads Some(secret) with terminal echo disabled, or None on EOF/interrupt."
+        },
+        {
+          "name": "isTty",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Boolean",
+          "signature": "def isTty(): Boolean",
+          "doc": "True if standard output is attached to an interactive terminal (TTY)."
+        },
+        {
+          "name": "isStdinTty",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Boolean",
+          "signature": "def isStdinTty(): Boolean",
+          "doc": "True if standard input is attached to an interactive terminal (TTY)."
+        },
+        {
+          "name": "isStderrTty",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Boolean",
+          "signature": "def isStderrTty(): Boolean",
+          "doc": "True if standard error is attached to an interactive terminal (TTY)."
+        },
+        {
+          "name": "colorsEnabled",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Boolean",
+          "signature": "def colorsEnabled(): Boolean",
+          "doc": "True when ANSI colors are enabled on Console.out (respecting NO_COLOR, FORCE_COLOR, and TTY status)."
+        },
+        {
+          "name": "termSize",
+          "is_method": true,
+          "params": "()",
+          "return_type": "(Int, Int)",
+          "signature": "def termSize(): (Int, Int)",
+          "doc": "Queries terminal (cols, rows) via TIOCGWINSZ / COLUMNS & LINES, falling back to (80, 24)."
+        },
+        {
+          "name": "termSizeOpt",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Option[(Int, Int)]",
+          "signature": "def termSizeOpt(): Option[(Int, Int)]",
+          "doc": "Queries terminal (cols, rows) if attached to a sized TTY, or None."
+        },
+        {
           "name": "styled",
           "is_method": true,
-          "params": "(style: String, text: Any)",
+          "params": "(text: Any, style: String)",
           "return_type": "String",
-          "signature": "def styled(style: String, text: Any): String",
+          "signature": "def styled(text: Any, style: String): String",
           "doc": "Formats text with ANSI style names (bold, dim, red, green, yellow, blue, cyan, ...)."
+        },
+        {
+          "name": "styledAuto",
+          "is_method": true,
+          "params": "(text: Any, style: String)",
+          "return_type": "String",
+          "signature": "def styledAuto(text: Any, style: String): String",
+          "doc": "Formats text with ANSI escape codes only when colorsEnabled() is true."
         },
         {
           "name": "printStyled",
           "is_method": true,
-          "params": "(style: String, text: Any)",
+          "params": "(text: Any, style: String)",
           "return_type": "Unit",
-          "signature": "def printStyled(style: String, text: Any): Unit",
+          "signature": "def printStyled(text: Any, style: String): Unit",
           "doc": "Prints ANSI-styled text to Console.out."
         },
         {
           "name": "printlnStyled",
           "is_method": true,
-          "params": "(style: String, text: Any)",
+          "params": "(text: Any, style: String)",
           "return_type": "Unit",
-          "signature": "def printlnStyled(style: String, text: Any): Unit",
+          "signature": "def printlnStyled(text: Any, style: String): Unit",
           "doc": "Prints ANSI-styled text followed by a newline to Console.out."
         },
         {
@@ -5468,6 +5768,14 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Result[Unit, IoError]",
           "signature": "def rename(src: String, dst: String): Result[Unit, IoError]",
           "doc": "Renames or moves src to dst."
+        },
+        {
+          "name": "chmod",
+          "is_method": true,
+          "params": "(path: String, mode: Int)",
+          "return_type": "Result[Unit, IoError]",
+          "signature": "def chmod(path: String, mode: Int): Result[Unit, IoError]",
+          "doc": "Changes POSIX permissions on path (e.g. Fs.chmod(bin, 0o755))."
         },
         {
           "name": "tempDir",
@@ -8035,6 +8343,165 @@ stock bundle app.st -o my_app</code></pre>
       ]
     },
     {
+      "name": "MutableSet",
+      "import_path": "std.collections",
+      "signature": "class MutableSet[T] / object MutableSet",
+      "doc": "Mutable structural hash set companion object.",
+      "creation": {
+        "kind": "direct_ctor",
+        "how_to_create": "MutableSet(e1, e2, ...) or MutableSet.empty()"
+      },
+      "module_members": [
+        {
+          "name": "empty",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Any",
+          "signature": "def empty(): Collection",
+          "doc": "Creates an empty collection instance."
+        },
+        {
+          "name": "of",
+          "is_method": true,
+          "params": "(elems: Any*)",
+          "return_type": "Any",
+          "signature": "def of(elems: T*): Collection[T]",
+          "doc": "Creates a collection containing the given elements."
+        },
+        {
+          "name": "fromSeq",
+          "is_method": true,
+          "params": "(seq: Seq[Any])",
+          "return_type": "Any",
+          "signature": "def fromSeq(seq: Seq[T]): Collection[T]",
+          "doc": "Constructs a collection from an existing sequence of elements or pairs."
+        },
+        {
+          "name": "fill",
+          "is_method": true,
+          "params": "(n: Int, elem: T)",
+          "return_type": "List[T]",
+          "signature": "def fill[T](n: Int, elem: T): Collection[T]",
+          "doc": "Creates a collection of length n filled with elem."
+        },
+        {
+          "name": "range",
+          "is_method": true,
+          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
+          "return_type": "List[Int]",
+          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]",
+          "doc": "Creates an integer sequence from start up to endExclusive."
+        }
+      ],
+      "extra_instance_members": [],
+      "instance_members": [
+        {
+          "name": "size",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def size: Int",
+          "doc": "Returns the number of distinct elements in the set."
+        },
+        {
+          "name": "isEmpty",
+          "is_method": false,
+          "params": "",
+          "return_type": "Boolean",
+          "signature": "def isEmpty: Boolean",
+          "doc": "Returns true if the set is empty."
+        },
+        {
+          "name": "nonEmpty",
+          "is_method": false,
+          "params": "",
+          "return_type": "Boolean",
+          "signature": "def nonEmpty: Boolean",
+          "doc": "Returns true if the set is non-empty."
+        },
+        {
+          "name": "contains",
+          "is_method": true,
+          "params": "(elem: T)",
+          "return_type": "Boolean",
+          "signature": "def contains(elem: T): Boolean",
+          "doc": "Returns true if elem is a member of the set."
+        },
+        {
+          "name": "add",
+          "is_method": true,
+          "params": "(elem: T)",
+          "return_type": "Set[T]",
+          "signature": "def add(elem: T): Set[T]",
+          "doc": "Returns a set including elem (mutates in place on MutableSet)."
+        },
+        {
+          "name": "remove",
+          "is_method": true,
+          "params": "(elem: T)",
+          "return_type": "Set[T]",
+          "signature": "def remove(elem: T): Set[T]",
+          "doc": "Removes elem from the set."
+        },
+        {
+          "name": "union",
+          "is_method": true,
+          "params": "(other: Set[T])",
+          "return_type": "Set[T]",
+          "signature": "def union(other: Set[T]): Set[T]",
+          "doc": "Returns the set union of this set and other."
+        },
+        {
+          "name": "intersect",
+          "is_method": true,
+          "params": "(other: Set[T])",
+          "return_type": "Set[T]",
+          "signature": "def intersect(other: Set[T]): Set[T]",
+          "doc": "Returns the set intersection of this set and other."
+        },
+        {
+          "name": "diff",
+          "is_method": true,
+          "params": "(other: Set[T])",
+          "return_type": "Set[T]",
+          "signature": "def diff(other: Set[T]): Set[T]",
+          "doc": "Returns elements in this set that are not in other."
+        },
+        {
+          "name": "subsetOf",
+          "is_method": true,
+          "params": "(other: Set[T])",
+          "return_type": "Boolean",
+          "signature": "def subsetOf(other: Set[T]): Boolean",
+          "doc": "Returns true if every element of this set belongs to other."
+        },
+        {
+          "name": "toList",
+          "is_method": false,
+          "params": "",
+          "return_type": "List[T]",
+          "signature": "def toList: List[T]",
+          "doc": "Returns the set's elements as a List[T]."
+        },
+        {
+          "name": "foreach",
+          "is_method": true,
+          "params": "(fn: T => Unit)",
+          "return_type": "Unit",
+          "signature": "def foreach(fn: T => Unit): Unit",
+          "doc": "Applies fn to each element in the set."
+        },
+        {
+          "name": "iterator",
+          "is_method": false,
+          "params": "",
+          "return_type": "Iterator[T]",
+          "signature": "def iterator: Iterator[T]",
+          "doc": "Returns a lazy Iterator[T] over set elements."
+        }
+      ]
+    },
+    {
       "name": "Iterator",
       "import_path": "std.collections",
       "signature": "class Iterator[T] / object Iterator",
@@ -8042,6 +8509,357 @@ stock bundle app.st -o my_app</code></pre>
       "creation": {
         "kind": "direct_ctor",
         "how_to_create": "Iterator(e1, e2, ...), Iterator.range(lo, hi), Iterator.iterate(seed, next), or seq.iterator"
+      },
+      "module_members": [
+        {
+          "name": "empty",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Iterator[T]",
+          "signature": "def empty[T](): Iterator[T]",
+          "doc": "Returns an empty Iterator[T]."
+        },
+        {
+          "name": "of",
+          "is_method": true,
+          "params": "(elems: T*)",
+          "return_type": "Iterator[T]",
+          "signature": "def of[T](elems: T*): Iterator[T]",
+          "doc": "Creates a lazy Iterator[T] over the given elements."
+        },
+        {
+          "name": "range",
+          "is_method": true,
+          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
+          "return_type": "Iterator[Int]",
+          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): Iterator[Int]",
+          "doc": "Lazily yields integers from start until endExclusive."
+        },
+        {
+          "name": "rangeInclusive",
+          "is_method": true,
+          "params": "(start: Int, endInclusive: Int, step: Int = 1)",
+          "return_type": "Iterator[Int]",
+          "signature": "def rangeInclusive(start: Int, endInclusive: Int, step: Int = 1): Iterator[Int]",
+          "doc": "Lazily yields integers from start through endInclusive."
+        },
+        {
+          "name": "from",
+          "is_method": true,
+          "params": "(start: Int, step: Int = 1)",
+          "return_type": "Iterator[Int]",
+          "signature": "def from(start: Int, step: Int = 1): Iterator[Int]",
+          "doc": "Creates an infinite arithmetic Iterator[Int] starting at start."
+        },
+        {
+          "name": "iterate",
+          "is_method": true,
+          "params": "(seed: T, next: T => T)",
+          "return_type": "Iterator[T]",
+          "signature": "def iterate[T](seed: T, next: T => T): Iterator[T]",
+          "doc": "Creates an infinite Iterator yielding seed, next(seed), next(next(seed)), ..."
+        },
+        {
+          "name": "continually",
+          "is_method": true,
+          "params": "(elemFn: () => T)",
+          "return_type": "Iterator[T]",
+          "signature": "def continually[T](elemFn: () => T): Iterator[T]",
+          "doc": "Creates an infinite Iterator repeatedly evaluating elemFn()."
+        },
+        {
+          "name": "fill",
+          "is_method": true,
+          "params": "(n: Int, elemFn: () => T)",
+          "return_type": "Iterator[T]",
+          "signature": "def fill[T](n: Int, elemFn: () => T): Iterator[T]",
+          "doc": "Lazily evaluates elemFn() n times."
+        },
+        {
+          "name": "unfold",
+          "is_method": true,
+          "params": "(init: S, step: S => Option[(T, S)])",
+          "return_type": "Iterator[T]",
+          "signature": "def unfold[S, T](init: S, step: S => Option[(T, S)]): Iterator[T]",
+          "doc": "Builds a lazy Iterator from state init until step returns None."
+        },
+        {
+          "name": "fromNext",
+          "is_method": true,
+          "params": "(pull: () => Option[T])",
+          "return_type": "Iterator[T]",
+          "signature": "def fromNext[T](pull: () => Option[T]): Iterator[T]",
+          "doc": "Wraps a stateful () => Option[T] producer as a lazy Iterator[T]."
+        }
+      ],
+      "extra_instance_members": [],
+      "instance_members": [
+        {
+          "name": "hasNext",
+          "is_method": false,
+          "params": "",
+          "return_type": "Boolean",
+          "signature": "def hasNext: Boolean",
+          "doc": "Returns true if at least one more element is available."
+        },
+        {
+          "name": "next",
+          "is_method": true,
+          "params": "()",
+          "return_type": "T",
+          "signature": "def next(): T",
+          "doc": "Advances and returns the next element (panics if exhausted)."
+        },
+        {
+          "name": "nextOpt",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Option[T]",
+          "signature": "def nextOpt(): Option[T]",
+          "doc": "Advances and returns Some(elem), or None when exhausted."
+        },
+        {
+          "name": "map",
+          "is_method": true,
+          "params": "(fn: T => U)",
+          "return_type": "Iterator[U]",
+          "signature": "def map[U](fn: T => U): Iterator[U]",
+          "doc": "Lazily transforms elements as they are pulled."
+        },
+        {
+          "name": "filter",
+          "is_method": true,
+          "params": "(pred: T => Boolean)",
+          "return_type": "Iterator[T]",
+          "signature": "def filter(pred: T => Boolean): Iterator[T]",
+          "doc": "Lazily retains elements satisfying pred."
+        },
+        {
+          "name": "filterNot",
+          "is_method": true,
+          "params": "(pred: T => Boolean)",
+          "return_type": "Iterator[T]",
+          "signature": "def filterNot(pred: T => Boolean): Iterator[T]",
+          "doc": "Lazily retains elements where pred returns false."
+        },
+        {
+          "name": "flatMap",
+          "is_method": true,
+          "params": "(fn: T => Iterable[U])",
+          "return_type": "Iterator[U]",
+          "signature": "def flatMap[U](fn: T => Iterable[U]): Iterator[U]",
+          "doc": "Lazily expands each element into a sub-iterator."
+        },
+        {
+          "name": "take",
+          "is_method": true,
+          "params": "(n: Int)",
+          "return_type": "Iterator[T]",
+          "signature": "def take(n: Int): Iterator[T]",
+          "doc": "Lazily yields at most the first n elements."
+        },
+        {
+          "name": "drop",
+          "is_method": true,
+          "params": "(n: Int)",
+          "return_type": "Iterator[T]",
+          "signature": "def drop(n: Int): Iterator[T]",
+          "doc": "Lazily skips the first n elements."
+        },
+        {
+          "name": "takeWhile",
+          "is_method": true,
+          "params": "(pred: T => Boolean)",
+          "return_type": "Iterator[T]",
+          "signature": "def takeWhile(pred: T => Boolean): Iterator[T]",
+          "doc": "Lazily yields elements until pred returns false."
+        },
+        {
+          "name": "dropWhile",
+          "is_method": true,
+          "params": "(pred: T => Boolean)",
+          "return_type": "Iterator[T]",
+          "signature": "def dropWhile(pred: T => Boolean): Iterator[T]",
+          "doc": "Lazily skips leading elements satisfying pred."
+        },
+        {
+          "name": "zip",
+          "is_method": true,
+          "params": "(other: Iterable[U])",
+          "return_type": "Iterator[(T, U)]",
+          "signature": "def zip[U](other: Iterable[U]): Iterator[(T, U)]",
+          "doc": "Lazily pairs elements with other until either ends."
+        },
+        {
+          "name": "zipWithIndex",
+          "is_method": false,
+          "params": "",
+          "return_type": "Iterator[(T, Int)]",
+          "signature": "def zipWithIndex: Iterator[(T, Int)]",
+          "doc": "Lazily pairs each element with its 0-based index."
+        },
+        {
+          "name": "concat",
+          "is_method": true,
+          "params": "(other: Iterable[T])",
+          "return_type": "Iterator[T]",
+          "signature": "def concat(other: Iterable[T]): Iterator[T]",
+          "doc": "Lazily chains other after this iterator (also ++)."
+        },
+        {
+          "name": "distinct",
+          "is_method": false,
+          "params": "",
+          "return_type": "Iterator[T]",
+          "signature": "def distinct: Iterator[T]",
+          "doc": "Lazily yields only the first occurrence of each element."
+        },
+        {
+          "name": "tapEach",
+          "is_method": true,
+          "params": "(fn: T => Unit)",
+          "return_type": "Iterator[T]",
+          "signature": "def tapEach(fn: T => Unit): Iterator[T]",
+          "doc": "Lazily runs side-effect fn on each yielded element."
+        },
+        {
+          "name": "foreach",
+          "is_method": true,
+          "params": "(fn: T => Unit)",
+          "return_type": "Unit",
+          "signature": "def foreach(fn: T => Unit): Unit",
+          "doc": "Consumes the iterator, invoking fn on every element."
+        },
+        {
+          "name": "foldLeft",
+          "is_method": true,
+          "params": "(init: U, op: (U, T) => U)",
+          "return_type": "U",
+          "signature": "def foldLeft[U](init: U, op: (U, T) => U): U",
+          "doc": "Consumes the iterator with a left fold in O(1) memory."
+        },
+        {
+          "name": "reduce",
+          "is_method": true,
+          "params": "(op: (T, T) => T)",
+          "return_type": "T",
+          "signature": "def reduce(op: (T, T) => T): T",
+          "doc": "Consumes and reduces a non-empty iterator."
+        },
+        {
+          "name": "reduceOpt",
+          "is_method": true,
+          "params": "(op: (T, T) => T)",
+          "return_type": "Option[T]",
+          "signature": "def reduceOpt(op: (T, T) => T): Option[T]",
+          "doc": "Consumes and reduces an iterator, returning None if empty."
+        },
+        {
+          "name": "find",
+          "is_method": true,
+          "params": "(pred: T => Boolean)",
+          "return_type": "Option[T]",
+          "signature": "def find(pred: T => Boolean): Option[T]",
+          "doc": "Stops at and returns Some(first) matching pred, or None."
+        },
+        {
+          "name": "exists",
+          "is_method": true,
+          "params": "(pred: T => Boolean)",
+          "return_type": "Boolean",
+          "signature": "def exists(pred: T => Boolean): Boolean",
+          "doc": "Short-circuits true as soon as an element satisfies pred."
+        },
+        {
+          "name": "forall",
+          "is_method": true,
+          "params": "(pred: T => Boolean)",
+          "return_type": "Boolean",
+          "signature": "def forall(pred: T => Boolean): Boolean",
+          "doc": "Short-circuits false as soon as an element fails pred."
+        },
+        {
+          "name": "count",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def count: Int",
+          "doc": "Consumes the iterator and counts total elements."
+        },
+        {
+          "name": "sum",
+          "is_method": false,
+          "params": "",
+          "return_type": "T",
+          "signature": "def sum: T",
+          "doc": "Consumes and sums numeric elements."
+        },
+        {
+          "name": "minOpt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Option[T]",
+          "signature": "def minOpt: Option[T]",
+          "doc": "Consumes and returns the smallest element, or None."
+        },
+        {
+          "name": "maxOpt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Option[T]",
+          "signature": "def maxOpt: Option[T]",
+          "doc": "Consumes and returns the largest element, or None."
+        },
+        {
+          "name": "mkString",
+          "is_method": true,
+          "params": "(sep: String = \"\")",
+          "return_type": "String",
+          "signature": "def mkString(sep: String = \"\"): String",
+          "doc": "Consumes and joins formatted elements into a String."
+        },
+        {
+          "name": "toList",
+          "is_method": false,
+          "params": "",
+          "return_type": "List[T]",
+          "signature": "def toList: List[T]",
+          "doc": "Materializes remaining elements into a List[T]."
+        },
+        {
+          "name": "toArray",
+          "is_method": false,
+          "params": "",
+          "return_type": "Array[T]",
+          "signature": "def toArray: Array[T]",
+          "doc": "Materializes remaining elements into an Array[T]."
+        },
+        {
+          "name": "toSet",
+          "is_method": false,
+          "params": "",
+          "return_type": "Set[T]",
+          "signature": "def toSet: Set[T]",
+          "doc": "Materializes remaining elements into a Set[T]."
+        },
+        {
+          "name": "toMap",
+          "is_method": false,
+          "params": "",
+          "return_type": "Map[K, V]",
+          "signature": "def toMap: Map[K, V]",
+          "doc": "Materializes (key, value) pairs into a Map[K, V]."
+        }
+      ]
+    },
+    {
+      "name": "View",
+      "import_path": "std.collections",
+      "signature": "class View[T] / object View",
+      "doc": "Alias for Iterator — lazy streaming collection view.",
+      "creation": {
+        "kind": "direct_ctor",
+        "how_to_create": "View(e1, e2, ...) or Iterator.range(lo, hi)"
       },
       "module_members": [
         {
@@ -9640,6 +10458,22 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Int",
           "signature": "def floorMod(a: Int, b: Int): Int",
           "doc": "Floor modulus matching floorDiv."
+        },
+        {
+          "name": "shuffle",
+          "is_method": true,
+          "params": "(seq: Seq[T])",
+          "return_type": "List[T]",
+          "signature": "def shuffle[T](seq: Seq[T]): List[T]",
+          "doc": "Returns a new List[T] containing elements of seq shuffled via Fisher-Yates using the VM PRNG."
+        },
+        {
+          "name": "sample",
+          "is_method": true,
+          "params": "(seq: Seq[T], count?: Int)",
+          "return_type": "Option[T] | List[T]",
+          "signature": "def sample[T](seq: Seq[T]): Option[T] / def sample[T](seq: Seq[T], count: Int): List[T]",
+          "doc": "Picks 1 random element as Option[T] (1 arg) or count distinct elements without replacement as List[T] (2 args)."
         }
       ],
       "extra_instance_members": [],
@@ -10099,6 +10933,30 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Result[ChildProcess, IoError]",
           "signature": "def spawn(cmd: List[String], cwd: String = \"\", env: Option[Map[String, String]] = None): Result[ChildProcess, IoError]",
           "doc": "Spawns an asynchronous ChildProcess with piped standard streams."
+        },
+        {
+          "name": "quote",
+          "is_method": true,
+          "params": "(arg: String)",
+          "return_type": "String",
+          "signature": "def quote(arg: String): String",
+          "doc": "POSIX single-quote shell-escapes arg so arbitrary bytes pass safely as a single token."
+        },
+        {
+          "name": "quoteArgs",
+          "is_method": true,
+          "params": "(args: Seq[String])",
+          "return_type": "String",
+          "signature": "def quoteArgs(args: Seq[String]): String",
+          "doc": "Shell-escapes and space-joins an argument sequence."
+        },
+        {
+          "name": "splitCmd",
+          "is_method": true,
+          "params": "(cmdLine: String)",
+          "return_type": "Result[List[String], String]",
+          "signature": "def splitCmd(cmdLine: String): Result[List[String], String]",
+          "doc": "Splits a POSIX shell command line into tokens, handling single/double quotes and backslash escapes."
         }
       ],
       "extra_instance_members": [],
@@ -10908,7 +11766,7 @@ stock bundle app.st -o my_app</code></pre>
       "name": "Net",
       "import_path": "std.net",
       "signature": "object Net",
-      "doc": "Cross-platform DNS, TCP (TcpStream, TcpListener), TLS 1.3 (connectTls), and UDP (UdpSocket) networking returning NetError.",
+      "doc": "Cross-platform DNS, TCP (TcpStream, TcpListener), TLS 1.3 (connectTls), UDP (UdpSocket), and Unix domain sockets (UnixStream, UnixListener) returning NetError.",
       "creation": {
         "kind": "module_singleton",
         "how_to_create": "Net.connect(host, port), Net.connectTls(host, port), Net.listen(addr), or Net.bindUdp(addr)"
@@ -10969,6 +11827,22 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Result[UdpSocket, NetError]",
           "signature": "def bindUdp(addr: String): Result[UdpSocket, NetError]",
           "doc": "Binds a UDP datagram socket on addr."
+        },
+        {
+          "name": "connectUnix",
+          "is_method": true,
+          "params": "(path: String)",
+          "return_type": "Result[UnixStream, NetError]",
+          "signature": "def connectUnix(path: String): Result[UnixStream, NetError]",
+          "doc": "Connects to a local AF_UNIX SOCK_STREAM domain socket at path."
+        },
+        {
+          "name": "listenUnix",
+          "is_method": true,
+          "params": "(path: String, backlog: Int = 128)",
+          "return_type": "Result[UnixListener, NetError]",
+          "signature": "def listenUnix(path: String, backlog: Int = 128): Result[UnixListener, NetError]",
+          "doc": "Binds a local AF_UNIX SOCK_STREAM server listener at path."
         }
       ],
       "extra_instance_members": [],
@@ -11257,6 +12131,170 @@ stock bundle app.st -o my_app</code></pre>
       ]
     },
     {
+      "name": "UnixStream",
+      "import_path": "std.net",
+      "signature": "class UnixStream",
+      "doc": "Connected local AF_UNIX SOCK_STREAM socket supporting buffered, exact, line-oriented, and Poll-multiplexed I/O.",
+      "creation": {
+        "kind": "factory_method",
+        "how_to_create": "Net.connectUnix(path) or unixListener.accept()"
+      },
+      "module_members": [],
+      "extra_instance_members": [],
+      "instance_members": [
+        {
+          "name": "read",
+          "is_method": true,
+          "params": "(maxBytes: Int = 4096)",
+          "return_type": "Result[Bytes, NetError]",
+          "signature": "def read(maxBytes: Int = 4096): Result[Bytes, NetError]",
+          "doc": "Reads up to maxBytes from the Unix stream (empty Bytes on EOF)."
+        },
+        {
+          "name": "readExact",
+          "is_method": true,
+          "params": "(numBytes: Int)",
+          "return_type": "Result[Bytes, NetError]",
+          "signature": "def readExact(numBytes: Int): Result[Bytes, NetError]",
+          "doc": "Reads exactly numBytes or returns Err(NetError.ProtocolError) on early EOF."
+        },
+        {
+          "name": "readAll",
+          "is_method": true,
+          "params": "(maxBytes: Int = 16777216)",
+          "return_type": "Result[Bytes, NetError]",
+          "signature": "def readAll(maxBytes: Int = 16777216): Result[Bytes, NetError]",
+          "doc": "Reads remaining bytes until peer closes the Unix stream."
+        },
+        {
+          "name": "readString",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Result[String, NetError]",
+          "signature": "def readString(): Result[String, NetError]",
+          "doc": "Reads remaining stream payload as a UTF-8 String."
+        },
+        {
+          "name": "readLine",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Result[Option[String], NetError]",
+          "signature": "def readLine(): Result[Option[String], NetError]",
+          "doc": "Reads a line stripping \\n / \\r\\n, or Ok(None) at EOF."
+        },
+        {
+          "name": "write",
+          "is_method": true,
+          "params": "(data: String | Bytes)",
+          "return_type": "Result[Int, NetError]",
+          "signature": "def write(data: String | Bytes): Result[Int, NetError]",
+          "doc": "Writes all bytes of data to the Unix stream."
+        },
+        {
+          "name": "writeLine",
+          "is_method": true,
+          "params": "(line: String)",
+          "return_type": "Result[Unit, NetError]",
+          "signature": "def writeLine(line: String): Result[Unit, NetError]",
+          "doc": "Writes line followed by '\\n' to the Unix stream."
+        },
+        {
+          "name": "setTimeoutMs",
+          "is_method": true,
+          "params": "(millis: Int)",
+          "return_type": "Result[Unit, NetError]",
+          "signature": "def setTimeoutMs(millis: Int): Result[Unit, NetError]",
+          "doc": "Configures receive/send socket timeout in milliseconds."
+        },
+        {
+          "name": "shutdownWrite",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Result[Unit, NetError]",
+          "signature": "def shutdownWrite(): Result[Unit, NetError]",
+          "doc": "Half-closes the write side of the Unix connection."
+        },
+        {
+          "name": "close",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Result[Unit, NetError]",
+          "signature": "def close(): Result[Unit, NetError]",
+          "doc": "Closes the Unix stream."
+        },
+        {
+          "name": "path",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "def path: String",
+          "doc": "Filesystem socket path associated with this UnixStream."
+        },
+        {
+          "name": "isClosed",
+          "is_method": false,
+          "params": "",
+          "return_type": "Boolean",
+          "signature": "def isClosed: Boolean",
+          "doc": "True if close() has been called."
+        }
+      ]
+    },
+    {
+      "name": "UnixListener",
+      "import_path": "std.net",
+      "signature": "class UnixListener",
+      "doc": "Bound local AF_UNIX SOCK_STREAM server socket accepting UnixStream connections.",
+      "creation": {
+        "kind": "factory_method",
+        "how_to_create": "Net.listenUnix(path)"
+      },
+      "module_members": [],
+      "extra_instance_members": [],
+      "instance_members": [
+        {
+          "name": "accept",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Result[UnixStream, NetError]",
+          "signature": "def accept(): Result[UnixStream, NetError]",
+          "doc": "Accepts the next incoming UnixStream connection."
+        },
+        {
+          "name": "setTimeoutMs",
+          "is_method": true,
+          "params": "(millis: Int)",
+          "return_type": "Result[Unit, NetError]",
+          "signature": "def setTimeoutMs(millis: Int): Result[Unit, NetError]",
+          "doc": "Configures accept timeout in milliseconds."
+        },
+        {
+          "name": "close",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Result[Unit, NetError]",
+          "signature": "def close(): Result[Unit, NetError]",
+          "doc": "Closes the listening socket and unlinks its socket file."
+        },
+        {
+          "name": "path",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "def path: String",
+          "doc": "Bound filesystem socket path."
+        },
+        {
+          "name": "isClosed",
+          "is_method": false,
+          "params": "",
+          "return_type": "Boolean",
+          "signature": "def isClosed: Boolean",
+          "doc": "True if listener is closed."
+        }
+      ]
+    },
+    {
       "name": "NetError",
       "import_path": "std.errors",
       "signature": "enum NetError",
@@ -11371,7 +12409,7 @@ stock bundle app.st -o my_app</code></pre>
       "name": "Http",
       "import_path": "std.http",
       "signature": "object Http",
-      "doc": "HTTP/1.1 & HTTPS client (get, post, postJson, put, delete, head, request) returning Result[HttpResponse, NetError].",
+      "doc": "HTTP/1.1 & HTTPS client (with transparent gzip/deflate decoding) and local HTTP/1.1 server (serve, serveOnce, serveListener, serveAsync).",
       "creation": {
         "kind": "module_singleton",
         "how_to_create": "Http.get(url), Http.post(url, body), Http.postJson(url, json), or Http.request(...)"
@@ -11383,7 +12421,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000)",
           "return_type": "Result[HttpResponse, NetError]",
           "signature": "def get(url: String, headers: Map[String, String] = Map.empty, timeoutMs: Int = 30000): Result[HttpResponse, NetError]",
-          "doc": "Performs an HTTP/HTTPS GET request."
+          "doc": "Performs an HTTP/HTTPS GET request (transparently decoding gzip/deflate responses)."
         },
         {
           "name": "post",
@@ -11448,21 +12486,252 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Result[HttpResponse, NetError]",
           "signature": "def request(method: String, url: String, headers: Map[String, String] = Map.empty, body: String | Bytes = \"\", timeoutMs: Int = 30000, followRedirects: Boolean = true, verifyTls: Boolean = true): Result[HttpResponse, NetError]",
           "doc": "Performs a configurable HTTP/1.1 or HTTPS request."
+        },
+        {
+          "name": "serve",
+          "is_method": true,
+          "params": "(addr: String, handler: HttpRequest => HttpResponse)",
+          "return_type": "Result[Unit, NetError]",
+          "signature": "def serve(addr: String, handler: HttpRequest => HttpResponse): Result[Unit, NetError]",
+          "doc": "Binds a blocking local HTTP/1.1 server on addr (e.g. \"127.0.0.1:8080\") supporting keep-alive and chunked request bodies."
+        },
+        {
+          "name": "serveOnce",
+          "is_method": true,
+          "params": "(addr: String, handler: HttpRequest => HttpResponse, timeoutMs: Int = 30000)",
+          "return_type": "Result[Unit, NetError]",
+          "signature": "def serveOnce(addr: String, handler: HttpRequest => HttpResponse, timeoutMs: Int = 30000): Result[Unit, NetError]",
+          "doc": "Binds addr, handles exactly one HTTP/1.1 request (ideal for OAuth callbacks), and closes the listener."
+        },
+        {
+          "name": "serveListener",
+          "is_method": true,
+          "params": "(listener: TcpListener, handler: HttpRequest => HttpResponse, maxRequests: Int = 0)",
+          "return_type": "Result[Int, NetError]",
+          "signature": "def serveListener(listener: TcpListener, handler: HttpRequest => HttpResponse, maxRequests: Int = 0): Result[Int, NetError]",
+          "doc": "Serves HTTP/1.1 requests on an existing TcpListener until closed or maxRequests are handled."
+        },
+        {
+          "name": "serveAsync",
+          "is_method": true,
+          "params": "(addr: String, handler: HttpRequest => HttpResponse)",
+          "return_type": "Result[HttpServer, NetError]",
+          "signature": "def serveAsync(addr: String, handler: HttpRequest => HttpResponse): Result[HttpServer, NetError]",
+          "doc": "Binds addr (supports port 0) and serves HTTP/1.1 requests on a background worker-VM thread, returning an HttpServer handle."
         }
       ],
       "extra_instance_members": [],
       "instance_members": []
     },
     {
-      "name": "HttpResponse",
+      "name": "HttpRequest",
       "import_path": "std.http",
-      "signature": "case class HttpResponse",
-      "doc": "HTTP/1.1 & HTTPS response record (status, statusText, url, headers, body, bodyBytes, isOk, header, json).",
+      "signature": "case class HttpRequest",
+      "doc": "Incoming HTTP/1.1 server request record (method, path, query, target, version, headers, queryParams, body, bodyBytes, remoteAddr, header, queryParam, json).",
       "creation": {
         "kind": "factory_method",
-        "how_to_create": "Http.get(url), Http.post(url, body), or Http.request(method, url, ...)"
+        "how_to_create": "passed to handler callback in Http.serve(addr, fn), Http.serveOnce(addr, fn), or Http.serveAsync(addr, fn)"
       },
       "module_members": [],
+      "extra_instance_members": [],
+      "instance_members": [
+        {
+          "name": "method",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "val method: String",
+          "doc": "Uppercase HTTP method (e.g. \"GET\", \"POST\")."
+        },
+        {
+          "name": "path",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "val path: String",
+          "doc": "Decoded request URL path without query string (e.g. \"/api/items\")."
+        },
+        {
+          "name": "query",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "val query: String",
+          "doc": "Raw URL query string without leading '?'."
+        },
+        {
+          "name": "target",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "val target: String",
+          "doc": "Raw HTTP request-target (path + optional '?query')."
+        },
+        {
+          "name": "version",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "val version: String",
+          "doc": "HTTP protocol version (e.g. \"HTTP/1.1\")."
+        },
+        {
+          "name": "headers",
+          "is_method": false,
+          "params": "",
+          "return_type": "Map[String, String]",
+          "signature": "val headers: Map[String, String]",
+          "doc": "Lowercase-keyed request headers map."
+        },
+        {
+          "name": "queryParams",
+          "is_method": false,
+          "params": "",
+          "return_type": "Map[String, String]",
+          "signature": "val queryParams: Map[String, String]",
+          "doc": "URL-decoded query parameters map."
+        },
+        {
+          "name": "body",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "val body: String",
+          "doc": "Request body decoded as UTF-8 text."
+        },
+        {
+          "name": "bodyBytes",
+          "is_method": false,
+          "params": "",
+          "return_type": "Bytes",
+          "signature": "val bodyBytes: Bytes",
+          "doc": "Raw request body Bytes."
+        },
+        {
+          "name": "remoteAddr",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "val remoteAddr: String",
+          "doc": "Remote client \"host:port\" address."
+        },
+        {
+          "name": "header",
+          "is_method": true,
+          "params": "(name: String)",
+          "return_type": "Option[String]",
+          "signature": "def header(name: String): Option[String]",
+          "doc": "Case-insensitive request header lookup."
+        },
+        {
+          "name": "queryParam",
+          "is_method": true,
+          "params": "(name: String)",
+          "return_type": "Option[String]",
+          "signature": "def queryParam(name: String): Option[String]",
+          "doc": "Looks up a decoded query parameter by name."
+        },
+        {
+          "name": "json",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Result[Json, String]",
+          "signature": "def json(): Result[Json, String]",
+          "doc": "Parses the request body as an RFC 8259 Json document."
+        }
+      ]
+    },
+    {
+      "name": "HttpResponse",
+      "import_path": "std.http",
+      "signature": "case class HttpResponse / object HttpResponse",
+      "doc": "HTTP/1.1 response record & server response builder (HttpResponse.ok, text, html, json, bytes, status, notFound, badRequest, redirect, withHeader).",
+      "creation": {
+        "kind": "direct_ctor",
+        "how_to_create": "HttpResponse(status = 200, body = \"\", headers = Map.empty), HttpResponse.ok(body), HttpResponse.json(val), or Http.get(url)"
+      },
+      "module_members": [
+        {
+          "name": "apply",
+          "is_method": true,
+          "params": "(status: Int = 200, body: String | Bytes = \"\", headers: Map[String, String] = Map.empty)",
+          "return_type": "HttpResponse",
+          "signature": "def HttpResponse(status: Int = 200, body: String | Bytes = \"\", headers: Map[String, String] = Map.empty): HttpResponse",
+          "doc": "Constructs an HttpResponse directly."
+        },
+        {
+          "name": "ok",
+          "is_method": true,
+          "params": "(body: String | Bytes = \"\", contentType: String = \"text/plain; charset=utf-8\")",
+          "return_type": "HttpResponse",
+          "signature": "def ok(body: String | Bytes = \"\", contentType: String = \"text/plain; charset=utf-8\"): HttpResponse",
+          "doc": "Constructs a 200 OK HttpResponse."
+        },
+        {
+          "name": "text",
+          "is_method": true,
+          "params": "(body: String, status: Int = 200)",
+          "return_type": "HttpResponse",
+          "signature": "def text(body: String, status: Int = 200): HttpResponse",
+          "doc": "Constructs a text/plain; charset=utf-8 HttpResponse."
+        },
+        {
+          "name": "html",
+          "is_method": true,
+          "params": "(body: String, status: Int = 200)",
+          "return_type": "HttpResponse",
+          "signature": "def html(body: String, status: Int = 200): HttpResponse",
+          "doc": "Constructs a text/html; charset=utf-8 HttpResponse."
+        },
+        {
+          "name": "bytes",
+          "is_method": true,
+          "params": "(data: Bytes, contentType: String = \"application/octet-stream\", status: Int = 200)",
+          "return_type": "HttpResponse",
+          "signature": "def bytes(data: Bytes, contentType: String = \"application/octet-stream\", status: Int = 200): HttpResponse",
+          "doc": "Constructs a binary HttpResponse."
+        },
+        {
+          "name": "json",
+          "is_method": true,
+          "params": "(payload: Any, status: Int = 200)",
+          "return_type": "HttpResponse",
+          "signature": "def json(payload: Any, status: Int = 200): HttpResponse",
+          "doc": "Serializes payload as application/json and returns an HttpResponse."
+        },
+        {
+          "name": "status",
+          "is_method": true,
+          "params": "(code: Int, body: String | Bytes = \"\")",
+          "return_type": "HttpResponse",
+          "signature": "def status(code: Int, body: String | Bytes = \"\"): HttpResponse",
+          "doc": "Constructs an HttpResponse with explicit HTTP status code."
+        },
+        {
+          "name": "notFound",
+          "is_method": true,
+          "params": "(body: String = \"Not Found\")",
+          "return_type": "HttpResponse",
+          "signature": "def notFound(body: String = \"Not Found\"): HttpResponse",
+          "doc": "Constructs a 404 Not Found HttpResponse."
+        },
+        {
+          "name": "badRequest",
+          "is_method": true,
+          "params": "(body: String = \"Bad Request\")",
+          "return_type": "HttpResponse",
+          "signature": "def badRequest(body: String = \"Bad Request\"): HttpResponse",
+          "doc": "Constructs a 400 Bad Request HttpResponse."
+        },
+        {
+          "name": "redirect",
+          "is_method": true,
+          "params": "(location: String, status: Int = 302)",
+          "return_type": "HttpResponse",
+          "signature": "def redirect(location: String, status: Int = 302): HttpResponse",
+          "doc": "Constructs a 3xx redirect HttpResponse with Location header."
+        }
+      ],
       "extra_instance_members": [],
       "instance_members": [
         {
@@ -11544,6 +12813,632 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Result[Json, String]",
           "signature": "def json(): Result[Json, String]",
           "doc": "Parses response body as an RFC 8259 Json document."
+        },
+        {
+          "name": "withHeader",
+          "is_method": true,
+          "params": "(name: String, value: String)",
+          "return_type": "HttpResponse",
+          "signature": "def withHeader(name: String, value: String): HttpResponse",
+          "doc": "Returns a copy of this HttpResponse with header name set to value."
+        },
+        {
+          "name": "withHeaders",
+          "is_method": true,
+          "params": "(extra: Map[String, String])",
+          "return_type": "HttpResponse",
+          "signature": "def withHeaders(extra: Map[String, String]): HttpResponse",
+          "doc": "Returns a copy of this HttpResponse merging extra headers."
+        },
+        {
+          "name": "withStatus",
+          "is_method": true,
+          "params": "(code: Int)",
+          "return_type": "HttpResponse",
+          "signature": "def withStatus(code: Int): HttpResponse",
+          "doc": "Returns a copy of this HttpResponse with HTTP status code."
+        },
+        {
+          "name": "withContentType",
+          "is_method": true,
+          "params": "(contentType: String)",
+          "return_type": "HttpResponse",
+          "signature": "def withContentType(contentType: String): HttpResponse",
+          "doc": "Returns a copy of this HttpResponse with content-type header set."
+        }
+      ]
+    },
+    {
+      "name": "HttpServer",
+      "import_path": "std.http",
+      "signature": "class HttpServer",
+      "doc": "Background HTTP/1.1 server handle returned by Http.serveAsync (addr, host, port, url, isRunning, requestCount, close).",
+      "creation": {
+        "kind": "factory_method",
+        "how_to_create": "Http.serveAsync(addr, handler)"
+      },
+      "module_members": [],
+      "extra_instance_members": [],
+      "instance_members": [
+        {
+          "name": "addr",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "def addr: String",
+          "doc": "Bound \"host:port\" address."
+        },
+        {
+          "name": "host",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "def host: String",
+          "doc": "Bound host/IP address."
+        },
+        {
+          "name": "port",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def port: Int",
+          "doc": "Bound TCP port (useful when started on \"127.0.0.1:0\")."
+        },
+        {
+          "name": "url",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "def url: String",
+          "doc": "Base URL \"http://host:port\" for local requests."
+        },
+        {
+          "name": "isRunning",
+          "is_method": false,
+          "params": "",
+          "return_type": "Boolean",
+          "signature": "def isRunning: Boolean",
+          "doc": "True while the background HTTP server loop is active."
+        },
+        {
+          "name": "isClosed",
+          "is_method": false,
+          "params": "",
+          "return_type": "Boolean",
+          "signature": "def isClosed: Boolean",
+          "doc": "True once close() / stop() has shut down the server."
+        },
+        {
+          "name": "requestCount",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def requestCount: Int",
+          "doc": "Total number of HTTP requests handled so far."
+        },
+        {
+          "name": "close",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Unit",
+          "signature": "def close(): Unit",
+          "doc": "Stops the background HTTP server, closes the listener, and joins the worker thread."
+        },
+        {
+          "name": "stop",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Unit",
+          "signature": "def stop(): Unit",
+          "doc": "Alias for close()."
+        }
+      ]
+    },
+    {
+      "name": "Gzip",
+      "import_path": "std.compress",
+      "signature": "object Gzip",
+      "doc": "RFC 1952 Gzip compression, decompression, and convenience file readers/writers (compress, decompress, decompressString, readFile, readText, writeFile).",
+      "creation": {
+        "kind": "module_singleton",
+        "how_to_create": "Gzip.compress(data), Gzip.decompress(bytes), Gzip.decompressString(bytes), or Gzip.readFile(path)"
+      },
+      "module_members": [
+        {
+          "name": "compress",
+          "is_method": true,
+          "params": "(data: String | Bytes)",
+          "return_type": "Bytes",
+          "signature": "def compress(data: String | Bytes): Bytes",
+          "doc": "Compresses data into an RFC 1952 Gzip byte stream with CRC-32 trailer."
+        },
+        {
+          "name": "decompress",
+          "is_method": true,
+          "params": "(data: Bytes)",
+          "return_type": "Result[Bytes, String]",
+          "signature": "def decompress(data: Bytes): Result[Bytes, String]",
+          "doc": "Decompresses an RFC 1952 Gzip stream (including concatenated multi-member streams) and verifies CRC-32 & ISIZE."
+        },
+        {
+          "name": "decompressString",
+          "is_method": true,
+          "params": "(data: Bytes)",
+          "return_type": "Result[String, String]",
+          "signature": "def decompressString(data: Bytes): Result[String, String]",
+          "doc": "Decompresses an RFC 1952 Gzip stream directly into a UTF-8 String."
+        },
+        {
+          "name": "readFile",
+          "is_method": true,
+          "params": "(path: String)",
+          "return_type": "Result[Bytes, IoError]",
+          "signature": "def readFile(path: String): Result[Bytes, IoError]",
+          "doc": "Reads and gunzips file path into Bytes."
+        },
+        {
+          "name": "readText",
+          "is_method": true,
+          "params": "(path: String)",
+          "return_type": "Result[String, IoError]",
+          "signature": "def readText(path: String): Result[String, IoError]",
+          "doc": "Reads and gunzips file path into a UTF-8 String."
+        },
+        {
+          "name": "writeFile",
+          "is_method": true,
+          "params": "(path: String, data: String | Bytes)",
+          "return_type": "Result[Unit, IoError]",
+          "signature": "def writeFile(path: String, data: String | Bytes): Result[Unit, IoError]",
+          "doc": "Gzip-compresses data and writes it to file path."
+        }
+      ],
+      "extra_instance_members": [],
+      "instance_members": []
+    },
+    {
+      "name": "Zlib",
+      "import_path": "std.compress",
+      "signature": "object Zlib",
+      "doc": "RFC 1950 Zlib compression and decompression with Adler-32 integrity verification (compress, decompress, decompressString).",
+      "creation": {
+        "kind": "module_singleton",
+        "how_to_create": "Zlib.compress(data), Zlib.decompress(bytes), or Zlib.decompressString(bytes)"
+      },
+      "module_members": [
+        {
+          "name": "compress",
+          "is_method": true,
+          "params": "(data: String | Bytes)",
+          "return_type": "Bytes",
+          "signature": "def compress(data: String | Bytes): Bytes",
+          "doc": "Compresses data into an RFC 1950 Zlib stream with Adler-32 checksum."
+        },
+        {
+          "name": "decompress",
+          "is_method": true,
+          "params": "(data: Bytes)",
+          "return_type": "Result[Bytes, String]",
+          "signature": "def decompress(data: Bytes): Result[Bytes, String]",
+          "doc": "Decompresses an RFC 1950 Zlib stream and verifies its Adler-32 checksum."
+        },
+        {
+          "name": "decompressString",
+          "is_method": true,
+          "params": "(data: Bytes)",
+          "return_type": "Result[String, String]",
+          "signature": "def decompressString(data: Bytes): Result[String, String]",
+          "doc": "Decompresses an RFC 1950 Zlib stream directly into a UTF-8 String."
+        }
+      ],
+      "extra_instance_members": [],
+      "instance_members": []
+    },
+    {
+      "name": "Deflate",
+      "import_path": "std.compress",
+      "signature": "object Deflate",
+      "doc": "Raw RFC 1951 DEFLATE stream compression and decompression (compress, decompress, decompressString).",
+      "creation": {
+        "kind": "module_singleton",
+        "how_to_create": "Deflate.compress(data), Deflate.decompress(bytes), or Deflate.decompressString(bytes)"
+      },
+      "module_members": [
+        {
+          "name": "compress",
+          "is_method": true,
+          "params": "(data: String | Bytes)",
+          "return_type": "Bytes",
+          "signature": "def compress(data: String | Bytes): Bytes",
+          "doc": "Compresses data into a raw RFC 1951 DEFLATE bitstream."
+        },
+        {
+          "name": "decompress",
+          "is_method": true,
+          "params": "(data: Bytes)",
+          "return_type": "Result[Bytes, String]",
+          "signature": "def decompress(data: Bytes): Result[Bytes, String]",
+          "doc": "Decompresses a raw RFC 1951 DEFLATE bitstream into Bytes."
+        },
+        {
+          "name": "decompressString",
+          "is_method": true,
+          "params": "(data: Bytes)",
+          "return_type": "Result[String, String]",
+          "signature": "def decompressString(data: Bytes): Result[String, String]",
+          "doc": "Decompresses a raw RFC 1951 DEFLATE bitstream into a UTF-8 String."
+        }
+      ],
+      "extra_instance_members": [],
+      "instance_members": []
+    },
+    {
+      "name": "Tar",
+      "import_path": "std.archive",
+      "signature": "object Tar",
+      "doc": "USTAR & PAX Tar (.tar, .tar.gz) reader, writer, directory packer, and traversal-safe extractor.",
+      "creation": {
+        "kind": "module_singleton",
+        "how_to_create": "Tar.create(entries), Tar.createGz(entries), Tar.read(bytes), Tar.extract(path, dir), or Tar.packDir(dir)"
+      },
+      "module_members": [
+        {
+          "name": "create",
+          "is_method": true,
+          "params": "(entries: Seq[TarEntry | (String, String | Bytes)])",
+          "return_type": "Bytes",
+          "signature": "def create(entries: Seq[TarEntry]): Bytes",
+          "doc": "Builds a POSIX USTAR/PAX .tar archive in memory from TarEntry items or (path, data) tuples."
+        },
+        {
+          "name": "createGz",
+          "is_method": true,
+          "params": "(entries: Seq[TarEntry | (String, String | Bytes)])",
+          "return_type": "Bytes",
+          "signature": "def createGz(entries: Seq[TarEntry]): Bytes",
+          "doc": "Builds a gzip-compressed .tar.gz archive in memory."
+        },
+        {
+          "name": "read",
+          "is_method": true,
+          "params": "(tarBytes: Bytes)",
+          "return_type": "Result[List[TarEntry], String]",
+          "signature": "def read(tarBytes: Bytes): Result[List[TarEntry], String]",
+          "doc": "Parses a USTAR/PAX/GNU .tar byte buffer into a List[TarEntry]."
+        },
+        {
+          "name": "readGz",
+          "is_method": true,
+          "params": "(tgzBytes: Bytes)",
+          "return_type": "Result[List[TarEntry], String]",
+          "signature": "def readGz(tgzBytes: Bytes): Result[List[TarEntry], String]",
+          "doc": "Decompresses and parses a .tar.gz byte buffer into a List[TarEntry]."
+        },
+        {
+          "name": "list",
+          "is_method": true,
+          "params": "(pathOrBytes: String | Bytes)",
+          "return_type": "Result[List[String], String]",
+          "signature": "def list(pathOrBytes: String | Bytes): Result[List[String], String]",
+          "doc": "Lists entry paths inside a .tar or .tar.gz file path or byte buffer."
+        },
+        {
+          "name": "readEntry",
+          "is_method": true,
+          "params": "(pathOrBytes: String | Bytes, entryPath: String)",
+          "return_type": "Result[Option[Bytes], String]",
+          "signature": "def readEntry(pathOrBytes: String | Bytes, entryPath: String): Result[Option[Bytes], String]",
+          "doc": "Reads a single entry's raw Bytes by path from a .tar or .tar.gz file or buffer."
+        },
+        {
+          "name": "extract",
+          "is_method": true,
+          "params": "(tarOrTgzPath: String, destDir: String)",
+          "return_type": "Result[List[String], IoError]",
+          "signature": "def extract(tarOrTgzPath: String, destDir: String): Result[List[String], IoError]",
+          "doc": "Safely extracts a .tar or .tar.gz file into destDir (rejecting path traversal / Tar-Slip and restoring file modes)."
+        },
+        {
+          "name": "extractBytes",
+          "is_method": true,
+          "params": "(tarOrTgzBytes: Bytes, destDir: String)",
+          "return_type": "Result[List[String], IoError]",
+          "signature": "def extractBytes(tarOrTgzBytes: Bytes, destDir: String): Result[List[String], IoError]",
+          "doc": "Safely extracts an in-memory .tar or .tar.gz buffer into destDir."
+        },
+        {
+          "name": "packDir",
+          "is_method": true,
+          "params": "(srcDir: String, outPath: String = \"\", gzip: Boolean = false)",
+          "return_type": "Result[Bytes, IoError]",
+          "signature": "def packDir(srcDir: String, outPath: String = \"\", gzip: Boolean = false): Result[Bytes, IoError]",
+          "doc": "Recursively packs srcDir into a deterministic .tar or .tar.gz (optionally writing to outPath)."
+        }
+      ],
+      "extra_instance_members": [],
+      "instance_members": []
+    },
+    {
+      "name": "TarEntry",
+      "import_path": "std.archive",
+      "signature": "case class TarEntry / object TarEntry",
+      "doc": "Tar archive entry record (path, data, mode, mtime, isDir) constructed via TarEntry(path, data, mode = 0o644) or Tar.read.",
+      "creation": {
+        "kind": "direct_ctor",
+        "how_to_create": "TarEntry(path, data, mode = 0o644), TarEntry.file(path, data), TarEntry.dir(path), or Tar.read(bytes)"
+      },
+      "module_members": [
+        {
+          "name": "apply",
+          "is_method": true,
+          "params": "(path: String, data: String | Bytes = \"\", mode: Int = 0o644, mtime: Int = 0, isDir: Boolean = false)",
+          "return_type": "TarEntry",
+          "signature": "def TarEntry(path: String, data: String | Bytes = \"\", mode: Int = 0o644, mtime: Int = 0, isDir: Boolean = false): TarEntry",
+          "doc": "Constructs a TarEntry record."
+        },
+        {
+          "name": "file",
+          "is_method": true,
+          "params": "(path: String, data: String | Bytes, mode: Int = 0o644, mtime: Int = 0)",
+          "return_type": "TarEntry",
+          "signature": "def file(path: String, data: String | Bytes, mode: Int = 0o644, mtime: Int = 0): TarEntry",
+          "doc": "Constructs a regular-file TarEntry."
+        },
+        {
+          "name": "dir",
+          "is_method": true,
+          "params": "(path: String, mode: Int = 0o755, mtime: Int = 0)",
+          "return_type": "TarEntry",
+          "signature": "def dir(path: String, mode: Int = 0o755, mtime: Int = 0): TarEntry",
+          "doc": "Constructs a directory TarEntry."
+        }
+      ],
+      "extra_instance_members": [],
+      "instance_members": [
+        {
+          "name": "path",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "val path: String",
+          "doc": "Normalized archive entry path."
+        },
+        {
+          "name": "data",
+          "is_method": false,
+          "params": "",
+          "return_type": "Bytes",
+          "signature": "val data: Bytes",
+          "doc": "Entry payload bytes."
+        },
+        {
+          "name": "size",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "val size: Int",
+          "doc": "Uncompressed payload byte length."
+        },
+        {
+          "name": "mode",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "val mode: Int",
+          "doc": "POSIX permission bits (e.g. 0o644, 0o755)."
+        },
+        {
+          "name": "mtime",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "val mtime: Int",
+          "doc": "Modification timestamp in Unix seconds."
+        },
+        {
+          "name": "isDir",
+          "is_method": false,
+          "params": "",
+          "return_type": "Boolean",
+          "signature": "val isDir: Boolean",
+          "doc": "True if this entry is a directory."
+        },
+        {
+          "name": "isFile",
+          "is_method": false,
+          "params": "",
+          "return_type": "Boolean",
+          "signature": "val isFile: Boolean",
+          "doc": "True if this entry is a regular file."
+        },
+        {
+          "name": "text",
+          "is_method": true,
+          "params": "()",
+          "return_type": "String",
+          "signature": "def text(): String",
+          "doc": "Decodes entry data as a UTF-8 String."
+        }
+      ]
+    },
+    {
+      "name": "Zip",
+      "import_path": "std.archive",
+      "signature": "object Zip",
+      "doc": "PKZIP (.zip) reader, writer, directory packer, and traversal-safe extractor supporting STORE & DEFLATE with CRC-32 verification.",
+      "creation": {
+        "kind": "module_singleton",
+        "how_to_create": "Zip.create(entries), Zip.read(bytes), Zip.list(path), Zip.extract(path, dir), or Zip.packDir(dir)"
+      },
+      "module_members": [
+        {
+          "name": "create",
+          "is_method": true,
+          "params": "(entries: Seq[ZipEntry | (String, String | Bytes)])",
+          "return_type": "Bytes",
+          "signature": "def create(entries: Seq[ZipEntry]): Bytes",
+          "doc": "Builds a PKZIP (.zip) archive in memory using DEFLATE/STORE with CRC-32 and UNIX permissions."
+        },
+        {
+          "name": "read",
+          "is_method": true,
+          "params": "(zipBytes: Bytes)",
+          "return_type": "Result[List[ZipEntry], String]",
+          "signature": "def read(zipBytes: Bytes): Result[List[ZipEntry], String]",
+          "doc": "Parses a .zip byte buffer via its Central Directory, decompressing entries and verifying CRC-32."
+        },
+        {
+          "name": "list",
+          "is_method": true,
+          "params": "(pathOrBytes: String | Bytes)",
+          "return_type": "Result[List[String], String]",
+          "signature": "def list(pathOrBytes: String | Bytes): Result[List[String], String]",
+          "doc": "Lists entry paths inside a .zip file path or byte buffer."
+        },
+        {
+          "name": "readEntry",
+          "is_method": true,
+          "params": "(pathOrBytes: String | Bytes, entryPath: String)",
+          "return_type": "Result[Option[Bytes], String]",
+          "signature": "def readEntry(pathOrBytes: String | Bytes, entryPath: String): Result[Option[Bytes], String]",
+          "doc": "Extracts a single entry's Bytes by path from a .zip file or byte buffer."
+        },
+        {
+          "name": "extract",
+          "is_method": true,
+          "params": "(zipPath: String, destDir: String)",
+          "return_type": "Result[List[String], IoError]",
+          "signature": "def extract(zipPath: String, destDir: String): Result[List[String], IoError]",
+          "doc": "Safely extracts a .zip file into destDir (rejecting path traversal / Zip-Slip and restoring file modes)."
+        },
+        {
+          "name": "extractBytes",
+          "is_method": true,
+          "params": "(zipBytes: Bytes, destDir: String)",
+          "return_type": "Result[List[String], IoError]",
+          "signature": "def extractBytes(zipBytes: Bytes, destDir: String): Result[List[String], IoError]",
+          "doc": "Safely extracts an in-memory .zip buffer into destDir."
+        },
+        {
+          "name": "packDir",
+          "is_method": true,
+          "params": "(srcDir: String, outPath: String = \"\")",
+          "return_type": "Result[Bytes, IoError]",
+          "signature": "def packDir(srcDir: String, outPath: String = \"\"): Result[Bytes, IoError]",
+          "doc": "Recursively packs srcDir into a deterministic .zip archive (optionally writing to outPath)."
+        }
+      ],
+      "extra_instance_members": [],
+      "instance_members": []
+    },
+    {
+      "name": "ZipEntry",
+      "import_path": "std.archive",
+      "signature": "case class ZipEntry / object ZipEntry",
+      "doc": "ZIP archive entry record (path, data, mode, crc32, compressedSize, size, isDir) constructed via ZipEntry(path, data, mode = 0o644) or Zip.read.",
+      "creation": {
+        "kind": "direct_ctor",
+        "how_to_create": "ZipEntry(path, data, mode = 0o644), ZipEntry.file(path, data), ZipEntry.dir(path), or Zip.read(bytes)"
+      },
+      "module_members": [
+        {
+          "name": "apply",
+          "is_method": true,
+          "params": "(path: String, data: String | Bytes = \"\", mode: Int = 0o644, isDir: Boolean = false)",
+          "return_type": "ZipEntry",
+          "signature": "def ZipEntry(path: String, data: String | Bytes = \"\", mode: Int = 0o644, isDir: Boolean = false): ZipEntry",
+          "doc": "Constructs a ZipEntry record."
+        },
+        {
+          "name": "file",
+          "is_method": true,
+          "params": "(path: String, data: String | Bytes, mode: Int = 0o644)",
+          "return_type": "ZipEntry",
+          "signature": "def file(path: String, data: String | Bytes, mode: Int = 0o644): ZipEntry",
+          "doc": "Constructs a regular-file ZipEntry."
+        },
+        {
+          "name": "dir",
+          "is_method": true,
+          "params": "(path: String, mode: Int = 0o755)",
+          "return_type": "ZipEntry",
+          "signature": "def dir(path: String, mode: Int = 0o755): ZipEntry",
+          "doc": "Constructs a directory ZipEntry."
+        }
+      ],
+      "extra_instance_members": [],
+      "instance_members": [
+        {
+          "name": "path",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "val path: String",
+          "doc": "Normalized archive entry path."
+        },
+        {
+          "name": "data",
+          "is_method": false,
+          "params": "",
+          "return_type": "Bytes",
+          "signature": "val data: Bytes",
+          "doc": "Uncompressed entry payload bytes."
+        },
+        {
+          "name": "size",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "val size: Int",
+          "doc": "Uncompressed byte length."
+        },
+        {
+          "name": "compressedSize",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "val compressedSize: Int",
+          "doc": "Compressed byte length stored in the archive."
+        },
+        {
+          "name": "crc32",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "val crc32: Int",
+          "doc": "Unsigned IEEE 802.3 CRC-32 checksum."
+        },
+        {
+          "name": "mode",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "val mode: Int",
+          "doc": "POSIX permission bits (e.g. 0o644, 0o755)."
+        },
+        {
+          "name": "isDir",
+          "is_method": false,
+          "params": "",
+          "return_type": "Boolean",
+          "signature": "val isDir: Boolean",
+          "doc": "True if this entry is a directory."
+        },
+        {
+          "name": "isFile",
+          "is_method": false,
+          "params": "",
+          "return_type": "Boolean",
+          "signature": "val isFile: Boolean",
+          "doc": "True if this entry is a regular file."
+        },
+        {
+          "name": "text",
+          "is_method": true,
+          "params": "()",
+          "return_type": "String",
+          "signature": "def text(): String",
+          "doc": "Decodes entry data as a UTF-8 String."
         }
       ]
     },
@@ -11551,7 +13446,7 @@ stock bundle app.st -o my_app</code></pre>
       "name": "Json",
       "import_path": "std.json",
       "signature": "enum Json / object Json",
-      "doc": "Pattern-matchable JSON ADT (Null, Bool, Num, Str, Arr, Obj), RFC 8259 parser/serializer, and typed Json.decode[T].",
+      "doc": "Pattern-matchable JSON ADT (Null, Bool, Num, Str, Arr, Obj), RFC 8259 parser/serializer, and symmetric typed Json.encode / Json.decode[T].",
       "creation": {
         "kind": "direct_ctor",
         "how_to_create": "Json(value), Json.parse(text), or variants Json.Null / Json.Bool / Json.Num / Json.Str / Json.Arr / Json.Obj"
@@ -11643,7 +13538,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(value: Any)",
           "return_type": "String",
           "signature": "def stringify(value: Any): String",
-          "doc": "Serializes a Json AST or StOck case class/collection to compact JSON text."
+          "doc": "Serializes a Json AST or StOck case class/enum/collection to compact JSON text."
+        },
+        {
+          "name": "encode",
+          "is_method": true,
+          "params": "(value: T)",
+          "return_type": "String",
+          "signature": "def encode[T](value: T): String",
+          "doc": "Serializes a typed StOck case class, enum, Option, tuple, Map, or collection symmetrically to JSON text."
         },
         {
           "name": "pretty",
@@ -11659,7 +13562,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(rawOrJson: String | Json)",
           "return_type": "Result[T, String]",
           "signature": "def decode[T](rawOrJson: String | Json): Result[T, String]",
-          "doc": "Decodes JSON text or a Json AST directly into typed case class / collection T."
+          "doc": "Decodes JSON text or a Json AST directly into typed case class / enum / collection T."
         }
       ],
       "extra_instance_members": [],
@@ -11900,7 +13803,7 @@ stock bundle app.st -o my_app</code></pre>
       "name": "Toml",
       "import_path": "std.toml",
       "signature": "object Toml",
-      "doc": "TOML v1.0 document parser (into Json or Map) and serializer.",
+      "doc": "TOML v1.0 document parser, serializer, and symmetric typed Toml.encode / Toml.decode[T].",
       "creation": {
         "kind": "module_singleton",
         "how_to_create": "Toml.parse(text), Toml.parseMap(text), or Toml.stringify(value)"
@@ -11929,6 +13832,22 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "String",
           "signature": "def stringify(value: Any): String",
           "doc": "Serializes a Map, Json.Obj, or case class into TOML text."
+        },
+        {
+          "name": "encode",
+          "is_method": true,
+          "params": "(value: T)",
+          "return_type": "String",
+          "signature": "def encode[T](value: T): String",
+          "doc": "Serializes a typed StOck case class or Map symmetrically into TOML v1.0 text."
+        },
+        {
+          "name": "decode",
+          "is_method": true,
+          "params": "(rawOrJson: String | Json)",
+          "return_type": "Result[T, String]",
+          "signature": "def decode[T](rawOrJson: String | Json): Result[T, String]",
+          "doc": "Decodes a TOML v1.0 document directly into typed case class / Map T."
         }
       ],
       "extra_instance_members": [],
@@ -12163,11 +14082,49 @@ stock bundle app.st -o my_app</code></pre>
     {
       "name": "Cli",
       "import_path": "std.cli",
-      "signature": "object Cli (alias: Args)",
+      "signature": "object Cli",
       "doc": "Declarative CLI specification builder (Cli.spec) and schemaless argument parser.",
       "creation": {
         "kind": "module_singleton",
         "how_to_create": "Cli.spec(name, desc), Cli.parse(args), or Cli.parseSys()"
+      },
+      "module_members": [
+        {
+          "name": "parseSys",
+          "is_method": true,
+          "params": "()",
+          "return_type": "ParsedArgs",
+          "signature": "def parseSys(): ParsedArgs",
+          "doc": "Parses process CLI arguments without a schema."
+        },
+        {
+          "name": "parse",
+          "is_method": true,
+          "params": "(args: Seq[String])",
+          "return_type": "ParsedArgs",
+          "signature": "def parse(args: Seq[String]): ParsedArgs",
+          "doc": "Parses an argument list without a schema into flags, options, and positionals."
+        },
+        {
+          "name": "spec",
+          "is_method": true,
+          "params": "(name: String, description: String = \"\")",
+          "return_type": "CliSpec",
+          "signature": "def spec(name: String, description: String = \"\"): CliSpec",
+          "doc": "Creates a declarative CLI parser specification builder."
+        }
+      ],
+      "extra_instance_members": [],
+      "instance_members": []
+    },
+    {
+      "name": "Args",
+      "import_path": "std.cli",
+      "signature": "object Args",
+      "doc": "CLI argument parser alias for Cli (Args.parseSys, Args.parse, Args.spec).",
+      "creation": {
+        "kind": "module_singleton",
+        "how_to_create": "Args.spec(name, desc), Args.parse(args), or Args.parseSys()"
       },
       "module_members": [
         {
@@ -12471,10 +14428,10 @@ stock bundle app.st -o my_app</code></pre>
       "name": "Crypto",
       "import_path": "std.crypto",
       "signature": "object Crypto",
-      "doc": "OS CSPRNG randomBytes/randomUuid, CRC32/Adler32, SHA-256/384/512, SHA3-256, BLAKE2b, BLAKE3, HMAC, and constantTimeEquals.",
+      "doc": "OS CSPRNG randomBytes/uuidV4/uuidV7, CRC32/Adler32, SHA-256/384/512, SHA3-256, BLAKE2b, BLAKE3, HMAC, XChaCha20-Poly1305 / AES-256-GCM AEAD encryption, and constantTimeEquals.",
       "creation": {
         "kind": "module_singleton",
-        "how_to_create": "Crypto.sha256(data), Crypto.blake3(data), Crypto.randomBytes(n), or Crypto.randomUuid()"
+        "how_to_create": "Crypto.sha256(data), Crypto.blake3(data), Crypto.uuidV4(), Crypto.uuidV7(), or Crypto.encrypt(key, data)"
       },
       "module_members": [
         {
@@ -12508,6 +14465,22 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "String",
           "signature": "def randomUuid(): String",
           "doc": "Generates an RFC 4122 v4 random UUID string."
+        },
+        {
+          "name": "uuidV4",
+          "is_method": true,
+          "params": "()",
+          "return_type": "String",
+          "signature": "def uuidV4(): String",
+          "doc": "Generates an RFC 9562 / 4122 version-4 random UUID string."
+        },
+        {
+          "name": "uuidV7",
+          "is_method": true,
+          "params": "()",
+          "return_type": "String",
+          "signature": "def uuidV7(): String",
+          "doc": "Generates a time-sortable RFC 9562 version-7 UUID string (48-bit Unix ms + 74 CSPRNG bits)."
         },
         {
           "name": "crc32",
@@ -12628,6 +14601,78 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Result[String, String]",
           "signature": "def hmac(algorithm: String, key: String | Bytes, data: String | Bytes): Result[String, String]",
           "doc": "Computes HMAC for algorithm (\"sha256\", \"sha384\", \"sha512\", \"sha3-256\")."
+        },
+        {
+          "name": "encrypt",
+          "is_method": true,
+          "params": "(key32: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\")",
+          "return_type": "Result[Bytes, String]",
+          "signature": "def encrypt(key32: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]",
+          "doc": "Encrypts and authenticates plaintext using XChaCha20-Poly1305 with a fresh 24-byte CSPRNG nonce (returns nonce24 || ciphertext || tag16)."
+        },
+        {
+          "name": "decrypt",
+          "is_method": true,
+          "params": "(key32: String | Bytes, sealed: Bytes, aad: String | Bytes = \"\")",
+          "return_type": "Result[Bytes, String]",
+          "signature": "def decrypt(key32: String | Bytes, sealed: Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]",
+          "doc": "Verifies and decrypts an XChaCha20-Poly1305 payload produced by Crypto.encrypt."
+        },
+        {
+          "name": "decryptString",
+          "is_method": true,
+          "params": "(key32: String | Bytes, sealed: Bytes, aad: String | Bytes = \"\")",
+          "return_type": "Result[String, String]",
+          "signature": "def decryptString(key32: String | Bytes, sealed: Bytes, aad: String | Bytes = \"\"): Result[String, String]",
+          "doc": "Verifies and decrypts an XChaCha20-Poly1305 payload directly into a UTF-8 String."
+        },
+        {
+          "name": "xchacha20Poly1305Seal",
+          "is_method": true,
+          "params": "(key32: String | Bytes, nonce24: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\")",
+          "return_type": "Result[Bytes, String]",
+          "signature": "def xchacha20Poly1305Seal(key32: String | Bytes, nonce24: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]",
+          "doc": "Deterministic explicit-nonce XChaCha20-Poly1305 seal returning ciphertext || tag16."
+        },
+        {
+          "name": "xchacha20Poly1305Open",
+          "is_method": true,
+          "params": "(key32: String | Bytes, nonce24: String | Bytes, ciphertextAndTag: Bytes, aad: String | Bytes = \"\")",
+          "return_type": "Result[Bytes, String]",
+          "signature": "def xchacha20Poly1305Open(key32: String | Bytes, nonce24: String | Bytes, ciphertextAndTag: Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]",
+          "doc": "Deterministic explicit-nonce XChaCha20-Poly1305 open."
+        },
+        {
+          "name": "chacha20Poly1305Seal",
+          "is_method": true,
+          "params": "(key32: String | Bytes, nonce12: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\")",
+          "return_type": "Result[Bytes, String]",
+          "signature": "def chacha20Poly1305Seal(key32: String | Bytes, nonce12: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]",
+          "doc": "Deterministic RFC 8439 ChaCha20-Poly1305 seal (12-byte nonce) returning ciphertext || tag16."
+        },
+        {
+          "name": "chacha20Poly1305Open",
+          "is_method": true,
+          "params": "(key32: String | Bytes, nonce12: String | Bytes, ciphertextAndTag: Bytes, aad: String | Bytes = \"\")",
+          "return_type": "Result[Bytes, String]",
+          "signature": "def chacha20Poly1305Open(key32: String | Bytes, nonce12: String | Bytes, ciphertextAndTag: Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]",
+          "doc": "Deterministic RFC 8439 ChaCha20-Poly1305 open (12-byte nonce)."
+        },
+        {
+          "name": "aes256GcmSeal",
+          "is_method": true,
+          "params": "(key32: String | Bytes, nonce12: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\")",
+          "return_type": "Result[Bytes, String]",
+          "signature": "def aes256GcmSeal(key32: String | Bytes, nonce12: String | Bytes, plaintext: String | Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]",
+          "doc": "Deterministic AES-256-GCM seal (12-byte nonce) returning ciphertext || tag16."
+        },
+        {
+          "name": "aes256GcmOpen",
+          "is_method": true,
+          "params": "(key32: String | Bytes, nonce12: String | Bytes, ciphertextAndTag: Bytes, aad: String | Bytes = \"\")",
+          "return_type": "Result[Bytes, String]",
+          "signature": "def aes256GcmOpen(key32: String | Bytes, nonce12: String | Bytes, ciphertextAndTag: Bytes, aad: String | Bytes = \"\"): Result[Bytes, String]",
+          "doc": "Deterministic AES-256-GCM open (12-byte nonce)."
         },
         {
           "name": "constantTimeEquals",
@@ -14323,554 +16368,6 @@ stock bundle app.st -o my_app</code></pre>
       "instance_members": []
     },
     {
-      "name": "Args",
-      "import_path": "std.cli",
-      "signature": "object Args",
-      "doc": "CLI argument parser alias for Cli (Args.parseSys, Args.parse, Args.spec).",
-      "creation": {
-        "kind": "module_singleton",
-        "how_to_create": "Args.spec(name, desc), Args.parse(args), or Args.parseSys()"
-      },
-      "module_members": [
-        {
-          "name": "parseSys",
-          "is_method": true,
-          "params": "()",
-          "return_type": "ParsedArgs",
-          "signature": "def parseSys(): ParsedArgs",
-          "doc": "Parses process CLI arguments without a schema."
-        },
-        {
-          "name": "parse",
-          "is_method": true,
-          "params": "(args: Seq[String])",
-          "return_type": "ParsedArgs",
-          "signature": "def parse(args: Seq[String]): ParsedArgs",
-          "doc": "Parses an argument list without a schema into flags, options, and positionals."
-        },
-        {
-          "name": "spec",
-          "is_method": true,
-          "params": "(name: String, description: String = \"\")",
-          "return_type": "CliSpec",
-          "signature": "def spec(name: String, description: String = \"\"): CliSpec",
-          "doc": "Creates a declarative CLI parser specification builder."
-        }
-      ],
-      "extra_instance_members": [],
-      "instance_members": []
-    },
-    {
-      "name": "View",
-      "import_path": "std.collections",
-      "signature": "object View",
-      "doc": "Alias for Iterator — lazy streaming collection view.",
-      "creation": {
-        "kind": "direct_ctor",
-        "how_to_create": "View(e1, e2, ...) or Iterator.range(lo, hi)"
-      },
-      "module_members": [
-        {
-          "name": "empty",
-          "is_method": true,
-          "params": "()",
-          "return_type": "Iterator[T]",
-          "signature": "def empty[T](): Iterator[T]",
-          "doc": "Returns an empty Iterator[T]."
-        },
-        {
-          "name": "of",
-          "is_method": true,
-          "params": "(elems: T*)",
-          "return_type": "Iterator[T]",
-          "signature": "def of[T](elems: T*): Iterator[T]",
-          "doc": "Creates a lazy Iterator[T] over the given elements."
-        },
-        {
-          "name": "range",
-          "is_method": true,
-          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
-          "return_type": "Iterator[Int]",
-          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): Iterator[Int]",
-          "doc": "Lazily yields integers from start until endExclusive."
-        },
-        {
-          "name": "rangeInclusive",
-          "is_method": true,
-          "params": "(start: Int, endInclusive: Int, step: Int = 1)",
-          "return_type": "Iterator[Int]",
-          "signature": "def rangeInclusive(start: Int, endInclusive: Int, step: Int = 1): Iterator[Int]",
-          "doc": "Lazily yields integers from start through endInclusive."
-        },
-        {
-          "name": "from",
-          "is_method": true,
-          "params": "(start: Int, step: Int = 1)",
-          "return_type": "Iterator[Int]",
-          "signature": "def from(start: Int, step: Int = 1): Iterator[Int]",
-          "doc": "Creates an infinite arithmetic Iterator[Int] starting at start."
-        },
-        {
-          "name": "iterate",
-          "is_method": true,
-          "params": "(seed: T, next: T => T)",
-          "return_type": "Iterator[T]",
-          "signature": "def iterate[T](seed: T, next: T => T): Iterator[T]",
-          "doc": "Creates an infinite Iterator yielding seed, next(seed), next(next(seed)), ..."
-        },
-        {
-          "name": "continually",
-          "is_method": true,
-          "params": "(elemFn: () => T)",
-          "return_type": "Iterator[T]",
-          "signature": "def continually[T](elemFn: () => T): Iterator[T]",
-          "doc": "Creates an infinite Iterator repeatedly evaluating elemFn()."
-        },
-        {
-          "name": "fill",
-          "is_method": true,
-          "params": "(n: Int, elemFn: () => T)",
-          "return_type": "Iterator[T]",
-          "signature": "def fill[T](n: Int, elemFn: () => T): Iterator[T]",
-          "doc": "Lazily evaluates elemFn() n times."
-        },
-        {
-          "name": "unfold",
-          "is_method": true,
-          "params": "(init: S, step: S => Option[(T, S)])",
-          "return_type": "Iterator[T]",
-          "signature": "def unfold[S, T](init: S, step: S => Option[(T, S)]): Iterator[T]",
-          "doc": "Builds a lazy Iterator from state init until step returns None."
-        },
-        {
-          "name": "fromNext",
-          "is_method": true,
-          "params": "(pull: () => Option[T])",
-          "return_type": "Iterator[T]",
-          "signature": "def fromNext[T](pull: () => Option[T]): Iterator[T]",
-          "doc": "Wraps a stateful () => Option[T] producer as a lazy Iterator[T]."
-        }
-      ],
-      "extra_instance_members": [],
-      "instance_members": [
-        {
-          "name": "hasNext",
-          "is_method": false,
-          "params": "",
-          "return_type": "Boolean",
-          "signature": "def hasNext: Boolean",
-          "doc": "Returns true if at least one more element is available."
-        },
-        {
-          "name": "next",
-          "is_method": true,
-          "params": "()",
-          "return_type": "T",
-          "signature": "def next(): T",
-          "doc": "Advances and returns the next element (panics if exhausted)."
-        },
-        {
-          "name": "nextOpt",
-          "is_method": true,
-          "params": "()",
-          "return_type": "Option[T]",
-          "signature": "def nextOpt(): Option[T]",
-          "doc": "Advances and returns Some(elem), or None when exhausted."
-        },
-        {
-          "name": "map",
-          "is_method": true,
-          "params": "(fn: T => U)",
-          "return_type": "Iterator[U]",
-          "signature": "def map[U](fn: T => U): Iterator[U]",
-          "doc": "Lazily transforms elements as they are pulled."
-        },
-        {
-          "name": "filter",
-          "is_method": true,
-          "params": "(pred: T => Boolean)",
-          "return_type": "Iterator[T]",
-          "signature": "def filter(pred: T => Boolean): Iterator[T]",
-          "doc": "Lazily retains elements satisfying pred."
-        },
-        {
-          "name": "filterNot",
-          "is_method": true,
-          "params": "(pred: T => Boolean)",
-          "return_type": "Iterator[T]",
-          "signature": "def filterNot(pred: T => Boolean): Iterator[T]",
-          "doc": "Lazily retains elements where pred returns false."
-        },
-        {
-          "name": "flatMap",
-          "is_method": true,
-          "params": "(fn: T => Iterable[U])",
-          "return_type": "Iterator[U]",
-          "signature": "def flatMap[U](fn: T => Iterable[U]): Iterator[U]",
-          "doc": "Lazily expands each element into a sub-iterator."
-        },
-        {
-          "name": "take",
-          "is_method": true,
-          "params": "(n: Int)",
-          "return_type": "Iterator[T]",
-          "signature": "def take(n: Int): Iterator[T]",
-          "doc": "Lazily yields at most the first n elements."
-        },
-        {
-          "name": "drop",
-          "is_method": true,
-          "params": "(n: Int)",
-          "return_type": "Iterator[T]",
-          "signature": "def drop(n: Int): Iterator[T]",
-          "doc": "Lazily skips the first n elements."
-        },
-        {
-          "name": "takeWhile",
-          "is_method": true,
-          "params": "(pred: T => Boolean)",
-          "return_type": "Iterator[T]",
-          "signature": "def takeWhile(pred: T => Boolean): Iterator[T]",
-          "doc": "Lazily yields elements until pred returns false."
-        },
-        {
-          "name": "dropWhile",
-          "is_method": true,
-          "params": "(pred: T => Boolean)",
-          "return_type": "Iterator[T]",
-          "signature": "def dropWhile(pred: T => Boolean): Iterator[T]",
-          "doc": "Lazily skips leading elements satisfying pred."
-        },
-        {
-          "name": "zip",
-          "is_method": true,
-          "params": "(other: Iterable[U])",
-          "return_type": "Iterator[(T, U)]",
-          "signature": "def zip[U](other: Iterable[U]): Iterator[(T, U)]",
-          "doc": "Lazily pairs elements with other until either ends."
-        },
-        {
-          "name": "zipWithIndex",
-          "is_method": false,
-          "params": "",
-          "return_type": "Iterator[(T, Int)]",
-          "signature": "def zipWithIndex: Iterator[(T, Int)]",
-          "doc": "Lazily pairs each element with its 0-based index."
-        },
-        {
-          "name": "concat",
-          "is_method": true,
-          "params": "(other: Iterable[T])",
-          "return_type": "Iterator[T]",
-          "signature": "def concat(other: Iterable[T]): Iterator[T]",
-          "doc": "Lazily chains other after this iterator (also ++)."
-        },
-        {
-          "name": "distinct",
-          "is_method": false,
-          "params": "",
-          "return_type": "Iterator[T]",
-          "signature": "def distinct: Iterator[T]",
-          "doc": "Lazily yields only the first occurrence of each element."
-        },
-        {
-          "name": "tapEach",
-          "is_method": true,
-          "params": "(fn: T => Unit)",
-          "return_type": "Iterator[T]",
-          "signature": "def tapEach(fn: T => Unit): Iterator[T]",
-          "doc": "Lazily runs side-effect fn on each yielded element."
-        },
-        {
-          "name": "foreach",
-          "is_method": true,
-          "params": "(fn: T => Unit)",
-          "return_type": "Unit",
-          "signature": "def foreach(fn: T => Unit): Unit",
-          "doc": "Consumes the iterator, invoking fn on every element."
-        },
-        {
-          "name": "foldLeft",
-          "is_method": true,
-          "params": "(init: U, op: (U, T) => U)",
-          "return_type": "U",
-          "signature": "def foldLeft[U](init: U, op: (U, T) => U): U",
-          "doc": "Consumes the iterator with a left fold in O(1) memory."
-        },
-        {
-          "name": "reduce",
-          "is_method": true,
-          "params": "(op: (T, T) => T)",
-          "return_type": "T",
-          "signature": "def reduce(op: (T, T) => T): T",
-          "doc": "Consumes and reduces a non-empty iterator."
-        },
-        {
-          "name": "reduceOpt",
-          "is_method": true,
-          "params": "(op: (T, T) => T)",
-          "return_type": "Option[T]",
-          "signature": "def reduceOpt(op: (T, T) => T): Option[T]",
-          "doc": "Consumes and reduces an iterator, returning None if empty."
-        },
-        {
-          "name": "find",
-          "is_method": true,
-          "params": "(pred: T => Boolean)",
-          "return_type": "Option[T]",
-          "signature": "def find(pred: T => Boolean): Option[T]",
-          "doc": "Stops at and returns Some(first) matching pred, or None."
-        },
-        {
-          "name": "exists",
-          "is_method": true,
-          "params": "(pred: T => Boolean)",
-          "return_type": "Boolean",
-          "signature": "def exists(pred: T => Boolean): Boolean",
-          "doc": "Short-circuits true as soon as an element satisfies pred."
-        },
-        {
-          "name": "forall",
-          "is_method": true,
-          "params": "(pred: T => Boolean)",
-          "return_type": "Boolean",
-          "signature": "def forall(pred: T => Boolean): Boolean",
-          "doc": "Short-circuits false as soon as an element fails pred."
-        },
-        {
-          "name": "count",
-          "is_method": false,
-          "params": "",
-          "return_type": "Int",
-          "signature": "def count: Int",
-          "doc": "Consumes the iterator and counts total elements."
-        },
-        {
-          "name": "sum",
-          "is_method": false,
-          "params": "",
-          "return_type": "T",
-          "signature": "def sum: T",
-          "doc": "Consumes and sums numeric elements."
-        },
-        {
-          "name": "minOpt",
-          "is_method": false,
-          "params": "",
-          "return_type": "Option[T]",
-          "signature": "def minOpt: Option[T]",
-          "doc": "Consumes and returns the smallest element, or None."
-        },
-        {
-          "name": "maxOpt",
-          "is_method": false,
-          "params": "",
-          "return_type": "Option[T]",
-          "signature": "def maxOpt: Option[T]",
-          "doc": "Consumes and returns the largest element, or None."
-        },
-        {
-          "name": "mkString",
-          "is_method": true,
-          "params": "(sep: String = \"\")",
-          "return_type": "String",
-          "signature": "def mkString(sep: String = \"\"): String",
-          "doc": "Consumes and joins formatted elements into a String."
-        },
-        {
-          "name": "toList",
-          "is_method": false,
-          "params": "",
-          "return_type": "List[T]",
-          "signature": "def toList: List[T]",
-          "doc": "Materializes remaining elements into a List[T]."
-        },
-        {
-          "name": "toArray",
-          "is_method": false,
-          "params": "",
-          "return_type": "Array[T]",
-          "signature": "def toArray: Array[T]",
-          "doc": "Materializes remaining elements into an Array[T]."
-        },
-        {
-          "name": "toSet",
-          "is_method": false,
-          "params": "",
-          "return_type": "Set[T]",
-          "signature": "def toSet: Set[T]",
-          "doc": "Materializes remaining elements into a Set[T]."
-        },
-        {
-          "name": "toMap",
-          "is_method": false,
-          "params": "",
-          "return_type": "Map[K, V]",
-          "signature": "def toMap: Map[K, V]",
-          "doc": "Materializes (key, value) pairs into a Map[K, V]."
-        }
-      ]
-    },
-    {
-      "name": "MutableSet",
-      "import_path": "std.collections",
-      "signature": "object MutableSet",
-      "doc": "Mutable structural hash set companion object.",
-      "creation": {
-        "kind": "direct_ctor",
-        "how_to_create": "MutableSet(e1, e2, ...) or MutableSet.empty()"
-      },
-      "module_members": [
-        {
-          "name": "empty",
-          "is_method": true,
-          "params": "()",
-          "return_type": "Any",
-          "signature": "def empty(): Collection",
-          "doc": "Creates an empty collection instance."
-        },
-        {
-          "name": "of",
-          "is_method": true,
-          "params": "(elems: Any*)",
-          "return_type": "Any",
-          "signature": "def of(elems: T*): Collection[T]",
-          "doc": "Creates a collection containing the given elements."
-        },
-        {
-          "name": "fromSeq",
-          "is_method": true,
-          "params": "(seq: Seq[Any])",
-          "return_type": "Any",
-          "signature": "def fromSeq(seq: Seq[T]): Collection[T]",
-          "doc": "Constructs a collection from an existing sequence of elements or pairs."
-        },
-        {
-          "name": "fill",
-          "is_method": true,
-          "params": "(n: Int, elem: T)",
-          "return_type": "List[T]",
-          "signature": "def fill[T](n: Int, elem: T): Collection[T]",
-          "doc": "Creates a collection of length n filled with elem."
-        },
-        {
-          "name": "range",
-          "is_method": true,
-          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
-          "return_type": "List[Int]",
-          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]",
-          "doc": "Creates an integer sequence from start up to endExclusive."
-        }
-      ],
-      "extra_instance_members": [],
-      "instance_members": [
-        {
-          "name": "size",
-          "is_method": false,
-          "params": "",
-          "return_type": "Int",
-          "signature": "def size: Int",
-          "doc": "Returns the number of distinct elements in the set."
-        },
-        {
-          "name": "isEmpty",
-          "is_method": false,
-          "params": "",
-          "return_type": "Boolean",
-          "signature": "def isEmpty: Boolean",
-          "doc": "Returns true if the set is empty."
-        },
-        {
-          "name": "nonEmpty",
-          "is_method": false,
-          "params": "",
-          "return_type": "Boolean",
-          "signature": "def nonEmpty: Boolean",
-          "doc": "Returns true if the set is non-empty."
-        },
-        {
-          "name": "contains",
-          "is_method": true,
-          "params": "(elem: T)",
-          "return_type": "Boolean",
-          "signature": "def contains(elem: T): Boolean",
-          "doc": "Returns true if elem is a member of the set."
-        },
-        {
-          "name": "add",
-          "is_method": true,
-          "params": "(elem: T)",
-          "return_type": "Set[T]",
-          "signature": "def add(elem: T): Set[T]",
-          "doc": "Returns a set including elem (mutates in place on MutableSet)."
-        },
-        {
-          "name": "remove",
-          "is_method": true,
-          "params": "(elem: T)",
-          "return_type": "Set[T]",
-          "signature": "def remove(elem: T): Set[T]",
-          "doc": "Removes elem from the set."
-        },
-        {
-          "name": "union",
-          "is_method": true,
-          "params": "(other: Set[T])",
-          "return_type": "Set[T]",
-          "signature": "def union(other: Set[T]): Set[T]",
-          "doc": "Returns the set union of this set and other."
-        },
-        {
-          "name": "intersect",
-          "is_method": true,
-          "params": "(other: Set[T])",
-          "return_type": "Set[T]",
-          "signature": "def intersect(other: Set[T]): Set[T]",
-          "doc": "Returns the set intersection of this set and other."
-        },
-        {
-          "name": "diff",
-          "is_method": true,
-          "params": "(other: Set[T])",
-          "return_type": "Set[T]",
-          "signature": "def diff(other: Set[T]): Set[T]",
-          "doc": "Returns elements in this set that are not in other."
-        },
-        {
-          "name": "subsetOf",
-          "is_method": true,
-          "params": "(other: Set[T])",
-          "return_type": "Boolean",
-          "signature": "def subsetOf(other: Set[T]): Boolean",
-          "doc": "Returns true if every element of this set belongs to other."
-        },
-        {
-          "name": "toList",
-          "is_method": false,
-          "params": "",
-          "return_type": "List[T]",
-          "signature": "def toList: List[T]",
-          "doc": "Returns the set's elements as a List[T]."
-        },
-        {
-          "name": "foreach",
-          "is_method": true,
-          "params": "(fn: T => Unit)",
-          "return_type": "Unit",
-          "signature": "def foreach(fn: T => Unit): Unit",
-          "doc": "Applies fn to each element in the set."
-        },
-        {
-          "name": "iterator",
-          "is_method": false,
-          "params": "",
-          "return_type": "Iterator[T]",
-          "signature": "def iterator: Iterator[T]",
-          "doc": "Returns a lazy Iterator[T] over set elements."
-        }
-      ]
-    },
-    {
       "name": "Int",
       "import_path": "std.math",
       "signature": "type Int",
@@ -15105,7 +16602,7 @@ stock bundle app.st -o my_app</code></pre>
     }
   ]
 }
-  </script>
+</script>
 
   <!-- Tab Router, JSON-to-DOM API Renderer, Method Indexer, Unified Fuzzy Search, ScrollSpy & Theme Script -->
   <script>
@@ -15312,31 +16809,31 @@ stock bundle app.st -o my_app</code></pre>
         // Group `std.*` imports into logical navigation tiers, keeping an automatic fallback for any new module
         const TIER_DEFS = [
           {
-            banner: "II. Errors, Text, Bytes, Data Formats & Regex",
-            sidebarTitle: "Errors, Text & Data",
-            catTitle: "Errors, Text, Data & Regex",
-            catDesc: "Option/Result, structured errors, UTF-8 text, byte buffers, JSON/TOML/CSV, Base64/URLs & regexes.",
-            modules: ["std.result", "std.errors", "std.text", "std.bytes", "std.regex", "std.encoding", "std.json", "std.csv", "std.toml"]
+            banner: "II. Errors, Text, Bytes, Compression, Archives & Data Formats",
+            sidebarTitle: "Text, Archives & Data",
+            catTitle: "Errors, Text, Archives & Data",
+            catDesc: "Option/Result, structured errors, UTF-8 text, Bytes, Gzip/Zlib/Deflate, Tar/Zip, symmetric JSON/TOML/CSV, Base64/URLs & regexes.",
+            modules: ["std.result", "std.errors", "std.text", "std.bytes", "std.compress", "std.archive", "std.regex", "std.encoding", "std.json", "std.csv", "std.toml"]
           },
           {
             banner: "III. Collections, Streams & Ordering",
             sidebarTitle: "Collections & Streams",
             catTitle: "Collections, Queues & Iterators",
-            catDesc: "Immutable & mutable sequences, deques, priority queues, hash maps/sets, lazy iterators & Ordering.",
+            catDesc: "Immutable & mutable sequences, deques, priority queues, hash maps/sets, lazy iterators/views & Ordering.",
             modules: ["std.collections"]
           },
           {
             banner: "IV. Filesystem, I/O, CLI, OS, Process & Time",
             sidebarTitle: "Files, CLI, OS & Time",
             catTitle: "Files, Paths, CLI, OS & Time",
-            catDesc: "Paths, streaming File I/O, terminal streams, declarative CLI parser, subprocesses & DateTime math.",
+            catDesc: "Paths, File I/O & Fs.chmod, TTY/password Console streams, declarative CLI parser, shell quoting & DateTime math.",
             modules: ["std.path", "std.fs", "std.io", "std.cli", "std.os", "std.process", "std.time"]
           },
           {
-            banner: "V. Concurrency, Networking, Crypto, C FFI, Math & Testing",
+            banner: "V. Concurrency, Networking, HTTP, Crypto, C FFI, Math & Testing",
             sidebarTitle: "Concurrency, Net, FFI & Math",
             catTitle: "Concurrency, Net, Crypto, FFI & Math",
-            catDesc: "Worker-VM Tasks/Channels/Poll, OS Signals, TCP/TLS/UDP & HTTP, CSPRNG/SHA/BLAKE3, C FFI, Math & @test.",
+            catDesc: "Worker-VM Tasks/Channels/Poll, OS Signals, TCP/TLS/UDP/Unix sockets, HTTP client & server, UUID/AEAD Crypto, C FFI, Math & @test.",
             modules: ["std.concurrent", "std.sync", "std.signal", "std.net", "std.http", "std.crypto", "std.ffi", "std.math", "std.test"]
           }
         ];

@@ -913,9 +913,9 @@ handle_fs_module_invoke :: proc(
 	_ = pop(vm, allocator)
 
 	// Temp file / dir with optional prefix (`0` or `1` arg)
-	if (arity == 0 || arity == 1) && (method_name == "createTempFile" || method_name == "openTempFile" || method_name == "createTempDir") {
+	if (arity == 0 || arity == 1) && (method_name == "createTempFile" || method_name == "openTempFile" || method_name == "createTempDir" || method_name == "tempDir") {
 		prefix := utils.to_string(args[0].value) if arity == 1 else "stock-"
-		if method_name == "createTempDir" {
+		if method_name == "createTempDir" || method_name == "tempDir" {
 			tdir, terr := os.make_directory_temp("", prefix, allocator)
 			if terr != nil {
 				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, terr, prefix, allocator)))
@@ -943,7 +943,7 @@ handle_fs_module_invoke :: proc(
 	if arity == 1 {
 		path := utils.to_string(args[0].value)
 		switch method_name {
-		case "readString":
+		case "readString", "readText":
 			raw, err := os.read_entire_file_from_path(path, allocator)
 			if err != nil {
 				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, err, path, allocator)))
@@ -1124,7 +1124,7 @@ handle_fs_module_invoke :: proc(
 			if !ok_c do return false
 			push(vm, alloc_ok_variant(vm, res))
 			return false
-		case "writeString":
+		case "writeString", "writeText":
 			content := utils.to_string(args[1].value)
 			err := os.write_entire_file_from_string(path, content)
 			if err != nil {
@@ -1144,7 +1144,7 @@ handle_fs_module_invoke :: proc(
 			}
 			push(vm, alloc_ok_variant(vm, types.data(nil, nil)))
 			return false
-		case "appendString":
+		case "appendString", "appendText":
 			content := utils.to_string(args[1].value)
 			f, err := os.open(path, {.Write, .Append, .Create}, os.Permissions_Default_File)
 			if err != nil {
@@ -1206,6 +1206,19 @@ handle_fs_module_invoke :: proc(
 		case "symlink":
 			link_path := utils.to_string(args[1].value)
 			err := os.symlink(path, link_path)
+			if err != nil {
+				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, err, path, allocator)))
+				return false
+			}
+			push(vm, alloc_ok_variant(vm, types.data(nil, nil)))
+			return false
+		case "chmod":
+			mode_bits := utils.to_int(args[1].value)
+			if mode_bits < 0 || mode_bits > 0o7777 {
+				push(vm, alloc_err_variant(vm, io_custom_error(vm, "InvalidInput", fmt.aprintf("Invalid permission mode 0o%o", mode_bits, allocator = allocator), allocator)))
+				return false
+			}
+			err := os.chmod(path, transmute(os.Permissions)u32(mode_bits & 0o7777))
 			if err != nil {
 				push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, err, path, allocator)))
 				return false

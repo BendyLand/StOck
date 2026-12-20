@@ -1664,7 +1664,10 @@ canonicalize_type_head :: proc(c: ^StCompiler, fs: ^FuncScope, raw_name: string)
 	     "Bytes", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet",
 	     "StringBuilder", "Regex", "RegexMatch", "File", "SeekFrom", "FileStat", "DirEntry",
 	     "ProcessResult", "ChildProcess", "DateTime", "Duration",
-	     "ParsedUrl", "Json", "CliSpec", "ParsedArgs", "TcpStream", "TcpListener", "UdpSocket", "HttpResponse",
+	     "ParsedUrl", "Json", "CliSpec", "ParsedArgs",
+	     "TcpStream", "TcpListener", "UdpSocket", "UnixStream", "UnixListener",
+	     "HttpRequest", "HttpResponse", "HttpServer",
+	     "TarEntry", "ZipEntry",
 	     "Future", "Channel", "Mutex", "AtomicInt", "Poll", "Signal",
 	     "Ffi", "DynLib", "FfiFn", "CPtr":
 		return eff_name
@@ -2877,6 +2880,12 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 						return make_result_type("DateTime", "String", c.arena)
 					case "Json#Module":
 						return make_named_type("Json", nil, c.arena)
+					case "HttpResponse#Module":
+						return make_named_type("HttpResponse", nil, c.arena)
+					case "TarEntry#Module":
+						return make_named_type("TarEntry", nil, c.arena)
+					case "ZipEntry#Module":
+						return make_named_type("ZipEntry", nil, c.arena)
 					}
 				}
 			}
@@ -3977,7 +3986,7 @@ infer_stdlib_module_call_type :: proc(
 		case "open", "openRead", "openTempFile":
 			return make_result_type("File", "IoError", c.arena)
 		case "writeString", "writeText", "writeBytes", "appendString", "appendText", "appendBytes",
-		     "mkdir", "mkdirAll", "remove", "removeAll", "rename", "move", "copy", "copyFile", "symlink":
+		     "mkdir", "mkdirAll", "remove", "removeAll", "rename", "move", "copy", "copyFile", "symlink", "chmod":
 			return make_result_type("Unit", "IoError", c.arena)
 		case "exists", "isFile", "isDir", "isDirectory", "isSymlink":
 			return make_named_type("Boolean", nil, c.arena)
@@ -4186,16 +4195,154 @@ infer_stdlib_module_call_type :: proc(
 		switch member {
 		case "randomBytes", "sha256Bytes", "sha384Bytes", "sha512Bytes", "sha3_256Bytes", "blake2bBytes", "blake3Bytes", "hmacSha256Bytes", "hmacSha512Bytes":
 			return make_named_type("Bytes", nil, c.arena)
-		case "blake3Keyed", "hmac":
+		case "blake3Keyed", "hmac", "decryptString":
 			return make_result_type("String", "String", c.arena)
-		case "blake3KeyedBytes", "hmacBytes":
+		case "blake3KeyedBytes", "hmacBytes", "encrypt", "decrypt",
+		     "xchacha20Poly1305Seal", "xchacha20Poly1305Open",
+		     "chacha20Poly1305Seal", "chacha20Poly1305Open",
+		     "aes256GcmSeal", "aes256GcmOpen":
 			return make_result_type("Bytes", "String", c.arena)
-		case "randomHex", "randomUuid", "uuid4", "crc32Hex", "sha256", "sha384", "sha512", "sha3_256", "blake2b", "blake3", "hmacSha256", "hmacSha512":
+		case "randomHex", "randomUuid", "uuid4", "uuidV4", "uuid7", "uuidV7", "crc32Hex", "sha256", "sha384", "sha512", "sha3_256", "blake2b", "blake3", "hmacSha256", "hmacSha512":
 			return make_named_type("String", nil, c.arena)
 		case "randomInt", "crc32", "adler32":
 			return make_named_type("Int", nil, c.arena)
 		case "constantTimeEquals", "secureEquals":
 			return make_named_type("Boolean", nil, c.arena)
+		}
+	case "Gzip#Module":
+		switch member {
+		case "compress":
+			return make_named_type("Bytes", nil, c.arena)
+		case "decompress":
+			return make_result_type("Bytes", "String", c.arena)
+		case "decompressString":
+			return make_result_type("String", "String", c.arena)
+		case "readFile":
+			return make_result_type("Bytes", "IoError", c.arena)
+		case "readText":
+			return make_result_type("String", "IoError", c.arena)
+		case "writeFile":
+			return make_result_type("Unit", "IoError", c.arena)
+		}
+	case "Zlib#Module", "Deflate#Module":
+		switch member {
+		case "compress":
+			return make_named_type("Bytes", nil, c.arena)
+		case "decompress":
+			return make_result_type("Bytes", "String", c.arena)
+		case "decompressString":
+			return make_result_type("String", "String", c.arena)
+		}
+	case "Tar#Module":
+		switch member {
+		case "create", "createGz":
+			return make_named_type("Bytes", nil, c.arena)
+		case "read", "readGz":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("TarEntry", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("List", largs, c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "list":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("String", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("List", largs, c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "readEntry":
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_option_type("Bytes", c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "extract", "extractBytes":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("String", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("List", largs, c.arena)
+			rargs[1] = make_named_type("IoError", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "packDir":
+			return make_result_type("Bytes", "IoError", c.arena)
+		}
+	case "TarEntry#Module":
+		switch member {
+		case "apply", "of", "file", "dir":
+			return make_named_type("TarEntry", nil, c.arena)
+		}
+	case "Zip#Module":
+		switch member {
+		case "create":
+			return make_named_type("Bytes", nil, c.arena)
+		case "read":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("ZipEntry", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("List", largs, c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "list":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("String", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("List", largs, c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "readEntry":
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_option_type("Bytes", c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "extract", "extractBytes":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("String", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("List", largs, c.arena)
+			rargs[1] = make_named_type("IoError", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "packDir":
+			return make_result_type("Bytes", "IoError", c.arena)
+		}
+	case "ZipEntry#Module":
+		switch member {
+		case "apply", "of", "file", "dir":
+			return make_named_type("ZipEntry", nil, c.arena)
+		}
+	case "Math#Module":
+		switch member {
+		case "shuffle":
+			if len(call.TypeArgs) == 1 {
+				return make_named_type("List", call.TypeArgs, c.arena)
+			}
+			if len(call.Args) == 1 {
+				if st := infer_concrete_expr_type(c, fs, call.Args[0], false); st != nil {
+					if elem_t := infer_for_generator_elem_type(c, fs, st); elem_t != nil {
+						targs := make([]^ast.StType, 1, c.arena)
+						targs[0] = elem_t
+						return make_named_type("List", targs, c.arena)
+					}
+				}
+			}
+			return make_named_type("List", nil, c.arena)
+		case "sample", "choice":
+			elem_t: ^ast.StType = nil
+			if len(call.TypeArgs) == 1 {
+				elem_t = call.TypeArgs[0]
+			} else if len(call.Args) >= 1 {
+				if st := infer_concrete_expr_type(c, fs, call.Args[0], false); st != nil {
+					elem_t = infer_for_generator_elem_type(c, fs, st)
+				}
+			}
+			targs: []^ast.StType = nil
+			if elem_t != nil {
+				targs = make([]^ast.StType, 1, c.arena)
+				targs[0] = elem_t
+			}
+			if member == "sample" && len(call.Args) >= 2 {
+				return make_named_type("List", targs, c.arena)
+			}
+			return make_named_type("Option", targs, c.arena)
 		}
 	case "Base64#Module":
 		switch member {
@@ -4236,6 +4383,12 @@ infer_stdlib_module_call_type :: proc(
 		case "parse":
 			return make_result_type("Json", "String", c.arena)
 		case "stringify", "encode", "pretty":
+			if len(call.TypeArgs) == 1 && len(call.Args) >= 1 && emit_diagnostics {
+				arg_t := infer_concrete_expr_type(c, fs, call.Args[0], false)
+				if arg_t != nil && !are_types_compatible(c, fs, call.TypeArgs[0], arg_t) {
+					compile_error(fs.filepath, "Type error in Json.%s: expected '%s', got '%s'", member, format_st_type(call.TypeArgs[0], c.arena), format_st_type(arg_t, c.arena))
+				}
+			}
 			return make_named_type("String", nil, c.arena)
 		case "Null", "null", "emptyObj", "emptyArr", "Bool", "bool", "Num", "num", "Str", "str", "Arr", "Obj", "arr", "obj", "from", "toJson":
 			return make_named_type("Json", nil, c.arena)
@@ -4267,6 +4420,14 @@ infer_stdlib_module_call_type :: proc(
 		}
 	case "Toml#Module":
 		switch member {
+		case "decode":
+			if len(call.TypeArgs) == 1 {
+				rargs := make([]^ast.StType, 2, c.arena)
+				rargs[0] = call.TypeArgs[0]
+				rargs[1] = make_named_type("String", nil, c.arena)
+				return make_named_type("Result", rargs, c.arena)
+			}
+			return make_result_type("Any", "String", c.arena)
 		case "parse":
 			return make_result_type("Json", "String", c.arena)
 		case "parseMap":
@@ -4277,7 +4438,13 @@ infer_stdlib_module_call_type :: proc(
 			rargs[0] = make_named_type("Map", margs, c.arena)
 			rargs[1] = make_named_type("String", nil, c.arena)
 			return make_named_type("Result", rargs, c.arena)
-		case "stringify", "encode":
+		case "stringify", "format", "encode":
+			if len(call.TypeArgs) == 1 && len(call.Args) >= 1 && emit_diagnostics {
+				arg_t := infer_concrete_expr_type(c, fs, call.Args[0], false)
+				if arg_t != nil && !are_types_compatible(c, fs, call.TypeArgs[0], arg_t) {
+					compile_error(fs.filepath, "Type error in Toml.%s: expected '%s', got '%s'", member, format_st_type(call.TypeArgs[0], c.arena), format_st_type(arg_t, c.arena))
+				}
+			}
 			return make_named_type("String", nil, c.arena)
 		}
 	case "Args#Module", "Cli#Module":
@@ -4309,11 +4476,32 @@ infer_stdlib_module_call_type :: proc(
 			return make_result_type("TcpListener", "NetError", c.arena)
 		case "bindUdp":
 			return make_result_type("UdpSocket", "NetError", c.arena)
+		case "connectUnix", "dialUnix":
+			return make_result_type("UnixStream", "NetError", c.arena)
+		case "listenUnix":
+			return make_result_type("UnixListener", "NetError", c.arena)
 		}
 	case "Http#Module":
 		switch member {
 		case "get", "delete", "head", "post", "put", "patch", "postJson", "putJson", "request":
 			return make_result_type("HttpResponse", "NetError", c.arena)
+		case "serve", "serveOnce", "serveListener", "serveAsync":
+			if len(call.Args) >= 2 {
+				req_pt := [1]^ast.StType{make_named_type("HttpRequest", nil, c.arena)}
+				_ = infer_callable_arg_return_type(c, fs, call.Args[1], req_pt[:])
+			}
+			if member == "serveAsync" {
+				return make_result_type("HttpServer", "NetError", c.arena)
+			}
+			if member == "serveListener" {
+				return make_result_type("Int", "NetError", c.arena)
+			}
+			return make_result_type("Unit", "NetError", c.arena)
+		}
+	case "HttpResponse#Module":
+		switch member {
+		case "apply", "of", "ok", "text", "html", "bytes", "json", "status", "notFound", "badRequest", "redirect":
+			return make_named_type("HttpResponse", nil, c.arena)
 		}
 	case "Process#Module":
 		switch member {
@@ -4321,6 +4509,15 @@ infer_stdlib_module_call_type :: proc(
 			return make_result_type("ChildProcess", "IoError", c.arena)
 		case "run", "shell":
 			return make_result_type("ProcessResult", "IoError", c.arena)
+		case "quote", "quoteArgs":
+			return make_named_type("String", nil, c.arena)
+		case "splitCmd":
+			largs := make([]^ast.StType, 1, c.arena)
+			largs[0] = make_named_type("String", nil, c.arena)
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_named_type("List", largs, c.arena)
+			rargs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
 		}
 	case "Sys#Module":
 		switch member {
@@ -5466,6 +5663,83 @@ infer_builtin_member_call_type :: proc(
 			return make_option_type("String", c.arena)
 		case "json":
 			return make_result_type("Json", "String", c.arena)
+		case "withHeader", "withHeaders", "withStatus", "withContentType":
+			return make_named_type("HttpResponse", nil, c.arena)
+		}
+	}
+	if head == "HttpRequest" {
+		switch member {
+		case "method", "path", "query", "target", "version", "body", "remoteAddr":
+			return make_named_type("String", nil, c.arena)
+		case "bodyBytes":
+			return make_named_type("Bytes", nil, c.arena)
+		case "headers", "queryParams":
+			if len(call.Args) > 0 do return nil
+			margs := make([]^ast.StType, 2, c.arena)
+			margs[0] = make_named_type("String", nil, c.arena)
+			margs[1] = make_named_type("String", nil, c.arena)
+			return make_named_type("Map", margs, c.arena)
+		case "header", "queryParam":
+			return make_option_type("String", c.arena)
+		case "json":
+			return make_result_type("Json", "String", c.arena)
+		}
+	}
+	if head == "HttpServer" {
+		switch member {
+		case "addr", "host", "url":
+			return make_named_type("String", nil, c.arena)
+		case "port", "requestCount":
+			return make_named_type("Int", nil, c.arena)
+		case "isRunning", "isClosed":
+			return make_named_type("Boolean", nil, c.arena)
+		case "close", "stop":
+			return make_named_type("Unit", nil, c.arena)
+		}
+	}
+	if head == "UnixListener" {
+		switch member {
+		case "accept":
+			return make_result_type("UnixStream", "NetError", c.arena)
+		case "close", "setTimeoutMs":
+			return make_result_type("Unit", "NetError", c.arena)
+		case "path", "localAddr":
+			return make_named_type("String", nil, c.arena)
+		case "isClosed":
+			return make_named_type("Boolean", nil, c.arena)
+		}
+	}
+	if head == "UnixStream" {
+		switch member {
+		case "read", "readExact", "readAll":
+			return make_result_type("Bytes", "NetError", c.arena)
+		case "readString":
+			return make_result_type("String", "NetError", c.arena)
+		case "readLine":
+			rargs := make([]^ast.StType, 2, c.arena)
+			rargs[0] = make_option_type("String", c.arena)
+			rargs[1] = make_named_type("NetError", nil, c.arena)
+			return make_named_type("Result", rargs, c.arena)
+		case "write":
+			return make_result_type("Int", "NetError", c.arena)
+		case "writeLine", "shutdownWrite", "close", "setTimeoutMs":
+			return make_result_type("Unit", "NetError", c.arena)
+		case "path", "localAddr", "peerAddr", "remoteAddr":
+			return make_named_type("String", nil, c.arena)
+		case "isClosed":
+			return make_named_type("Boolean", nil, c.arena)
+		}
+	}
+	if head == "TarEntry" || head == "ZipEntry" {
+		switch member {
+		case "path", "text":
+			return make_named_type("String", nil, c.arena)
+		case "data":
+			return make_named_type("Bytes", nil, c.arena)
+		case "size", "mode", "mtime", "compressedSize", "crc32":
+			return make_named_type("Int", nil, c.arena)
+		case "isDir", "isFile":
+			return make_named_type("Boolean", nil, c.arena)
 		}
 	}
 	if head == "TcpListener" {

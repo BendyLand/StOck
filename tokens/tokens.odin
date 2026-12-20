@@ -848,6 +848,22 @@ lex_into :: proc(source: string, arena: mem.Allocator, tokens: ^[dynamic]Token, 
 						i += 1
 						col += 1
 					}
+				} else if c == '0' && (peek(source, i) == 'o' || peek(source, i) == 'O') {
+					i += 1
+					col += 1
+					for (peek(source, i) >= '0' && peek(source, i) <= '7') || peek(source, i) == '_' {
+						i += 1
+						col += 1
+					}
+					if (peek(source, i) == 'u' || peek(source, i) == 'U') &&
+					   (!is_alnum(peek(source, i + 1)) || ((peek(source, i + 1) == 'L' || peek(source, i + 1) == 'l') && !is_alnum(peek(source, i + 2)))) {
+						i += 1
+						col += 1
+					}
+					if peek(source, i) == 'L' || peek(source, i) == 'l' {
+						i += 1
+						col += 1
+					}
 				} else {
 					for is_digit(peek(source, i)) || peek(source, i) == '_' {
 						i += 1

@@ -151,7 +151,7 @@ Fs.readLines(readmePath) match
 	case Err(err)  => eprintln(s"Could not read file: ${err.message}")
 ```
 
-*(Working with structured files, CLI flags, or web APIs? The standard library also includes `Json` & typed `Json.decode[T]`, `Toml`, `Csv`, `Base64`, `Url`, `Cli.spec`, `Net`, and `Http`—browse [`index.html`](index.html#stdlib) for examples!)*
+*(Working with structured configs, archives, CLI flags, sockets, or web APIs? The standard library also includes symmetric typed `Json.encode` / `Json.decode[T]` and `Toml.encode` / `Toml.decode[T]`, `Csv`, `Gzip`/`Zlib`/`Deflate`, `Tar` & `Zip`, `Fs.chmod(path, 0o755)`, `Console.isTty` / `readPassword`, `Process.quote` / `splitCmd`, `Cli.spec`, `Net` (TCP, TLS 1.3, UDP, Unix domain sockets), and `Http` (client + local `Http.serve` / `Http.serveAsync` server)—browse [`index.html`](index.html#stdlib) for examples!)*
 
 ---
 

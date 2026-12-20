@@ -306,7 +306,8 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		   name == "ArrayBuffer" || name == "Deque" || name == "PriorityQueue" || name == "StringBuilder" ||
 		   name == "Iterator" || name == "View" || name == "Ordering" ||
 		   name == "Regex" || name == "Path" || name == "DateTime" || name == "Duration" || name == "Time" || name == "Sys" || name == "SeekFrom" ||
-		   name == "Crypto" || name == "Base64" || name == "Url" || name == "Json" || name == "Csv" || name == "Toml" || name == "Args" || name == "Cli" || name == "CliSpec" {
+		   name == "Crypto" || name == "Base64" || name == "Url" || name == "Json" || name == "Csv" || name == "Toml" || name == "Args" || name == "Cli" || name == "CliSpec" ||
+		   name == "Gzip" || name == "Zlib" || name == "Deflate" || name == "Tar" || name == "TarEntry" || name == "Zip" || name == "ZipEntry" || name == "HttpResponse" {
 			continue
 		}
 		if btag, is_bh := resolve_stdlib_module_handle(fs, name); is_bh && !strings.has_prefix(btag, "IO#") {
@@ -319,7 +320,7 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 			continue
 		}
 		if bowner, bmem, is_bm := resolve_imported_stdlib_member(fs, name); is_bm && !strings.has_prefix(bowner, "IO#") {
-			if bowner == "Math#Module" && (bmem == "random" || bmem == "randomInt" || bmem == "randomBetween" || bmem == "setSeed") {
+			if bowner == "Math#Module" && (bmem == "random" || bmem == "randomInt" || bmem == "randomBetween" || bmem == "setSeed" || bmem == "shuffle" || bmem == "sample" || bmem == "choice") {
 				return nil, fmt.aprintf("performs non-deterministic PRNG ('%s')", name, allocator = c.arena), mnode, false
 			}
 			continue

@@ -601,6 +601,15 @@ eval_stdin_property :: proc(vm: ^VM, v: ^heap.Variant, member: string, allocator
 		return types.data(stdin_has_next_token(vm, s), nil), true
 	case "eof", "isEOF":
 		return types.data(!stdin_has_next(vm, s), nil), true
+	case "isTty":
+		if !s.is_os_stdin || vm.stdin_override != nil {
+			return types.data(false, nil), true
+		}
+		if vm.comptime_mode {
+			vm.comptime_aborted = true
+			return types.Data{}, true
+		}
+		return types.data(os_stream_is_tty(0), nil), true
 	case "peek", "peekByte":
 		return types.data(stdin_peek_byte(vm, s), nil), true
 	case "toString":
@@ -624,6 +633,30 @@ eval_stdout_property :: proc(vm: ^VM, v: ^heap.Variant, member: string, allocato
 		return types.data(s.bytes_written, nil), true
 	case "isBuffered":
 		return types.data(s.kind == .Buffer || s.buffered, nil), true
+	case "isTty":
+		if s.kind == .Buffer {
+			return types.data(false, nil), true
+		}
+		if vm.comptime_mode {
+			vm.comptime_aborted = true
+			return types.Data{}, true
+		}
+		if s.kind == .Stderr {
+			return types.data(os_stream_is_tty(2), nil), true
+		}
+		return types.data(!vm.capture_stdout && os_stream_is_tty(1), nil), true
+	case "colorsEnabled":
+		if s.kind == .Buffer {
+			return types.data(false, nil), true
+		}
+		if vm.comptime_mode {
+			vm.comptime_aborted = true
+			return types.Data{}, true
+		}
+		if s.kind == .Stderr {
+			return types.data(os_term_colors_enabled(true), nil), true
+		}
+		return types.data(!vm.capture_stdout && os_term_colors_enabled(false), nil), true
 	case "toString":
 		return types.Data{kind = string, value = strings.clone(format_io_variant(vm, v), allocator)}, true
 	}
@@ -651,24 +684,96 @@ handle_io_get_member :: proc(vm: ^VM, receiver: types.Data, v: ^heap.Variant, me
 		vm_fatal_exit(vm)
 
 	case "IO#Console":
-		switch member {
-		case "in":
-			push(vm, alloc_io_variant(vm, "IO#StdIn"))
-			return false
-		case "out":
-			push(vm, alloc_io_variant(vm, "IO#StdOut"))
-			return false
-		case "err":
-			push(vm, alloc_io_variant(vm, "IO#StdErr"))
-			return false
-		case "toString":
-			push(vm, types.Data{kind = string, value = "Console"})
+		if cval, ok_c := eval_console_property(vm, member); ok_c {
+			if vm.comptime_aborted do return true
+			push(vm, cval)
 			return false
 		}
 		fmt.eprintfln("Unknown Console member '%s'", member)
 		vm_fatal_exit(vm)
 	}
 	return false
+}
+
+eval_console_property :: proc(vm: ^VM, member: string) -> (types.Data, bool) {
+	switch member {
+	case "in":
+		return alloc_io_variant(vm, "IO#StdIn"), true
+	case "out":
+		return alloc_io_variant(vm, "IO#StdOut"), true
+	case "err":
+		return alloc_io_variant(vm, "IO#StdErr"), true
+	case "toString":
+		return types.Data{kind = string, value = "Console"}, true
+	case "isTty":
+		if vm.comptime_mode {
+			vm.comptime_aborted = true
+			return types.Data{}, true
+		}
+		return types.data(!vm.capture_stdout && os_stream_is_tty(1), nil), true
+	case "isStdinTty":
+		if vm.comptime_mode {
+			vm.comptime_aborted = true
+			return types.Data{}, true
+		}
+		return types.data(vm.stdin_override == nil && os_stream_is_tty(0), nil), true
+	case "isStderrTty":
+		if vm.comptime_mode {
+			vm.comptime_aborted = true
+			return types.Data{}, true
+		}
+		return types.data(os_stream_is_tty(2), nil), true
+	case "colorsEnabled":
+		if vm.comptime_mode {
+			vm.comptime_aborted = true
+			return types.Data{}, true
+		}
+		return types.data(!vm.capture_stdout && os_term_colors_enabled(false), nil), true
+	case "termSize":
+		if vm.comptime_mode {
+			vm.comptime_aborted = true
+			return types.Data{}, true
+		}
+		cols, rows, _ := os_term_get_size()
+		return alloc_tuple2(vm, types.data(i64(cols), nil), types.data(i64(rows), nil)), true
+	case "termSizeOpt":
+		if vm.comptime_mode {
+			vm.comptime_aborted = true
+			return types.Data{}, true
+		}
+		cols, rows, is_tty := os_term_get_size()
+		if !is_tty || vm.capture_stdout {
+			return alloc_none_variant(vm), true
+		}
+		return alloc_some_variant(vm, alloc_tuple2(vm, types.data(i64(cols), nil), types.data(i64(rows), nil))), true
+	}
+	return types.Data{}, false
+}
+
+console_read_password_internal :: proc(vm: ^VM, prompt: string, allocator: mem.Allocator) -> (string, bool) {
+	if vm.comptime_mode {
+		vm.comptime_aborted = true
+		return "", false
+	}
+	if len(prompt) > 0 {
+		if !vm.capture_stdout && os_stream_is_tty(2) {
+			_, _ = os.write_string(os.stderr, prompt)
+		} else if len(vm.out_streams) > 0 {
+			out_write_string(vm, &vm.out_streams[0], prompt)
+			out_flush(vm, &vm.out_streams[0])
+		}
+	}
+	if vm.stdin_override == nil && len(vm.in_streams) > 0 && vm.in_streams[0].is_os_stdin &&
+	   vm.in_streams[0].pos >= len(vm.in_streams[0].buf) {
+		pwd, eof, used_tty := os_term_read_password(allocator)
+		if used_tty {
+			return pwd, !eof
+		}
+	}
+	if len(vm.in_streams) > 0 {
+		return stdin_read_line(vm, &vm.in_streams[0], allocator)
+	}
+	return "", false
 }
 
 
@@ -1095,16 +1200,41 @@ invoke_stdout_method :: proc(
 			styled := format_ansi_styled(format_data(vm, args[0], allocator), utils.to_string(args[1].value), allocator)
 			push(vm, types.Data{kind = string, value = styled})
 			return false
+		case "styledAuto":
+			if vm.comptime_mode {
+				vm.comptime_aborted = true
+				return true
+			}
+			plain := format_data(vm, args[0], allocator)
+			use_ansi := false
+			if s.kind == .Stderr {
+				use_ansi = os_term_colors_enabled(true)
+			} else if s.kind == .Stdout {
+				use_ansi = !vm.capture_stdout && os_term_colors_enabled(false)
+			}
+			out_s := format_ansi_styled(plain, utils.to_string(args[1].value), allocator) if use_ansi else plain
+			push(vm, types.Data{kind = string, value = out_s})
+			return false
 		}
 	}
 
-	if arity > 2 && (method_name == "styled" || method_name == "printStyled" || method_name == "printlnStyled") {
+	if arity > 2 && (method_name == "styled" || method_name == "styledAuto" || method_name == "printStyled" || method_name == "printlnStyled") {
+		if method_name == "styledAuto" && vm.comptime_mode {
+			vm.comptime_aborted = true
+			return true
+		}
 		sb := strings.builder_make(allocator)
 		for i in 1 ..< arity {
 			if i > 1 do strings.write_byte(&sb, ' ')
 			strings.write_string(&sb, utils.to_string(args[i].value))
 		}
-		styled := format_ansi_styled(format_data(vm, args[0], allocator), strings.to_string(sb), allocator)
+		plain := format_data(vm, args[0], allocator)
+		if method_name == "styledAuto" {
+			use_ansi := (s.kind == .Stderr && os_term_colors_enabled(true)) || (s.kind == .Stdout && !vm.capture_stdout && os_term_colors_enabled(false))
+			push(vm, types.Data{kind = string, value = format_ansi_styled(plain, strings.to_string(sb), allocator) if use_ansi else plain})
+			return false
+		}
+		styled := format_ansi_styled(plain, strings.to_string(sb), allocator)
 		if method_name == "styled" {
 			push(vm, types.Data{kind = string, value = styled})
 			return false
@@ -1141,22 +1271,25 @@ handle_io_invoke_method :: proc(
 	case "IO#StdOut", "IO#StdErr":
 		return invoke_stdout_method(vm, v, method_name, arity, args, allocator)
 	case "IO#Console":
+		if arity == 0 {
+			if cval, ok_c := eval_console_property(vm, method_name); ok_c {
+				if vm.comptime_aborted do return true
+				push(vm, cval)
+				return false
+			}
+		}
+		if (method_name == "readPassword" || method_name == "readPasswordOpt") && (arity == 0 || arity == 1) {
+			prompt := format_data(vm, args[0], allocator) if arity == 1 else ""
+			pwd, ok_p := console_read_password_internal(vm, prompt, allocator)
+			if vm.comptime_aborted do return true
+			if method_name == "readPasswordOpt" {
+				push(vm, alloc_some_variant(vm, types.Data{kind = string, value = pwd}) if ok_p else alloc_none_variant(vm))
+			} else {
+				push(vm, types.Data{kind = string, value = pwd if ok_p else ""})
+			}
+			return false
+		}
 		switch method_name {
-		case "in":
-			if arity == 0 {
-				push(vm, alloc_io_variant(vm, "IO#StdIn"))
-				return false
-			}
-		case "out":
-			if arity == 0 {
-				push(vm, alloc_io_variant(vm, "IO#StdOut"))
-				return false
-			}
-		case "err":
-			if arity == 0 {
-				push(vm, alloc_io_variant(vm, "IO#StdErr"))
-				return false
-			}
 		case "readLine", "readLineOpt", "readInt", "readLong", "readDouble", "readBoolean", "readWord", "readAll", "readLines":
 			tmp_in := heap.Variant{tag = "IO#StdIn"}
 			return invoke_stdin_method(vm, &tmp_in, method_name, arity, args, allocator)

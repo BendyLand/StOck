@@ -33,7 +33,7 @@ val active: Boolean = true
 
 | Type | Description | Examples |
 | --- | --- | --- |
-| `Int` | 64-bit signed integer (default integer type; `_` separators allowed) | `42`, `-7`, `1_000_000`, `0xFF`, `0b1010` |
+| `Int` | 64-bit signed integer (default integer type; `_` separators allowed) | `42`, `-7`, `1_000_000`, `0xFF`, `0o755`, `0b1010` |
 | `Long` | Explicit signed 64-bit integer literal (`L` suffix) | `9_000_000_000L` |
 | `ULong` | Unsigned 64-bit integer (`uL` / `ul` suffix; full `0..2^64-1` range) | `0uL`, `18_446_744_073_709_551_615uL`, `0xFFFF_FFFF_FFFF_FFFFuL` |
 | `Double` | 64-bit IEEE-754 floating-point number | `3.14`, `0.5`, `1.2e-4` |

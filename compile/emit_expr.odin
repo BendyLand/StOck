@@ -1920,7 +1920,8 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall, at_tail: boo
 		    btag == "Ordering#Module" || btag == "StringBuilder#Module" || btag == "Regex#Module" ||
 		    btag == "DateTime#Module" || btag == "Duration#Module" || btag == "ULong#Module" ||
 		    btag == "Json#Module" || btag == "File#Module" || btag == "CliSpec#Module" ||
-		    btag == "CPtr#Module" || btag == "Task#Module" || btag == "Future#Module" ||
+		    btag == "CPtr#Module" || btag == "HttpResponse#Module" || btag == "TarEntry#Module" || btag == "ZipEntry#Module" ||
+		    btag == "Task#Module" || btag == "Future#Module" ||
 		    btag == "Channel#Module" || btag == "Mutex#Module" || btag == "AtomicInt#Module") {
 			if btag == "List#Module" {
 				emit_packed_varargs_list(c, fs, call.Args, call.ArgSpreads)
@@ -2005,6 +2006,18 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall, at_tail: boo
 						name, len(call.Args),
 					)
 				}
+			case "HttpResponse#Module":
+				if len(call.Args) > 4 {
+					compile_error(fs.filepath, "Compile error: '%s' expects 0 to 4 arguments, got %d", name, len(call.Args))
+				}
+			case "TarEntry#Module":
+				if len(call.Args) < 1 || len(call.Args) > 5 {
+					compile_error(fs.filepath, "Compile error: '%s' expects 1 to 5 arguments, got %d", name, len(call.Args))
+				}
+			case "ZipEntry#Module":
+				if len(call.Args) < 1 || len(call.Args) > 4 {
+					compile_error(fs.filepath, "Compile error: '%s' expects 1 to 4 arguments, got %d", name, len(call.Args))
+				}
 			}
 			st_emit(c, .Push, types.data(i64(0), nil))
 			st_emit(c, .MakeVariant, types.data(btag, c.arena))
@@ -2019,6 +2032,7 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall, at_tail: boo
 			} else if btag == "CliSpec#Module" {
 				mname = "spec"
 			} else if btag == "CPtr#Module" || btag == "Ordering#Module" ||
+			          btag == "HttpResponse#Module" || btag == "TarEntry#Module" || btag == "ZipEntry#Module" ||
 			          btag == "Task#Module" || btag == "Future#Module" || btag == "Channel#Module" ||
 			          btag == "Mutex#Module" || btag == "AtomicInt#Module" {
 				mname = "apply"
@@ -2902,16 +2916,18 @@ build_json_decode_schema :: proc(
 	fs: ^FuncScope,
 	t: ^ast.StType,
 	ctors: ^[dynamic]string,
+	enum_tags: ^[dynamic]string,
 	visiting: ^map[string]bool,
+	codec_name: string = "Json.decode",
 ) -> (string, bool) {
 	resolved := resolve_type_alias(c, fs.pkg_id, fs.file_imports, t)
 	if resolved == nil {
-		compile_error(fs.filepath, "Compile error: Json.decode requires a concrete target type")
+		compile_error(fs.filepath, "Compile error: %s requires a concrete target type", codec_name)
 		return "Any", false
 	}
 	switch x in resolved^ {
 	case ast.StFuncType:
-		compile_error(fs.filepath, "Compile error: Json.decode cannot decode into function type '%s'", format_st_type(resolved, c.arena))
+		compile_error(fs.filepath, "Compile error: %s cannot decode into function type '%s'", codec_name, format_st_type(resolved, c.arena))
 		return "Any", false
 	case ast.StTupleType:
 		b := strings.builder_make(c.arena)
@@ -2919,7 +2935,7 @@ build_json_decode_schema :: proc(
 		all_ok := true
 		for el, idx in x.ElemTypes {
 			if idx > 0 do strings.write_byte(&b, ',')
-			sub, ok := build_json_decode_schema(c, fs, el, ctors, visiting)
+			sub, ok := build_json_decode_schema(c, fs, el, ctors, enum_tags, visiting, codec_name)
 			if !ok do all_ok = false
 			strings.write_string(&b, sub)
 		}
@@ -2932,35 +2948,35 @@ build_json_decode_schema :: proc(
 			return head, true
 		case "Option":
 			if len(x.TypeArgs) != 1 {
-				compile_error(fs.filepath, "Compile error: Json.decode Option[...] requires 1 type argument")
+				compile_error(fs.filepath, "Compile error: %s Option[...] requires 1 type argument", codec_name)
 				return "Option[Any]", false
 			}
-			sub, ok := build_json_decode_schema(c, fs, x.TypeArgs[0], ctors, visiting)
+			sub, ok := build_json_decode_schema(c, fs, x.TypeArgs[0], ctors, enum_tags, visiting, codec_name)
 			return fmt.aprintf("Option[%s]", sub, allocator = c.arena), ok
-		case "List", "Seq", "Array", "Set":
+		case "List", "Seq", "Array", "ArrayBuffer", "Deque", "Set":
 			if len(x.TypeArgs) != 1 {
-				compile_error(fs.filepath, "Compile error: Json.decode %s[...] requires 1 type argument", head)
+				compile_error(fs.filepath, "Compile error: %s %s[...] requires 1 type argument", codec_name, head)
 				return fmt.aprintf("%s[Any]", head, allocator = c.arena), false
 			}
-			sub, ok := build_json_decode_schema(c, fs, x.TypeArgs[0], ctors, visiting)
+			sub, ok := build_json_decode_schema(c, fs, x.TypeArgs[0], ctors, enum_tags, visiting, codec_name)
 			return fmt.aprintf("%s[%s]", head, sub, allocator = c.arena), ok
 		case "Map":
 			if len(x.TypeArgs) != 2 {
-				compile_error(fs.filepath, "Compile error: Json.decode Map[K, V] requires 2 type arguments")
+				compile_error(fs.filepath, "Compile error: %s Map[K, V] requires 2 type arguments", codec_name)
 				return "Map[String,Any]", false
 			}
-			ks, ok1 := build_json_decode_schema(c, fs, x.TypeArgs[0], ctors, visiting)
-			vs, ok2 := build_json_decode_schema(c, fs, x.TypeArgs[1], ctors, visiting)
+			ks, ok1 := build_json_decode_schema(c, fs, x.TypeArgs[0], ctors, enum_tags, visiting, codec_name)
+			vs, ok2 := build_json_decode_schema(c, fs, x.TypeArgs[1], ctors, enum_tags, visiting, codec_name)
 			return fmt.aprintf("Map[%s,%s]", ks, vs, allocator = c.arena), ok1 && ok2
 		}
 
 		if cls, is_cls := c.classes[head]; is_cls {
 			if !cls.HasPrimaryCtor {
-				compile_error(fs.filepath, "Compile error: Json.decode requires '%s' to have a primary constructor", cls.Name)
+				compile_error(fs.filepath, "Compile error: %s requires '%s' to have a primary constructor", codec_name, cls.Name)
 				return "Any", false
 			}
 			if visiting[head] {
-				compile_error(fs.filepath, "Compile error: Json.decode does not support recursive self-referential class '%s'", cls.Name)
+				compile_error(fs.filepath, "Compile error: %s does not support recursive self-referential class '%s'", codec_name, cls.Name)
 				return "Any", false
 			}
 			visiting[head] = true
@@ -2969,7 +2985,7 @@ build_json_decode_schema :: proc(
 			bindings := make(map[string]^ast.StType, allocator = c.arena)
 			if len(cls.TypeParams) > 0 {
 				if len(x.TypeArgs) != len(cls.TypeParams) {
-					compile_error(fs.filepath, "Compile error: Json.decode '%s' requires %d type argument(s)", cls.Name, len(cls.TypeParams))
+					compile_error(fs.filepath, "Compile error: %s '%s' requires %d type argument(s)", codec_name, cls.Name, len(cls.TypeParams))
 					return "Any", false
 				}
 				for tp, idx in cls.TypeParams {
@@ -2997,7 +3013,7 @@ build_json_decode_schema :: proc(
 					q_pt := qualify_def_site_type(c, site, p.Type)
 					inst_pt := substitute_type_params(q_pt, bindings, c.arena)
 					use_fs := fs if len(bindings) > 0 else &cls_fs
-					sub, ok_f := build_json_decode_schema(c, use_fs, inst_pt, ctors, visiting)
+					sub, ok_f := build_json_decode_schema(c, use_fs, inst_pt, ctors, enum_tags, visiting, codec_name)
 					if !ok_f do all_ok = false
 					strings.write_string(&fb, sub)
 				}
@@ -3006,7 +3022,64 @@ build_json_decode_schema :: proc(
 			return strings.to_string(fb), all_ok
 		}
 
-		compile_error(fs.filepath, "Compile error: Json.decode does not support target type '%s'", format_st_type(resolved, c.arena))
+		if en, is_en := c.enum_decls[head]; is_en {
+			if visiting[head] {
+				compile_error(fs.filepath, "Compile error: %s does not support recursive self-referential enum '%s'", codec_name, en.Name)
+				return "Any", false
+			}
+			visiting[head] = true
+			defer delete_key(visiting, head)
+
+			bindings := make(map[string]^ast.StType, allocator = c.arena)
+			if len(en.TypeParams) > 0 {
+				if len(x.TypeArgs) != len(en.TypeParams) {
+					compile_error(fs.filepath, "Compile error: %s '%s' requires %d type argument(s)", codec_name, en.Name, len(en.TypeParams))
+					return "Any", false
+				}
+				for tp, idx in en.TypeParams {
+					bindings[tp] = x.TypeArgs[idx]
+				}
+			}
+
+			site := c.decl_sites[head]
+			en_fs := FuncScope{pkg_id = site.pkg_id, filepath = site.filepath, file_imports = site.file_imports}
+			if len(en.Cases) > 0 {
+				marker_tag := fmt.aprintf("%s#%s", head, en.Cases[0].Name, allocator = c.arena)
+				if !slice.contains(enum_tags[:], marker_tag) {
+					append(enum_tags, marker_tag)
+				}
+			}
+
+			eb := strings.builder_make(c.arena)
+			fmt.sbprintf(&eb, "Enum:%s(", head)
+			all_ok := true
+			for ec, cidx in en.Cases {
+				if cidx > 0 do strings.write_byte(&eb, ';')
+				strings.write_string(&eb, ec.Name)
+				strings.write_byte(&eb, '(')
+				for p, pidx in ec.Params {
+					if pidx > 0 do strings.write_byte(&eb, ',')
+					pname := p.Name if len(p.Name) > 0 else fmt.aprintf("_%d", pidx, allocator = c.arena)
+					strings.write_string(&eb, pname)
+					strings.write_byte(&eb, ':')
+					if p.Type == nil {
+						strings.write_string(&eb, "Any")
+					} else {
+						q_pt := qualify_def_site_type(c, site, p.Type)
+						inst_pt := substitute_type_params(q_pt, bindings, c.arena)
+						use_fs := fs if len(bindings) > 0 else &en_fs
+						sub, ok_p := build_json_decode_schema(c, use_fs, inst_pt, ctors, enum_tags, visiting, codec_name)
+						if !ok_p do all_ok = false
+						strings.write_string(&eb, sub)
+					}
+				}
+				strings.write_byte(&eb, ')')
+			}
+			strings.write_byte(&eb, ')')
+			return strings.to_string(eb), all_ok
+		}
+
+		compile_error(fs.filepath, "Compile error: %s does not support target type '%s'", codec_name, format_st_type(resolved, c.arena))
 		return "Any", false
 	}
 	return "Any", false
@@ -3022,10 +3095,11 @@ try_emit_json_decode_call :: proc(
 	obj_id, is_id := mem_callee.Object^.(ast.StIdent)
 	if !is_id || is_shadowed(c, fs, obj_id.Name) do return false
 	btag, is_bh := resolve_stdlib_module_handle(fs, obj_id.Name)
-	if !is_bh || btag != "Json#Module" do return false
+	if !is_bh || (btag != "Json#Module" && btag != "Toml#Module") do return false
+	codec_name := "Toml.decode" if btag == "Toml#Module" else "Json.decode"
 
 	if len(call.Args) != 1 {
-		compile_error(fs.filepath, "Compile error: Json.decode[T](input) expects 1 argument, got %d", len(call.Args))
+		compile_error(fs.filepath, "Compile error: %s[T](input) expects 1 argument, got %d", codec_name, len(call.Args))
 		for arg in call.Args {
 			emit_st_expr(c, fs, arg)
 			st_emit(c, .Pop, nil)
@@ -3034,7 +3108,7 @@ try_emit_json_decode_call :: proc(
 		return true
 	}
 	if len(call.TypeArgs) != 1 {
-		compile_error(fs.filepath, "Compile error: Json.decode[T](input) requires 1 explicit type argument [T]")
+		compile_error(fs.filepath, "Compile error: %s[T](input) requires 1 explicit type argument [T]", codec_name)
 		emit_st_expr(c, fs, call.Args[0])
 		st_emit(c, .Pop, nil)
 		st_emit(c, .Push, types.data(nil, nil))
@@ -3042,15 +3116,21 @@ try_emit_json_decode_call :: proc(
 	}
 
 	ctors := make([dynamic]string, 0, 4, c.arena)
+	enum_tags := make([dynamic]string, 0, 4, c.arena)
 	visiting := make(map[string]bool, allocator = c.arena)
-	schema, _ := build_json_decode_schema(c, fs, call.TypeArgs[0], &ctors, &visiting)
+	schema, _ := build_json_decode_schema(c, fs, call.TypeArgs[0], &ctors, &enum_tags, &visiting, codec_name)
 
-	// Keep every referenced `case class` constructor reachable under Whole-Program RTA pruning!
-	if len(ctors) > 0 {
+	// Keep every referenced `case class` constructor & `enum` type reachable under Whole-Program RTA pruning!
+	if len(ctors) > 0 || len(enum_tags) > 0 {
 		skip_lbl := st_new_label(c)
 		st_emit_jump(c, .Jump, skip_lbl)
 		for clbl in ctors {
 			st_emit_jump(c, .Call, clbl)
+		}
+		for etag in enum_tags {
+			st_emit(c, .Push, types.data(i64(0), nil))
+			st_emit(c, .MakeVariant, types.data(etag, c.arena))
+			st_emit(c, .Pop, nil)
 		}
 		st_emit_label(c, skip_lbl)
 	}

@@ -1024,6 +1024,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			// 0. Built-in virtual stdlib imports
 			if imp.Path == "std/io" || imp.Path == "std/collections" || imp.Path == "std/iter" || imp.Path == "std/ordering" ||
 			   imp.Path == "std/errors" || imp.Path == "std/result" || imp.Path == "std/text" || imp.Path == "std/encoding" ||
+			   imp.Path == "std/compress" || imp.Path == "std/archive" ||
 			   imp.Path == "std/concurrent" || imp.Path == "std/sync" || imp.Path == "std/ffi" {
 				ov, has_ov := lookup_stdlib_import_overview(imp.Path)
 				imp_p_len := max(imp.PathSpan.end - imp.PathSpan.start, 1)
@@ -1077,6 +1078,11 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			   imp.Path == "AtomicInt" || imp.Path == "std/sync/AtomicInt" || imp.Path == "std/concurrent/AtomicInt" ||
 			   imp.Path == "Signal" || imp.Path == "std/signal" || imp.Path == "std/signal/Signal" || imp.Path == "std/os/Signal" ||
 			   imp.Path == "Ffi" || imp.Path == "std/ffi/Ffi" ||
+			   imp.Path == "Gzip" || imp.Path == "std/gzip" || imp.Path == "std/compress/Gzip" ||
+			   imp.Path == "Zlib" || imp.Path == "std/zlib" || imp.Path == "std/compress/Zlib" ||
+			   imp.Path == "Deflate" || imp.Path == "std/deflate" || imp.Path == "std/compress/Deflate" ||
+			   imp.Path == "Tar" || imp.Path == "std/tar" || imp.Path == "std/archive/Tar" ||
+			   imp.Path == "Zip" || imp.Path == "std/zip" || imp.Path == "std/archive/Zip" ||
 			   imp.Path == "Assert" || imp.Path == "std/test" || imp.Path == "std/test/Assert" {
 				canon_mod := "Path"
 				default_alias := "Path"
@@ -1122,6 +1128,16 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 				case "Signal", "std/signal/Signal", "std/os/Signal": canon_mod = "Signal"; default_alias = "Signal"
 				case "std/signal":      canon_mod = "Signal";  default_alias = "signal"
 				case "Ffi", "std/ffi/Ffi": canon_mod = "Ffi"; default_alias = "Ffi"
+				case "Gzip", "std/compress/Gzip": canon_mod = "Gzip"; default_alias = "Gzip"
+				case "std/gzip":        canon_mod = "Gzip";    default_alias = "gzip"
+				case "Zlib", "std/compress/Zlib": canon_mod = "Zlib"; default_alias = "Zlib"
+				case "std/zlib":        canon_mod = "Zlib";    default_alias = "zlib"
+				case "Deflate", "std/compress/Deflate": canon_mod = "Deflate"; default_alias = "Deflate"
+				case "std/deflate":     canon_mod = "Deflate"; default_alias = "deflate"
+				case "Tar", "std/archive/Tar": canon_mod = "Tar"; default_alias = "Tar"
+				case "std/tar":         canon_mod = "Tar";     default_alias = "tar"
+				case "Zip", "std/archive/Zip": canon_mod = "Zip"; default_alias = "Zip"
+				case "std/zip":         canon_mod = "Zip";     default_alias = "zip"
 				case "Assert", "std/test/Assert": canon_mod = "Assert"; default_alias = "Assert"
 				case "std/test":        canon_mod = "Assert";  default_alias = "test"
 				}
@@ -1245,6 +1261,9 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 			   imp.Path == "SeekFrom" || imp.Path == "std/fs/SeekFrom" ||
 			   imp.Path == "CliSpec" || imp.Path == "std/cli/CliSpec" ||
 			   imp.Path == "CPtr" || imp.Path == "std/ffi/CPtr" ||
+			   imp.Path == "HttpResponse" || imp.Path == "std/http/HttpResponse" ||
+			   imp.Path == "TarEntry" || imp.Path == "std/archive/TarEntry" ||
+			   imp.Path == "ZipEntry" || imp.Path == "std/archive/ZipEntry" ||
 			   imp.Path == "IoError" || imp.Path == "std/errors/IoError" ||
 			   imp.Path == "NetError" || imp.Path == "std/errors/NetError" {
 				short_m := imp.Path
@@ -1308,7 +1327,7 @@ resolve_package_imports :: proc(loader: ^PackageLoader, unit: ^PackageUnit) {
 							if !ok_sub {
 								loader_error_span(
 									fp, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
-									"help: valid modules include std.fs, std.io, std.path, std.collections, std.text, std.bytes, std.regex, std.math, std.os, std.process, std.time, std.net, std.http, std.json, std.cli, std.crypto, std.concurrent, std.sync, std.signal, std.ffi, std.result, std.errors, std.test",
+									"help: valid modules include std.fs, std.io, std.path, std.collections, std.text, std.bytes, std.regex, std.math, std.os, std.process, std.time, std.net, std.http, std.compress, std.archive, std.json, std.toml, std.cli, std.crypto, std.concurrent, std.sync, std.signal, std.ffi, std.result, std.errors, std.test",
 									"Unknown standard library module 'std.%s'",
 									sel.OrigName,
 								)

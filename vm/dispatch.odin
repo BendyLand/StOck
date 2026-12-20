@@ -54,6 +54,12 @@ dispatch_builtin_module_call_value :: proc(
 		return handle_mutex_module_invoke(vm, "apply", arity, allocator), true
 	case "AtomicInt#Module":
 		return handle_atomic_int_module_invoke(vm, "apply", arity, allocator), true
+	case "HttpResponse#Module":
+		return handle_http_response_module_invoke(vm, "apply", arity, allocator), true
+	case "TarEntry#Module":
+		return handle_tar_entry_module_invoke(vm, "apply", arity, allocator), true
+	case "ZipEntry#Module":
+		return handle_zip_entry_module_invoke(vm, "apply", arity, allocator), true
 	}
 	return false, false
 }
@@ -120,6 +126,10 @@ dispatch_builtin_module_get_member :: proc(
 		return handle_net_module_get_member(vm, member), true
 	case "Http#Module":
 		return handle_http_module_get_member(vm, member), true
+	case "HttpResponse#Module":
+		return handle_http_response_module_get_member(vm, member), true
+	case "Gzip#Module", "Zlib#Module", "Deflate#Module", "Tar#Module", "TarEntry#Module", "Zip#Module", "ZipEntry#Module":
+		return handle_compress_archive_module_get_member(vm, tag, member), true
 	case "Task#Module", "Future#Module", "Channel#Module", "Mutex#Module", "AtomicInt#Module", "Poll#Module":
 		return handle_concurrent_module_get_member(vm, tag, member), true
 	case "Signal#Module":
@@ -233,7 +243,22 @@ dispatch_builtin_module_invoke :: proc(
 	case "Net#Module":
 		return handle_net_module_invoke(vm, method_name, arity, allocator), true
 	case "Http#Module":
+		if try_handle_http_server_module_invoke(vm, method_name, arity, allocator) {
+			return false, true
+		}
 		return handle_http_module_invoke(vm, method_name, arity, allocator), true
+	case "HttpResponse#Module":
+		return handle_http_response_module_invoke(vm, method_name, arity, allocator), true
+	case "Gzip#Module", "Zlib#Module", "Deflate#Module":
+		return handle_compress_module_invoke(vm, tag, method_name, arity, allocator), true
+	case "Tar#Module":
+		return handle_tar_module_invoke(vm, method_name, arity, allocator), true
+	case "TarEntry#Module":
+		return handle_tar_entry_module_invoke(vm, method_name, arity, allocator), true
+	case "Zip#Module":
+		return handle_zip_module_invoke(vm, method_name, arity, allocator), true
+	case "ZipEntry#Module":
+		return handle_zip_entry_module_invoke(vm, method_name, arity, allocator), true
 	case "Task#Module", "Future#Module":
 		return handle_task_or_future_module_invoke(vm, tag, method_name, arity, allocator), true
 	case "Channel#Module":
@@ -455,16 +480,21 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 				return expected == "TcpListener"
 			case .UdpSocket:
 				return expected == "UdpSocket"
+			case .UnixStream:
+				return expected == "UnixStream"
+			case .UnixListener:
+				return expected == "UnixListener"
 			}
 			return false
 		case ^heap.Iterator:
 			return expected == "Iterator" || expected == "View"
 		case ^heap.ConcurrentHandle:
 			switch x.kind {
-			case .Future:    return expected == "Future" || expected == "Task"
-			case .Channel:   return expected == "Channel"
-			case .Mutex:     return expected == "Mutex"
-			case .AtomicInt: return expected == "AtomicInt"
+			case .Future:     return expected == "Future" || expected == "Task"
+			case .Channel:    return expected == "Channel"
+			case .Mutex:      return expected == "Mutex"
+			case .AtomicInt:  return expected == "AtomicInt"
+			case .HttpServer: return expected == "HttpServer"
 			}
 			return false
 		case ^heap.FfiHandle:
@@ -858,7 +888,12 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			fmt.eprintfln("Unknown NetSocket member: %s", member)
 			vm_fatal_exit(vm)
 		case ^heap.ConcurrentHandle:
-			if val_ch, ok_ch := eval_concurrent_handle_property(vm, receiver, x, member, allocator); ok_ch {
+			if x.kind == .HttpServer {
+				if val_hs, ok_hs := eval_http_server_property(vm, receiver, x, member, allocator); ok_hs {
+					push(vm, val_hs)
+					return false
+				}
+			} else if val_ch, ok_ch := eval_concurrent_handle_property(vm, receiver, x, member, allocator); ok_ch {
 				push(vm, val_ch)
 				return false
 			}
@@ -894,7 +929,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 					return false
 				}
 			}
-			if x.type_name == "HttpResponse" && member == "json" {
+			if (x.type_name == "HttpResponse" || x.type_name == "HttpRequest") && member == "json" {
 				bd, _ := heap.struct_get(x, "body")
 				jval, err_m, ok_j := parse_json_document(vm, utils.to_string(bd.value), allocator)
 				if !ok_j {
@@ -903,6 +938,12 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 					push(vm, alloc_ok_variant(vm, jval))
 				}
 				return false
+			}
+			if x.type_name == "TarEntry" || x.type_name == "ZipEntry" {
+				if aval, ok_a := eval_archive_entry_extra_property(vm, x, member, allocator); ok_a {
+					push(vm, aval)
+					return false
+				}
 			}
 			if pc_addr, has_prop := lookup_method_pc(vm, x.type_name, ".$get$", member); has_prop {
 				push(vm, receiver)
@@ -1093,8 +1134,21 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				}
 			}
 			if x.type_name == "HttpResponse" {
+				if jumped_hb, handled_hb := try_handle_http_response_builder_invoke(vm, x, method_name, arity, allocator); handled_hb {
+					return jumped_hb
+				}
 				if jumped_hr, handled_hr := handle_http_response_invoke(vm, receiver, x, method_name, arity, allocator); handled_hr {
 					return jumped_hr
+				}
+			}
+			if x.type_name == "HttpRequest" {
+				if jumped_rq, handled_rq := handle_http_request_invoke(vm, receiver, x, method_name, arity, allocator); handled_rq {
+					return jumped_rq
+				}
+			}
+			if x.type_name == "TarEntry" || x.type_name == "ZipEntry" {
+				if jumped_ae, handled_ae := handle_archive_entry_invoke(vm, receiver, x, method_name, arity, allocator); handled_ae {
+					return jumped_ae
 				}
 			}
 			if arity == 0 {
@@ -1116,7 +1170,8 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 					return false
 				}
 				if x.type_name == "DateTime" || x.type_name == "Duration" || x.type_name == "ParsedUrl" ||
-				   x.type_name == "ParsedArgs" || x.type_name == "CliSpec" || x.type_name == "HttpResponse" ||
+				   x.type_name == "ParsedArgs" || x.type_name == "CliSpec" || x.type_name == "HttpResponse" || x.type_name == "HttpRequest" ||
+				   x.type_name == "TarEntry" || x.type_name == "ZipEntry" ||
 				   x.type_name == "ProcessResult" || x.type_name == "FileStat" || x.type_name == "DirEntry" || x.type_name == "RegexMatch" {
 					if fval, has_f := heap.struct_get(x, method_name); has_f {
 						_ = pop(vm, allocator)
@@ -1295,6 +1350,9 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			return handle_net_socket_invoke(vm, receiver, x, method_name, arity, allocator)
 
 		case ^heap.ConcurrentHandle:
+			if x.kind == .HttpServer {
+				return handle_http_server_invoke(vm, receiver, x, method_name, arity, allocator)
+			}
 			if x.kind == .Channel && arity == 0 && (method_name == "iterator" || method_name == "view") {
 				_ = pop(vm, allocator)
 				it_r, _ := to_iterator_data(vm, receiver, allocator)

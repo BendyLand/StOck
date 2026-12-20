@@ -37,4 +37,5 @@ If you like reading real code alongside the guides, check out the [`../examples/
   ```sh
   ./stock examples/logscope.st examples/logscope_sample.log
   ```
+- **[`../examples/shipctl.st`](../examples/shipctl.st)** — A self-contained release bundler, BLAKE3 + XChaCha20-Poly1305 AEAD secret sealer, `.tar.gz`/`.zip` archive packager, and local `Http.serveAsync` artifact mirror CLI (ready to compile into a standalone binary via `stock bundle`).
 - **[`../examples/errors/`](../examples/errors/)** — Small self-contained examples showcasing StOck's compiler error messages, `= help:` hints, and `(file:line)` runtime backtraces (`./examples/errors/show_all.sh`).

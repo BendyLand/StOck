@@ -1271,7 +1271,8 @@ decode_json_with_schema :: proc(
 	}
 
 	if (strings.has_prefix(schema, "List[") || strings.has_prefix(schema, "Seq[") ||
-	    strings.has_prefix(schema, "Array[") || strings.has_prefix(schema, "Set[")) &&
+	    strings.has_prefix(schema, "Array[") || strings.has_prefix(schema, "ArrayBuffer[") ||
+	    strings.has_prefix(schema, "Deque[") || strings.has_prefix(schema, "Set[")) &&
 	   schema[len(schema) - 1] == ']' {
 		if v.tag != "Json#Arr" {
 			return types.Data{}, fmt.aprintf("Expected JSON Array at %s, got %s", path, variant_short_tag(v.tag), allocator = allocator), false
@@ -1290,6 +1291,20 @@ decode_json_with_schema :: proc(
 		}
 		if head == "Array" {
 			return make_array_from_slice(vm, decoded), "", true
+		}
+		if head == "ArrayBuffer" {
+			ab := new(heap.ArrayBuffer)
+			ab.elems = make([dynamic]types.Data, len(decoded))
+			copy(ab.elems[:], decoded)
+			id := alloc_heap_obj(vm, ab)
+			return types.data(types.ref(id), nil), "", true
+		}
+		if head == "Deque" {
+			dq, dqr := alloc_deque_obj(vm, max(8, len(decoded)))
+			for dv in decoded {
+				deque_push_back(dq, dv)
+			}
+			return dqr, "", true
 		}
 		if head == "Set" {
 			st_obj, sr := alloc_set_obj(vm, false)
@@ -1310,6 +1325,7 @@ decode_json_with_schema :: proc(
 		if len(parts) != 2 {
 			return types.Data{}, "Malformed Map schema", false
 		}
+		key_s := parts[0]
 		val_s := parts[1]
 		m_in, _ := heap_at(vm, i64(v.fields[0].value.(types.ref))).(^heap.Map)
 		m_out, mr := alloc_map_obj(vm, false, m_in.live_count)
@@ -1318,10 +1334,34 @@ decode_json_with_schema :: proc(
 			if !e.active do continue
 			k_str := utils.to_string(e.key.value)
 			sub_p := fmt.aprintf("%s.%s", path, k_str, allocator = allocator)
+			dk := e.key
+			if key_s != "String" && key_s != "Any" {
+				if key_s == "Int" || key_s == "Long" || key_s == "Byte" || key_s == "UInt" {
+					iv, ok_i := strconv.parse_i64_of_base(strings.trim_space(k_str), 10)
+					if !ok_i {
+						return types.Data{}, fmt.aprintf("Invalid integer Map key '%s' at %s", k_str, sub_p, allocator = allocator), false
+					}
+					dk = types.data(iv, nil)
+				} else if key_s == "ULong" {
+					uv, ok_u := parse_u64_string(strings.trim_space(k_str), 10)
+					if !ok_u {
+						return types.Data{}, fmt.aprintf("Invalid ULong Map key '%s' at %s", k_str, sub_p, allocator = allocator), false
+					}
+					dk = types.data(transmute(i64)uv, nil)
+				} else {
+					kj := make_json_str(vm, k_str)
+					gc_push_root(vm, kj)
+					kerr: string
+					kok: bool
+					dk, kerr, kok = decode_json_with_schema(vm, kj, key_s, sub_p, allocator)
+					if !kok do return types.Data{}, kerr, false
+					gc_push_root(vm, dk)
+				}
+			}
 			dv, derr, dok := decode_json_with_schema(vm, e.value, val_s, sub_p, allocator)
 			if !dok do return types.Data{}, derr, false
 			gc_push_root(vm, dv)
-			_, _ = map_put_internal(vm, m_out, e.key, dv)
+			_, _ = map_put_internal(vm, m_out, dk, dv)
 		}
 		return mr, "", true
 	}
@@ -1424,6 +1464,167 @@ decode_json_with_schema :: proc(
 			return types.Data{}, fmt.aprintf("Constructor '%s' aborted during JSON decode", ctor_lbl, allocator = allocator), false
 		}
 		return built, "", true
+	}
+
+	if strings.has_prefix(schema, "Enum:") {
+		rest := schema[len("Enum:"):]
+		lparen := strings.index_byte(rest, '(')
+		if lparen < 0 || rest[len(rest) - 1] != ')' {
+			return types.Data{}, "Malformed Enum schema", false
+		}
+		enum_qkey := rest[:lparen]
+		cases_body := rest[lparen + 1 : len(rest) - 1]
+		cspecs := split_schema_top_level(cases_body, ';', allocator)
+
+		// Resolve relocated `.star` archive enum prefix when methods exist on the enum
+		resolved_enum := enum_qkey
+		want_enum_suf := ""
+		if strings.has_prefix(enum_qkey, "pkg$") {
+			rest_pkg := enum_qkey[len("pkg$"):]
+			if dollar := strings.index_byte(rest_pkg, '$'); dollar >= 0 {
+				want_enum_suf = rest_pkg[dollar:]
+			}
+		} else {
+			want_enum_suf = fmt.aprintf("/%s", enum_qkey, allocator = allocator)
+		}
+		has_exact_enum := false
+		reloc_candidate := ""
+		for m_lbl in vm.methods {
+			if strings.has_prefix(m_lbl, "enum$") {
+				after_e := m_lbl[len("enum$"):]
+				if dot := strings.index_byte(after_e, '.'); dot > 0 {
+					e_owner := after_e[:dot]
+					if e_owner == enum_qkey {
+						has_exact_enum = true
+						break
+					}
+					if reloc_candidate == "" && len(want_enum_suf) > 0 && strings.has_prefix(e_owner, "pkg$") && strings.has_suffix(e_owner, want_enum_suf) {
+						reloc_candidate = e_owner
+					}
+				}
+			}
+		}
+		if !has_exact_enum && len(reloc_candidate) > 0 {
+			resolved_enum = reloc_candidate
+		}
+
+		case_tag := ""
+		m_obj: ^heap.Map = nil
+		ext_payload: types.Data
+		has_ext_payload := false
+
+		if v.tag == "Json#Str" {
+			case_tag = utils.to_string(v.fields[0].value)
+		} else if v.tag == "Json#Obj" {
+			m_obj, _ = heap_at(vm, i64(v.fields[0].value.(types.ref))).(^heap.Map)
+			if td, has_t := map_get_opt(vm, m_obj, types.Data{kind = string, value = "$tag"}); has_t && td.kind == types.ref {
+				if tv, is_tv := heap_at(vm, i64(td.value.(types.ref))).(^heap.Variant); is_tv && tv.tag == "Json#Str" {
+					case_tag = utils.to_string(tv.fields[0].value)
+				}
+			}
+			// Fallback: single-key external tag `{"CaseName": ...}`
+			if len(case_tag) == 0 && m_obj.live_count == 1 {
+				for e in m_obj.entries {
+					if e.active {
+						case_tag = utils.to_string(e.key.value)
+						ext_payload = e.value
+						has_ext_payload = true
+						break
+					}
+				}
+			}
+		} else {
+			return types.Data{}, fmt.aprintf("Expected String or Object for enum '%s' at %s, got %s", short_type_name(resolved_enum), path, variant_short_tag(v.tag), allocator = allocator), false
+		}
+
+		for cspec in cspecs {
+			cp_open := strings.index_byte(cspec, '(')
+			if cp_open <= 0 || cspec[len(cspec) - 1] != ')' do continue
+			cname := cspec[:cp_open]
+			if cname != case_tag do continue
+
+			pbody := cspec[cp_open + 1 : len(cspec) - 1]
+			pspecs := split_schema_top_level(pbody, ',', allocator)
+			full_vtag := fmt.aprintf("%s#%s", resolved_enum, cname, allocator = allocator)
+
+			if len(pspecs) == 0 {
+				return alloc_variant_0(vm, full_vtag), "", true
+			}
+			if v.tag != "Json#Obj" || m_obj == nil {
+				return types.Data{}, fmt.aprintf("Enum case '%s.%s' expects %d payload value(s) at %s", short_type_name(resolved_enum), cname, len(pspecs), path, allocator = allocator), false
+			}
+
+			// 1. Positional `{"$tag": "Case", "values": [...]}` (or `{"Case": [...]}`)
+			has_vals_arr := false
+			vals_elems: []types.Data = nil
+			if vd, has_v := map_get_opt(vm, m_obj, types.Data{kind = string, value = "values"}); has_v && vd.kind == types.ref {
+				if vv, is_vv := heap_at(vm, i64(vd.value.(types.ref))).(^heap.Variant); is_vv && vv.tag == "Json#Arr" {
+					vals_elems = extract_seq_slice(vm, vv.fields[0], allocator)
+					has_vals_arr = true
+				}
+			} else if has_ext_payload && ext_payload.kind == types.ref {
+				if ev, is_ev := heap_at(vm, i64(ext_payload.value.(types.ref))).(^heap.Variant); is_ev {
+					if ev.tag == "Json#Arr" {
+						vals_elems = extract_seq_slice(vm, ev.fields[0], allocator)
+						has_vals_arr = true
+					} else if ev.tag == "Json#Obj" {
+						m_obj, _ = heap_at(vm, i64(ev.fields[0].value.(types.ref))).(^heap.Map)
+					} else if len(pspecs) == 1 {
+						vals_elems = make([]types.Data, 1, allocator)
+						vals_elems[0] = ext_payload
+						has_vals_arr = true
+					}
+				}
+			}
+
+			decoded_fields := make([]types.Data, len(pspecs), allocator)
+			if has_vals_arr {
+				if len(vals_elems) != len(pspecs) {
+					return types.Data{}, fmt.aprintf("Enum case '%s.%s' expects %d value(s) at %s, got %d", short_type_name(resolved_enum), cname, len(pspecs), path, len(vals_elems), allocator = allocator), false
+				}
+				for pspec, idx in pspecs {
+					colon := find_top_level_colon(pspec)
+					ptype := pspec[colon + 1:] if colon > 0 else pspec
+					sub_p := fmt.aprintf("%s.values[%d]", path, idx, allocator = allocator)
+					dv, derr, dok := decode_json_with_schema(vm, vals_elems[idx], ptype, sub_p, allocator)
+					if !dok do return types.Data{}, derr, false
+					gc_push_root(vm, dv)
+					decoded_fields[idx] = dv
+				}
+			} else {
+				// 2. Named fields `{"$tag": "Case", "field0": ..., "field1": ...}`
+				for pspec, idx in pspecs {
+					colon := find_top_level_colon(pspec)
+					if colon <= 0 {
+						return types.Data{}, "Malformed enum case parameter schema", false
+					}
+					pname := pspec[:colon]
+					ptype := pspec[colon + 1:]
+					sub_p := fmt.aprintf("%s.%s", path, pname, allocator = allocator)
+					raw_f, has_f := map_get_opt(vm, m_obj, types.Data{kind = string, value = pname})
+					if !has_f {
+						if strings.has_prefix(ptype, "Option[") {
+							decoded_fields[idx] = alloc_none_variant(vm)
+							continue
+						}
+						return types.Data{}, fmt.aprintf("Missing field '%s' (or 'values' array) for enum case '%s.%s' at %s", pname, short_type_name(resolved_enum), cname, path, allocator = allocator), false
+					}
+					dv, derr, dok := decode_json_with_schema(vm, raw_f, ptype, sub_p, allocator)
+					if !dok do return types.Data{}, derr, false
+					gc_push_root(vm, dv)
+					decoded_fields[idx] = dv
+				}
+			}
+
+			ev_out := alloc_variant_raw(vm, strings.clone(full_vtag, context.allocator), len(decoded_fields))
+			for df, idx in decoded_fields {
+				ev_out.fields[idx] = df
+			}
+			eid := alloc_heap_obj(vm, ev_out)
+			return types.data(types.ref(eid), nil), "", true
+		}
+
+		return types.Data{}, fmt.aprintf("Unknown enum case '%s' for '%s' at %s", case_tag, short_type_name(resolved_enum), path, allocator = allocator), false
 	}
 
 	return types.Data{}, fmt.aprintf("Unsupported JSON decode target type '%s' at %s", schema, path, allocator = allocator), false
@@ -2719,6 +2920,11 @@ write_toml_inline_value :: proc(vm: ^VM, b: ^strings.Builder, jval: types.Data, 
 		first := true
 		for e in m.entries {
 			if !e.active do continue
+			if e.value.kind == types.ref {
+				if ev, is_ev := heap_at(vm, i64(e.value.value.(types.ref))).(^heap.Variant); is_ev && ev.tag == "Json#Null" {
+					continue
+				}
+			}
 			if !first do strings.write_string(b, ", ")
 			first = false
 			write_toml_key(b, utils.to_string(e.key.value))
@@ -2816,10 +3022,35 @@ handle_toml_module_invoke :: proc(
 				push(vm, alloc_ok_variant(vm, doc))
 			}
 			return false
-		case "stringify", "format":
+		case "stringify", "format", "encode":
 			push(vm, types.Data{kind = string, value = toml_stringify(vm, args[0], allocator)})
 			return false
 		}
+	}
+
+	if arity == 2 && method_name == "decodeSchema" {
+		j_input := args[0]
+		if j_input.kind == string {
+			parsed, perr, pok := parse_toml_document(vm, j_input.value.(string), true, allocator)
+			if !pok {
+				push(vm, alloc_err_variant(vm, types.Data{kind = string, value = perr}))
+				return false
+			}
+			j_input = parsed
+		} else {
+			j_input = stock_value_to_json(vm, j_input, allocator)
+		}
+		rm := gc_mark_root_point(vm)
+		gc_push_root(vm, j_input)
+		schema := utils.to_string(args[1].value)
+		val, derr, dok := decode_json_with_schema(vm, j_input, schema, "$", allocator)
+		gc_restore_roots(vm, rm)
+		if !dok {
+			push(vm, alloc_err_variant(vm, types.Data{kind = string, value = derr}))
+		} else {
+			push(vm, alloc_ok_variant(vm, val))
+		}
+		return false
 	}
 
 	fmt.eprintfln("Unknown Toml method: %s/%d", method_name, arity)

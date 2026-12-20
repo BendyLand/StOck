@@ -2174,6 +2174,19 @@ walk_call_expr :: proc(ctx: ^IndexWalkCtx, call_node: ^ast.StExpr, call: ast.StC
 	fs := ctx.fs
 	var_lambda_hints: [][]^ast.StType = make([][]^ast.StType, len(call.Args), ctx.arena)
 	if mc, is_mem := call.Callee^.(ast.StMember); is_mem {
+		if id, is_id := mc.Object^.(ast.StIdent); is_id {
+			if mod_name, is_mod := resolve_ident_as_stdlib_module(c, fs, id.Name); is_mod {
+				if mod_name == "Http" && (mc.Member == "serve" || mc.Member == "serveOnce" || mc.Member == "serveListener" || mc.Member == "serveAsync") && len(call.Args) >= 2 {
+					hints := make([]^ast.StType, 1, ctx.arena)
+					hints[0] = make_named_type("HttpRequest", nil, ctx.arena)
+					var_lambda_hints[1] = hints
+				} else if (mod_name == "Fs" || mod_name == "File") && mc.Member == "withFile" && len(call.Args) >= 2 {
+					hints := make([]^ast.StType, 1, ctx.arena)
+					hints[0] = make_named_type("File", nil, ctx.arena)
+					var_lambda_hints[len(call.Args) - 1] = hints
+				}
+			}
+		}
 		recv_t := infer_lsp_expr_type(c, fs, ctx, mc.Object)
 		elem_t := extract_sequence_elem_type(c, fs, recv_t, ctx.arena)
 		if elem_t != nil {

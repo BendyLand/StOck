@@ -227,6 +227,10 @@ import g %q
 	// 1. `:doc std` root index
 	testing.expect(t, strings.contains(out, "Available Standard Library Imports:"), "expected :doc std index header")
 	testing.expect(t, strings.contains(out, "[Fs, File, SeekFrom, FileStat, DirEntry]"), "expected std.fs exported items in :doc std")
+	testing.expect(t, strings.contains(out, "[List, Array, ArrayBuffer, Deque, PriorityQueue, Map, MutableMap, Set, MutableSet, Iterator, View, Ordering]"), "expected std.collections exported items including MutableSet and View in :doc std")
+	testing.expect(t, strings.contains(out, "[Cli, Args, CliSpec, ParsedArgs]"), "expected std.cli exported items including Args in :doc std")
+	testing.expect(t, strings.contains(out, "[Gzip, Zlib, Deflate]"), "expected std.compress exported items in :doc std")
+	testing.expect(t, strings.contains(out, "[Tar, TarEntry, Zip, ZipEntry]"), "expected std.archive exported items in :doc std")
 
 	// 2. `:doc std.fs` explicit types & method signatures
 	testing.expect(t, strings.contains(out, "module std.fs") && strings.contains(out, "Types & Modules:"), "expected std.fs overview sections")

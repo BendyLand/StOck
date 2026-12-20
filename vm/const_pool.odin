@@ -40,7 +40,8 @@ is_const_cacheable :: proc(vm: ^VM, const_idx: int) -> bool {
 	case .Struct:
 		if e.str_name == "DateTime" || e.str_name == "Duration" || e.str_name == "RegexMatch" ||
 		   e.str_name == "ParsedUrl" || e.str_name == "ParsedArgs" || e.str_name == "CliSpec" ||
-		   e.str_name == "HttpResponse" || strings.has_prefix(e.str_name, "object$") {
+		   e.str_name == "HttpResponse" || e.str_name == "TarEntry" || e.str_name == "ZipEntry" ||
+		   strings.has_prefix(e.str_name, "object$") {
 			ok = true
 			for cf in e.fields {
 				if !is_const_cacheable(vm, cf.const_idx) {

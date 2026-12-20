@@ -2227,6 +2227,11 @@ parse_int_lexeme :: proc(p: ^Parser, lexeme: string) -> i64 {
 		if !ok do literal_error(p, fmt.tprintf("Invalid binary integer literal '%s' (empty or out of 64-bit range)", lexeme))
 		return transmute(i64)uval
 	}
+	if strings.has_prefix(clean, "0o") || strings.has_prefix(clean, "0O") {
+		uval, ok := strconv.parse_u64_of_base(clean[2:], 8)
+		if !ok do literal_error(p, fmt.tprintf("Invalid octal integer literal '%s' (empty or out of 64-bit range)", lexeme))
+		return transmute(i64)uval
+	}
 	val, ok := strconv.parse_i64_of_base(clean, 10)
 	if !ok {
 		// Allow unsigned 64-bit decimal literals with L suffix if needed

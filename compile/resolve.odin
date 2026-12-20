@@ -352,6 +352,14 @@ resolve_stdlib_module_handle :: proc(fs: ^FuncScope, name: string) -> (string, b
 	case "CliSpec":       return "CliSpec#Module", true
 	case "Net":           return "Net#Module", true
 	case "Http":          return "Http#Module", true
+	case "HttpResponse":  return "HttpResponse#Module", true
+	case "Gzip":          return "Gzip#Module", true
+	case "Zlib":          return "Zlib#Module", true
+	case "Deflate":       return "Deflate#Module", true
+	case "Tar":           return "Tar#Module", true
+	case "TarEntry":      return "TarEntry#Module", true
+	case "Zip":           return "Zip#Module", true
+	case "ZipEntry":      return "ZipEntry#Module", true
 	case "Task":          return "Task#Module", true
 	case "Future":        return "Future#Module", true
 	case "Channel":       return "Channel#Module", true
@@ -620,7 +628,10 @@ resolve_is_type_descriptor :: proc(c: ^StCompiler, fs: ^FuncScope, t: ^ast.StTyp
 		     "Option", "Some", "None", "Result", "Ok", "Err", "IoError", "NetError",
 		     "Bytes", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet",
 		     "Iterator", "Range", "StringBuilder", "Regex", "RegexMatch", "DateTime", "Duration", "File",
-		     "ParsedUrl", "Json", "CliSpec", "ParsedArgs", "TcpStream", "TcpListener", "UdpSocket", "HttpResponse",
+		     "ParsedUrl", "Json", "CliSpec", "ParsedArgs",
+		     "TcpStream", "TcpListener", "UdpSocket", "UnixStream", "UnixListener",
+		     "HttpRequest", "HttpResponse", "HttpServer",
+		     "Gzip", "Zlib", "Deflate", "Tar", "TarEntry", "Zip", "ZipEntry",
 		     "Future", "Task", "Channel", "Mutex", "AtomicInt",
 		     "Ffi", "DynLib", "FfiFn", "CPtr",
 		     "StdIn", "StdOut", "StdErr", "Console", "IO", "Math":
@@ -928,7 +939,8 @@ is_const_deeply_immutable_rec :: proc(c: ^StCompiler, const_idx: int, seen: ^map
 					if f.IsVar || f.Init == nil do return false
 				}
 			} else if tname != "DateTime" && tname != "Duration" && tname != "RegexMatch" &&
-			          tname != "ParsedUrl" && tname != "ParsedArgs" && tname != "CliSpec" {
+			          tname != "ParsedUrl" && tname != "ParsedArgs" && tname != "CliSpec" &&
+			          tname != "HttpResponse" && tname != "TarEntry" && tname != "ZipEntry" {
 				return false
 			}
 		}
@@ -1288,7 +1300,9 @@ canonical_extension_head :: proc(
 		     "Map", "MutableMap", "Set", "MutableSet", "StringBuilder", "Regex", "RegexMatch",
 		     "File", "SeekFrom", "FileStat", "DirEntry", "ProcessResult", "ChildProcess",
 		     "DateTime", "Duration", "ParsedUrl", "Json", "CliSpec", "ParsedArgs",
-		     "TcpStream", "TcpListener", "UdpSocket", "HttpResponse",
+		     "TcpStream", "TcpListener", "UdpSocket", "UnixStream", "UnixListener",
+		     "HttpRequest", "HttpResponse", "HttpServer",
+		     "TarEntry", "ZipEntry",
 		     "Future", "Task", "Channel", "Mutex", "AtomicInt", "Poll", "Signal",
 		     "Ffi", "DynLib", "FfiFn", "CPtr":
 			return x.Name
@@ -1552,7 +1566,9 @@ suggest_identifier_in_scope :: proc(c: ^StCompiler, fs: ^FuncScope, target: stri
 		"Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet", "Iterator",
 		"View", "Ordering", "Bytes", "StringBuilder", "Regex", "Path", "Fs", "Sys",
 		"Process", "Time", "DateTime", "Duration", "Math", "Json", "Csv", "Toml",
-		"Base64", "Url", "Cli", "Args", "Net", "Http", "Crypto", "Task", "Future",
+		"Base64", "Url", "Cli", "Args", "Net", "Http", "HttpResponse",
+		"Gzip", "Zlib", "Deflate", "Tar", "TarEntry", "Zip", "ZipEntry",
+		"Crypto", "Task", "Future",
 		"Channel", "Poll", "Mutex", "AtomicInt", "Signal", "Ffi", "StdIn", "StdOut",
 		"StdErr", "Console", "ULong",
 	}
