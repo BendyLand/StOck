@@ -345,7 +345,8 @@ build_param_summaries :: proc(params: []ast.StParam, arena: mem.Allocator, inclu
 	if len(params) == 0 do return nil
 	out := make([]ParamSummary, len(params), arena)
 	for p, idx in params {
-		tstr := format_clean_type(p.Type, arena) if p.Type != nil else "Any"
+		base_tstr := format_clean_type(p.Type, arena) if p.Type != nil else "Any"
+		tstr := fmt.aprintf("%s*", base_tstr, allocator = arena) if p.IsVararg else base_tstr
 		b := strings.builder_make(arena)
 		if include_val_var {
 			if p.IsVal do strings.write_string(&b, "val ")
@@ -372,6 +373,7 @@ format_method_signature :: proc(m: ast.StMethodDecl, arena: mem.Allocator, infer
 	b := strings.builder_make(arena)
 	if m.IsMain do strings.write_string(&b, "@main ")
 	if m.IsTest do strings.write_string(&b, "@test ")
+	if m.IsTailRec do strings.write_string(&b, "@tailrec ")
 	if m.IsPrivate do strings.write_string(&b, "private ")
 	if m.IsOverride do strings.write_string(&b, "override ")
 	strings.write_string(&b, "def ")
@@ -481,7 +483,8 @@ register_file_definitions :: proc(
 			append(&ifile.owner_spans, EnclosingOwnerSpan{span = d.Span, owner_qkey = q, pkg_id = unit.id})
 
 			for p in d.Params {
-				pt_str := format_clean_type(p.Type, arena) if p.Type != nil else "Any"
+				eff_pt := param_effective_type(p, arena)
+				pt_str := format_clean_type(eff_pt, arena) if eff_pt != nil else "Any"
 				kw := "var" if p.IsVar else "val"
 				is_exposed := d.IsCase || p.IsVal || p.IsVar
 				psig := fmt.aprintf("%s %s: %s", kw, p.Name, pt_str, allocator = arena) if is_exposed else fmt.aprintf("%s: %s", p.Name, pt_str, allocator = arena)
@@ -506,6 +509,7 @@ register_file_definitions :: proc(
 			q := pkg_qual(unit.id, d.Name, arena)
 			b := strings.builder_make(arena)
 			if d.IsPrivate do strings.write_string(&b, "private ")
+			if d.IsSealed do strings.write_string(&b, "sealed ")
 			strings.write_string(&b, "trait ")
 			strings.write_string(&b, d.Name)
 			format_type_params_list(d.TypeParams, &b)
@@ -1480,7 +1484,8 @@ walk_method_decl :: proc(ctx: ^IndexWalkCtx, m: ast.StMethodDecl) {
 	for p in m.Params {
 		walk_type_refs(ctx, p.Type)
 		walk_expr(ctx, p.Default)
-		_ = bind_sem_local(ctx, p.Name, p.NameSpan, p.Span, p.Type, p.IsVar, true, body_start)
+		eff_pt := param_effective_type(p, ctx.arena)
+		_ = bind_sem_local(ctx, p.Name, p.NameSpan, p.Span, eff_pt, p.IsVar, true, body_start)
 	}
 	walk_type_refs(ctx, m.ReturnType)
 	walk_expr(ctx, m.Body)
@@ -1757,6 +1762,9 @@ walk_expr :: proc(ctx: ^IndexWalkCtx, expr: ^ast.StExpr, lambda_param_hints: []^
 						elem_t = make_named_type("Int", nil, ctx.arena)
 					}
 				}
+				if cl.Type != nil {
+					elem_t = cl.Type
+				}
 				if cl.VarName != "" {
 					_ = bind_sem_local(ctx, cl.VarName, cl.NameSpan, cl.NameSpan, elem_t, false, false, cl.NameSpan.end)
 				} else if cl.Pattern != nil {
@@ -1765,7 +1773,7 @@ walk_expr :: proc(ctx: ^IndexWalkCtx, expr: ^ast.StExpr, lambda_param_hints: []^
 					walk_pattern_bindings(ctx, cl.Pattern^, elem_t, p_end, false)
 				}
 			case .ValBind:
-				val_t := infer_lsp_expr_type(c, fs, ctx, cl.Expr)
+				val_t := cl.Type if cl.Type != nil else infer_lsp_expr_type(c, fs, ctx, cl.Expr)
 				if cl.VarName != "" {
 					_ = bind_sem_local(ctx, cl.VarName, cl.NameSpan, cl.NameSpan, val_t, false, false, cl.NameSpan.end)
 				} else if cl.Pattern != nil {

@@ -131,6 +131,7 @@ TokenKind :: enum {
 	KwFalse,
 	KwNil,
 	KwNull,
+	KwSealed,
 	KwTrait,
 	KwExtends,
 	KwWith,
@@ -1413,6 +1414,7 @@ keyword_or_ident :: proc(s: string) -> TokenKind {
 	case "class":    return .KwClass
 	case "object":   return .KwObject
 	case "enum":     return .KwEnum
+	case "sealed":   return .KwSealed
 	case "trait":    return .KwTrait
 	case "extends":  return .KwExtends
 	case "with":     return .KwWith
@@ -1476,6 +1478,7 @@ token_kind_active_keyword :: proc(k: TokenKind) -> (string, bool) {
 	case .KwFalse:     return "false", true
 	case .KwNil:       return "Nil", true
 	case .KwNull:      return "null", true
+	case .KwSealed:    return "sealed", true
 	case .KwTrait:     return "trait", true
 	case .KwExtends:   return "extends", true
 	case .KwWith:      return "with", true
@@ -1561,7 +1564,7 @@ collect_active_operators :: proc(alloc: mem.Allocator) -> []string {
 		case .Ident, .IntLit, .FloatLit, .StringLit, .CharLit, .Newline, .Indent, .Dedent,
 		     .KwPackage, .KwImport, .KwUsing, .KwComptime, .KwClass, .KwObject, .KwEnum, .KwCase,
 		     .KwMatch, .KwDef, .KwVal, .KwVar, .KwPrivate, .KwNew, .KwIf, .KwThen, .KwElse,
-		     .KwWhile, .KwDo, .KwFor, .KwReturn, .KwTrue, .KwFalse, .KwNil, .KwNull, .KwTrait,
+		     .KwWhile, .KwDo, .KwFor, .KwReturn, .KwTrue, .KwFalse, .KwNil, .KwNull, .KwSealed, .KwTrait,
 		     .KwExtends, .KwWith, .KwOverride, .KwType, .KwYield, .KwBreak, .KwContinue,
 		     .KwDefer, .KwExtension, .KeywordLet, .KeywordElif, .KeywordEnd,
 		     .LParen, .RParen, .LBracket, .RBracket, .LBrace, .RBrace,

@@ -10,7 +10,7 @@ import "core:strings"
 
 is_highlight_keyword :: proc(w: string) -> bool {
 	switch w {
-	case "def", "val", "var", "class", "case", "trait", "object", "enum", "type", "extension",
+	case "def", "val", "var", "class", "case", "sealed", "trait", "object", "enum", "type", "extension",
 	     "import", "using", "package", "private", "override", "extends", "with",
 	     "match", "if", "then", "else", "for", "yield", "while", "do",
 	     "return", "break", "continue", "defer", "comptime", "new":

@@ -117,7 +117,7 @@ eval_string_extra_property :: proc(
 		return types.Data{kind = string, value = strings.trim_right_space(s)}, true
 	case "bytes":
 		return make_bytes_from_slice(vm, transmute([]u8)s), true
-	case "runes", "chars":
+	case "runes", "chars", "toList":
 		out := make([dynamic]types.Data, 0, len(s), allocator)
 		for r in s {
 			append(&out, types.data(r, nil))

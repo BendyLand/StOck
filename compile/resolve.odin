@@ -466,8 +466,10 @@ infer_static_type_qkey :: proc(c: ^StCompiler, fs: ^FuncScope, explicit_t: ^ast.
 	if init_expr != nil {
 		#partial switch e in init_expr^ {
 		case ast.StIdent:
-			if e.Name == "this" && fs.enclosing_class != "" {
-				return fs.enclosing_class
+			if e.Name == "this" && fs.has_this {
+				if fs.enclosing_class != "" do return fs.enclosing_class
+				if fs.enclosing_object != "" do return fs.enclosing_object
+				if fs.enclosing_enum != "" do return fs.enclosing_enum
 			}
 			if lb, ok := lookup_local(fs, e.Name); ok {
 				if lb.type_qkey != "" do return lb.type_qkey
@@ -478,6 +480,46 @@ infer_static_type_qkey :: proc(c: ^StCompiler, fs: ^FuncScope, explicit_t: ^ast.
 				if cq, has_cq := fs.comptime_local_qkeys[e.Name]; has_cq && cq != "" do return cq
 				if ct, has_ct := fs.comptime_local_types[e.Name]; has_ct && ct != nil do return infer_static_type_qkey(c, fs, ct, nil)
 				return ""
+			}
+			if _, is_uv := fs.upvalues[e.Name]; is_uv {
+				return ""
+			}
+			if fs.has_this {
+				this_owner := fs.enclosing_class if fs.enclosing_class != "" else (fs.enclosing_object if fs.enclosing_object != "" else fs.enclosing_enum)
+				if cls, ok_c := c.classes[this_owner]; ok_c {
+					site := c.decl_sites[this_owner]
+					for p in cls.Params {
+						eff_pt := param_effective_type(p, c.arena)
+						if p.Name == e.Name && eff_pt != nil {
+							sfs := make_func_scope(c.arena, site.pkg_id, site.filepath, site.file_imports, this_owner, "", "", true)
+							return infer_static_type_qkey(c, &sfs, eff_pt, nil)
+						}
+					}
+					for f in cls.Fields {
+						if f.Name == e.Name && f.Type != nil {
+							sfs := make_func_scope(c.arena, site.pkg_id, site.filepath, site.file_imports, this_owner, "", "", true)
+							return infer_static_type_qkey(c, &sfs, f.Type, nil)
+						}
+					}
+				}
+				if obj, ok_o2 := c.objects[this_owner]; ok_o2 {
+					site := c.decl_sites[this_owner]
+					for f in obj.Fields {
+						if f.Name == e.Name && f.Type != nil {
+							sfs := make_func_scope(c.arena, site.pkg_id, site.filepath, site.file_imports, "", this_owner, "", true)
+							return infer_static_type_qkey(c, &sfs, f.Type, nil)
+						}
+					}
+				}
+				if en, ok_e := c.enum_decls[this_owner]; ok_e {
+					site := c.decl_sites[this_owner]
+					for f in en.Fields {
+						if f.Name == e.Name && f.Type != nil {
+							sfs := make_func_scope(c.arena, site.pkg_id, site.filepath, site.file_imports, "", "", this_owner, true)
+							return infer_static_type_qkey(c, &sfs, f.Type, nil)
+						}
+					}
+				}
 			}
 			if !is_shadowed(c, fs, e.Name) {
 				if qobj, ok_o := resolve_pkg_object(c, fs, e.Name); ok_o {
@@ -504,9 +546,10 @@ infer_static_type_qkey :: proc(c: ^StCompiler, fs: ^FuncScope, explicit_t: ^ast.
 				if cls, ok := c.classes[owner_q]; ok {
 					site := c.decl_sites[owner_q]
 					for p in cls.Params {
-						if p.Name == e.Member && p.Type != nil {
+						eff_pt := param_effective_type(p, c.arena)
+						if p.Name == e.Member && eff_pt != nil {
 							sfs := make_func_scope(c.arena, site.pkg_id, site.filepath, site.file_imports, owner_q, "", "", true)
-							return infer_static_type_qkey(c, &sfs, p.Type, nil)
+							return infer_static_type_qkey(c, &sfs, eff_pt, nil)
 						}
 					}
 					for f in cls.Fields {
@@ -589,7 +632,13 @@ resolve_is_type_descriptor :: proc(c: ^StCompiler, fs: ^FuncScope, t: ^ast.StTyp
 			pkg_alias := x.Name[:dot]
 			member := x.Name[dot + 1:]
 			if tpkg, is_p := resolve_import_alias(c, fs, pkg_alias); is_p {
-				return pkg_qual(tpkg, member, c.arena)
+				q := pkg_qual(tpkg, member, c.arena)
+				if _, is_cls := c.classes[q]; !is_cls {
+					if _, is_obj := c.objects[q]; is_obj {
+						return fmt.aprintf("object$%s", q, allocator = c.arena)
+					}
+				}
+				return q
 			}
 		}
 		if qcls, ok := resolve_pkg_class(c, fs, x.Name); ok do return qcls
@@ -929,6 +978,32 @@ make_named_type :: proc(name: string, targs: []^ast.StType, arena := context.all
 	return t
 }
 
+has_vararg_param :: proc(params: []ast.StParam) -> bool {
+	return len(params) > 0 && params[len(params) - 1].IsVararg
+}
+
+param_effective_type :: proc(p: ast.StParam, arena := context.allocator) -> ^ast.StType {
+	if !p.IsVararg {
+		return p.Type
+	}
+	elem := p.Type if p.Type != nil else make_named_type("Any", nil, arena)
+	targs := make([]^ast.StType, 1, arena)
+	targs[0] = elem
+	return make_named_type("List", targs, arena)
+}
+
+is_call_arg_spread :: proc(call: ast.StCall, idx: int) -> bool {
+	return call.ArgSpreads != nil && idx >= 0 && idx < len(call.ArgSpreads) && call.ArgSpreads[idx]
+}
+
+call_has_any_spread :: proc(call: ast.StCall) -> bool {
+	if call.ArgSpreads == nil do return false
+	for sp in call.ArgSpreads {
+		if sp do return true
+	}
+	return false
+}
+
 substitute_type_params :: proc(t: ^ast.StType, bindings: map[string]^ast.StType, arena := context.allocator) -> ^ast.StType {
 	if t == nil || len(bindings) == 0 do return t
 	switch x in t^ {
@@ -984,13 +1059,21 @@ resolve_variant_pattern_target :: proc(
 				}
 			}
 		}
-		// 2. `pkg.CaseClass` or `pkg.CONST`
+		// 2. `pkg.CaseClass`, `pkg.CaseObject`, or `pkg.CONST`
 		if tpkg, is_p := resolve_import_alias(c, fs, pat.EnumName); is_p {
 			q := pkg_qual(tpkg, pat.TagName, c.arena)
 			if cls, ok := c.classes[q]; ok {
-				return q, cls, true, false
+				if pat.HasParens || (cls.IsCase && len(cls.Params) == 0) {
+					return q, cls, true, false
+				}
+				if _, is_obj := c.objects[q]; !is_obj {
+					return q, cls, true, false
+				}
 			}
 			if !pat.HasParens {
+				if _, is_obj := c.objects[q]; is_obj {
+					return fmt.aprintf("object$%s", q, allocator = c.arena), ast.StClassDecl{}, false, false
+				}
 				if _, is_tv := c.top_vars[q]; is_tv {
 					return "", ast.StClassDecl{}, false, true
 				}
@@ -1024,7 +1107,18 @@ resolve_variant_pattern_target :: proc(
 
 	// Unqualified `Tag(...)` or `Tag`
 	if qcls, is_cls := resolve_pkg_class(c, fs, pat.TagName); is_cls {
-		return qcls, c.classes[qcls], true, false
+		cls := c.classes[qcls]
+		if pat.HasParens || (cls.IsCase && len(cls.Params) == 0) {
+			return qcls, cls, true, false
+		}
+		if _, is_obj := resolve_pkg_object(c, fs, pat.TagName); !is_obj {
+			return qcls, cls, true, false
+		}
+	}
+	if !pat.HasParens {
+		if qobj, is_obj := resolve_pkg_object(c, fs, pat.TagName); is_obj {
+			return fmt.aprintf("object$%s", qobj, allocator = c.arena), ast.StClassDecl{}, false, false
+		}
 	}
 	if qen, _, is_ec := resolve_imported_enum_case(c, fs, pat.TagName); is_ec {
 		return fmt.aprintf("%s#%s", qen, pat.TagName, allocator = c.arena), ast.StClassDecl{}, false, false

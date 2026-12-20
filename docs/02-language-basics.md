@@ -36,13 +36,13 @@ val active: Boolean = true
 | `Int` | 64-bit signed integer (default integer type; `_` separators allowed) | `42`, `-7`, `1_000_000`, `0xFF`, `0b1010` |
 | `Long` | Explicit signed 64-bit integer literal (`L` suffix) | `9_000_000_000L` |
 | `ULong` | Unsigned 64-bit integer (`uL` / `ul` suffix; full `0..2^64-1` range) | `0uL`, `18_446_744_073_709_551_615uL`, `0xFFFF_FFFF_FFFF_FFFFuL` |
-| `Double` | 64-bit IEEE-754 floating-point number (also `Float` alias) | `3.14`, `0.5`, `1.2e-4` |
+| `Double` | 64-bit IEEE-754 floating-point number | `3.14`, `0.5`, `1.2e-4` |
 | `Boolean` | Logical truth value (`&&`, `\|\|`, `!`) | `true`, `false` |
 | `Char` | Single Unicode scalar value (single quotes) | `'a'`, `'\n'`, `'\u0041'` |
 | `String` | Immutable UTF-8 text (double quotes) | `"hello"` |
 | `Unit` | "No meaningful return value" (similar to `void`) | `()` |
 
-*(Fixed-width numeric type names `Byte`, `Short`, `UInt`, and `Float` are also recognized in type annotations and conversions like `.toByte` / `.toUInt`.)*
+*(Numbers also expose explicit conversion and bit-width helpers: `.toInt`, `.toLong`, `.toULong`, `.toDouble`, `.toChar`, `.toByte` for signed 8-bit `-128..127` truncation, and `.toUInt` for unsigned 32-bit `0..2^32-1` masking.)*
 
 Convert between numbers and strings safely using built-in helpers:
 
@@ -154,7 +154,7 @@ for c <- colors do
 	println(s"Color: $c")
 ```
 
-Want to build a new list instead of running side effects? Use **`for ... yield`** (which also supports multiple `<-` generators, inline `name = expr` bindings, and `if` filters):
+Want to build a new list instead of running side effects? Use **`for ... yield`** (which also supports multiple `<-` generators, inline `name = expr` bindings, optional `: Type` annotations on bindings, and `if` filters):
 
 ```st
 val squares = for n <- 1 to 5 if n % 2 == 1 yield n * n
@@ -198,15 +198,33 @@ println(greet("Ada", "?"))                   // Hello, Ada?
 println(greet(punctuation = ".", name = "Ada")) // Named arguments in any order
 ```
 
-Notice that you don't need a `return` keyword for the final expression of a function (though `return value` is supported whenever you want an early exit). Functions can also take generic type parameters (`[T]`), multiple curried parameter lists, or be nested inside another function:
+Notice that you don't need a `return` keyword for the final expression of a function (though `return value` is supported whenever you want an early exit). Functions can also take generic type parameters (`[T]`), return first-class closures for partial application, or be nested inside another function:
 
 ```st
 def firstOr[T](items: List[T], fallback: T): T =
 	if items.isEmpty then fallback else items.head
 
-def multiplyBy(factor: Int)(x: Int): Int = factor * x
+def multiplyBy(factor: Int): Int => Int = x => factor * x
 val doubleIt = multiplyBy(2)
 println(doubleIt(21)) // 42
+```
+
+### Variadic Parameters (`T*`), Spread (`xs*`) & Tail Recursion (`@tailrec`)
+
+Mark a trailing parameter with **`T*`** to accept zero or more arguments as a `List[T]`, and unpack any sequence into a variadic call or collection constructor with **`xs*`**. Self-tail-recursive functions and methods automatically compile into constant-stack loops—add **`@tailrec`** whenever you want the compiler to verify that every recursive call is in strict tail position:
+
+```st
+def sumAll(nums: Int*): Int =
+	nums.foldLeft(0)(_ + _)
+
+val extra = List(20, 30)
+println(sumAll(10, extra*, 40)) // 100
+
+@tailrec
+def gcd(a: Int, b: Int): Int =
+	if b == 0 then a else gcd(b, a % b)
+
+println(gcd(1071, 462)) // 21
 ```
 
 ### Anonymous Functions (Lambdas)

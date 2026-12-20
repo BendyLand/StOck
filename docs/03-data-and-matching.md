@@ -79,7 +79,7 @@ println(s.area) // 20.0
 
 ## 4. Pattern Matching (`match`)
 
-`match` is like a supercharged `switch` expression. It can inspect values, unpack nested `enum`s, `case class`es, tuples, and lists, check conditions with `if`, and even verify at compile time that you didn't forget an `enum` case!
+`match` is like a supercharged `switch` expression. It can inspect values, unpack nested `enum`s, `case class`es, tuples, and lists, check conditions with `if`, and verify at compile time that your patterns are **exhaustive** across `enum`s, `sealed trait` hierarchies, `Option`, `Result`, `Boolean`, and nested `case class` / tuple patterns!
 
 ```st
 def describeItems(items: List[Int]): String =
@@ -127,13 +127,26 @@ println(maxOf("pear", "fig"))      // pear
 
 ---
 
-## 6. Classes, Traits & Singleton Objects
+## 6. Classes, Traits, `sealed trait` & Singleton Objects
 
-When you need mutable internal fields, `private` encapsulation, shared interfaces, or module-like singletons:
+When you need mutable internal fields, `private` encapsulation, closed or open trait hierarchies, or module-like singletons:
 
-- **`class`**: Supports `val` and `var` constructor fields, companion-aware `private` encapsulation, auxiliary `def this(...)` constructors, and `def apply(...)` / `def update(...)` indexing sugar (so `obj(i)` calls `obj.apply(i)` and `obj(i) = v` calls `obj.update(i, v)`). You don't need the `new` keyword to construct classes.
-- **`trait`**: Defines an interface (optionally generic, like `trait Stage[A, B]`) with abstract methods, optional initialized fields, and concrete default implementations. Classes, `case class`es, `enum`s, singleton `object`s, and sub-traits implement traits using `extends TraitA[In, Out] with TraitB`, with full compile-time type-parameter substitution.
-- **`object`**: Declares a single global instance—great for grouping utility functions or acting as a companion factory next to a class of the same name (a `class` and its companion `object` in the same file can access each other's `private` members).
+- **`class`**: Supports `val` and `var` public constructor fields (or unprefixed constructor-scoped parameters), `private` fields and methods inside the class body, companion-aware `private` encapsulation, primary and auxiliary `def this(...)` constructors (including trailing `T*` variadic parameters), and `def apply(...)` / `def update(...)` indexing sugar (so `obj(i)` calls `obj.apply(i)` and `obj(i) = v` calls `obj.update(i, v)`). You don't need the `new` keyword to construct classes.
+- **`trait` & `sealed trait`**: `trait` defines an interface (optionally generic, like `trait Stage[A, B]`) with abstract methods, optional initialized fields, and concrete default implementations. Prefixing with **`sealed trait`** restricts all direct subtypes (`case class`, `class`, `case object`, `object`, `enum`, and sub-`sealed trait`s) to the same source file and enables compile-time `match` exhaustiveness checking across the entire hierarchy! Classes, `case class`es, `enum`s, singleton `object`s, and sub-traits implement traits using `extends TraitA[In, Out] with TraitB`, with full compile-time type-parameter substitution.
+- **`object` & `case object`**: Declares a single global instance—great for grouping utility functions, modeling zero-field ADT leaves (`case object`), or acting as a companion factory next to a class of the same name (a `class` and its companion `object` in the same package can access each other's `private` members).
+
+```st
+sealed trait Expr
+case class Lit(n: Int) extends Expr
+case class Add(left: Expr, right: Expr) extends Expr
+case object Zero extends Expr
+
+def eval(e: Expr): Int =
+	e match
+		case Lit(n)    => n
+		case Add(l, r) => eval(l) + eval(r)
+		case Zero      => 0
+```
 
 ```st
 trait Printable:

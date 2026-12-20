@@ -57,13 +57,29 @@ emit_unwind_defers :: proc(c: ^StCompiler, fs: ^FuncScope, from_depth: int) {
 	}
 }
 
-emit_lambda :: proc(c: ^StCompiler, fs: ^FuncScope, lam: ast.StLambda) {
+emit_lambda :: proc(c: ^StCompiler, fs: ^FuncScope, lam: ast.StLambda, local_def_md: Maybe(ast.StMethodDecl) = nil) {
 	mentions := make(map[string]bool, allocator = c.arena)
 	bound := make(map[string]bool, allocator = c.arena)
 	for p in lam.Params {
 		bound[p] = true
 	}
 	collect_free_mentions(lam.Body, bound, &mentions, c.arena)
+
+	if local_def_md == nil && fs.tco.is_tailrec_ann && fs.tco.method_name != "" {
+		dummy_tc := 0
+		ast_scan_tailrec_calls(
+			lam.Body,
+			fs.tco.method_name,
+			bound,
+			false,
+			false,
+			&dummy_tc,
+			&fs.tco.nontail_call_count,
+			&fs.tco.first_nontail_pos,
+			&fs.tco.nontail_has_defer,
+			c.arena,
+		)
+	}
 
 	captures := make([dynamic]string, 0, c.arena)
 	boxed_uv := make(map[string]bool, allocator = c.arena)
@@ -108,6 +124,7 @@ emit_lambda :: proc(c: ^StCompiler, fs: ^FuncScope, lam: ast.StLambda) {
 		pkg_id           = fs.pkg_id,
 		filepath         = fs.filepath,
 		file_imports     = fs.file_imports,
+		local_def        = local_def_md,
 	})
 
 	for cap_name in captures {
@@ -126,6 +143,10 @@ emit_lambda :: proc(c: ^StCompiler, fs: ^FuncScope, lam: ast.StLambda) {
 }
 
 emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt, discard_result: bool = false) {
+	at_tail := fs.tco.in_tail_pos
+	fs.tco.in_tail_pos = false
+	defer fs.tco.in_tail_pos = at_tail
+
 	if len(stmts) == 0 {
 		if !discard_result {
 			st_emit(c, .Push, types.data(nil, nil))
@@ -135,8 +156,12 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt, disca
 	push_block_scope(fs, c.arena)
 	defer pop_block_scope(fs)
 
+	block_has_defer := false
 	// Pre-bind all local `def`s in this block into boxed cells so mutual recursion works
 	for stmt in stmts {
+		if _, is_df := stmt.(ast.StDeferStmt); is_df {
+			block_has_defer = true
+		}
 		if ld, is_ld := stmt.(ast.StLocalDefStmt); is_ld {
 			st_emit(c, .Push, types.data(nil, nil))
 			st_emit(c, .MakeCell, nil)
@@ -152,13 +177,17 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt, disca
 		switch s in stmt {
 		case ast.StValVarStmt:
 			if s.Pattern != nil {
+				if s.Type != nil {
+					check_type_assignable(c, fs, s.Type, s.Init, "pattern declaration")
+				}
+				pat_exp_t := s.Type if s.Type != nil else infer_concrete_expr_type(c, fs, s.Init, false)
 				val_slot := alloc_slot(fs)
 				emit_st_expr(c, fs, s.Init)
 				st_emit(c, .StoreLocal, types.data(i64(val_slot), nil))
 
 				fail_lbl := st_new_label(c)
 				ok_lbl := st_new_label(c)
-				emit_pattern_match(c, fs, s.Pattern^, val_slot, fail_lbl, s.IsVar)
+				emit_pattern_match(c, fs, s.Pattern^, val_slot, fail_lbl, s.IsVar, pat_exp_t)
 				st_emit_jump(c, .Jump, ok_lbl)
 				st_emit_label(c, fail_lbl)
 				st_emit(c, .Push, types.data(false, nil))
@@ -215,7 +244,7 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt, disca
 			b, _ := lookup_local(fs, s.Method.Name)
 			st_emit(c, .LoadLocal, types.data(i64(b.slot), nil))
 			lam := ast.StLambda{Params = pnames, Body = s.Method.Body}
-			emit_lambda(c, fs, lam)
+			emit_lambda(c, fs, lam, s.Method)
 			st_emit(c, .SetCell, nil)
 			if push_unit {
 				st_emit(c, .Push, types.data(nil, nil))
@@ -238,10 +267,15 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt, disca
 			}
 
 		case ast.StExprStmt:
+			last_tail := is_last && at_tail && !block_has_defer && !has_active_defers(fs, 0)
 			if !is_last || discard_result {
+				fs.tco.in_tail_pos = last_tail
 				emit_st_void_expr(c, fs, s.Expr)
+				fs.tco.in_tail_pos = false
 			} else {
+				fs.tco.in_tail_pos = last_tail
 				emit_st_expr(c, fs, s.Expr)
+				fs.tco.in_tail_pos = false
 			}
 		}
 	}
@@ -365,6 +399,8 @@ emit_for_clauses :: proc(
 
 	case .ValBind:
 		push_block_scope(fs, c.arena)
+		inferred_vt := infer_concrete_expr_type(c, fs, cl.Expr, false)
+		vt := resolve_for_clause_bind_type(c, fs, cl, inferred_vt, true)
 		if cl.Pattern != nil {
 			val_slot := alloc_slot(fs)
 			emit_st_expr(c, fs, cl.Expr)
@@ -372,7 +408,6 @@ emit_for_clauses :: proc(
 			emit_pattern_match(c, fs, cl.Pattern^, val_slot, current_continue_lbl, false)
 		} else {
 			boxed := fs.captured_vars[cl.VarName]
-			vt := infer_concrete_expr_type(c, fs, cl.Expr, false)
 			vq := infer_static_type_qkey(c, fs, vt, cl.Expr)
 			emit_st_expr(c, fs, cl.Expr)
 			if boxed {
@@ -389,11 +424,12 @@ emit_for_clauses :: proc(
 		if cl.Pattern == nil && cl.Expr != nil {
 			if rng, is_rng := cl.Expr^.(ast.StRange); is_rng {
 				push_block_scope(fs, c.arena)
+				int_t := resolve_for_clause_bind_type(c, fs, cl, make_named_type("Int", nil, c.arena), true)
 				cur_slot := alloc_slot(fs)
 				end_slot := alloc_slot(fs)
 				step_slot := alloc_slot(fs)
 				boxed := fs.captured_vars[cl.VarName]
-				var_slot := bind_local(fs, cl.VarName, false, boxed, "", make_named_type("Int", nil, c.arena))
+				var_slot := bind_local(fs, cl.VarName, false, boxed, "", int_t)
 
 				emit_st_expr(c, fs, rng.Start)
 				st_emit(c, .StoreLocal, types.data(i64(cur_slot), nil))
@@ -465,7 +501,7 @@ emit_for_clauses :: proc(
 
 		// Pull-iterator generator when source is `Iterator`, `Set`, `Map`, `Deque`, `Option`, or a user `Iterable`
 		coll_t := infer_concrete_expr_type(c, fs, cl.Expr, false)
-		elem_t := infer_for_clause_elem_type(c, fs, coll_t)
+		elem_t := resolve_for_clause_bind_type(c, fs, cl, infer_for_clause_elem_type(c, fs, coll_t), true)
 		elem_q := infer_static_type_qkey(c, fs, elem_t, nil)
 		if should_use_iterator_for_generator(c, fs, coll_t, cl.Expr) {
 			push_block_scope(fs, c.arena)
@@ -661,6 +697,10 @@ emit_for_clauses :: proc(
 }
 
 emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
+	at_tail := fs.tco.in_tail_pos
+	fs.tco.in_tail_pos = false
+	defer fs.tco.in_tail_pos = at_tail
+
 	if expr == nil {
 		st_emit(c, .Push, types.data(nil, nil))
 		return
@@ -716,7 +756,9 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 			end_lbl := st_new_label(c)
 			emit_st_expr(c, fs, e.Left)
 			st_emit_jump(c, .JumpIfNot, false_lbl)
+			fs.tco.in_tail_pos = at_tail
 			emit_st_expr(c, fs, e.Right)
+			fs.tco.in_tail_pos = false
 			st_emit_jump(c, .Jump, end_lbl)
 			st_emit_label(c, false_lbl)
 			st_emit(c, .Push, types.data(false, nil))
@@ -728,7 +770,9 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 			end_lbl := st_new_label(c)
 			emit_st_expr(c, fs, e.Left)
 			st_emit_jump(c, .JumpIf, true_lbl)
+			fs.tco.in_tail_pos = at_tail
 			emit_st_expr(c, fs, e.Right)
+			fs.tco.in_tail_pos = false
 			st_emit_jump(c, .Jump, end_lbl)
 			st_emit_label(c, true_lbl)
 			st_emit(c, .Push, types.data(true, nil))
@@ -760,7 +804,7 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 				// Do not override built-in primitive arithmetic unless receiver matches extension concretely
 				is_builtin_arith := e.Op == "+" || e.Op == "-" || e.Op == "*" || e.Op == "/" || e.Op == "%"
 				if !is_builtin_arith || (ext.recv_head != "*" && ext.recv_head != "Int" && ext.recv_head != "Double" && ext.recv_head != "String") {
-					emit_extension_call(c, fs, ext, e.Left, []^ast.StExpr{e.Right}, nil, nil)
+					emit_extension_call(c, fs, ext, e.Left, []^ast.StExpr{e.Right}, nil, nil, at_tail)
 					return
 				}
 			}
@@ -776,7 +820,7 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 			if rid, is_rid := e.Right^.(ast.StIdent); is_rid && !is_shadowed(c, fs, rid.Name) {
 				if _, _, is_tf := resolve_pkg_func(c, fs, rid.Name); is_tf {
 					pcall := ast.StCall{Callee = e.Right, Args = []^ast.StExpr{e.Left}}
-					emit_call(c, fs, pcall)
+					emit_call(c, fs, pcall, at_tail)
 					return
 				}
 			}
@@ -835,9 +879,9 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		emit_member_read(c, fs, e)
 	case ast.StCall:
 		if merged, ok := flatten_curried_fold_call(c, fs, e); ok {
-			emit_call(c, fs, merged)
+			emit_call(c, fs, merged, at_tail)
 		} else {
-			emit_call(c, fs, e)
+			emit_call(c, fs, e, at_tail)
 		}
 	case ast.StNewArray:
 		emit_st_expr(c, fs, e.Size)
@@ -850,7 +894,9 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 			skip_lbl := st_new_label(c)
 			emit_st_expr(c, fs, e.Cond)
 			st_emit_jump(c, .JumpIfNot, skip_lbl)
+			fs.tco.in_tail_pos = at_tail
 			emit_st_void_expr(c, fs, e.ThenBranch)
+			fs.tco.in_tail_pos = false
 			st_emit_label(c, skip_lbl)
 			st_emit(c, .Push, types.data(nil, nil))
 		} else {
@@ -858,10 +904,14 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 			end_lbl := st_new_label(c)
 			emit_st_expr(c, fs, e.Cond)
 			st_emit_jump(c, .JumpIfNot, else_lbl)
+			fs.tco.in_tail_pos = at_tail
 			emit_st_expr(c, fs, e.ThenBranch)
+			fs.tco.in_tail_pos = false
 			st_emit_jump(c, .Jump, end_lbl)
 			st_emit_label(c, else_lbl)
+			fs.tco.in_tail_pos = at_tail
 			emit_st_expr(c, fs, e.ElseBranch)
+			fs.tco.in_tail_pos = false
 			st_emit_label(c, end_lbl)
 		}
 	case ast.StWhile:
@@ -944,7 +994,7 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		st_emit(c, .LoadLocal, types.data(i64(try_slot), nil))
 		st_emit(c, .GetVariantField, types.data(i64(0), nil))
 	case ast.StMatch:
-		emit_match(c, fs, e)
+		emit_match(c, fs, e, false, at_tail)
 	case ast.StLambda:
 		emit_lambda(c, fs, e)
 	case ast.StComptime:
@@ -960,15 +1010,18 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 			st_emit(c, .Push, types.data(nil, nil))
 		}
 	case ast.StReturn:
+		has_defers := has_active_defers(fs, 0)
 		if e.Value != nil {
 			if fs.return_type != nil {
 				check_type_assignable(c, fs, fs.return_type, e.Value, "return statement")
 			}
+			fs.tco.in_tail_pos = !has_defers
 			emit_st_expr(c, fs, e.Value)
+			fs.tco.in_tail_pos = false
 		} else {
 			st_emit(c, .Push, types.data(nil, nil))
 		}
-		if has_active_defers(fs, 0) {
+		if has_defers {
 			ret_slot := alloc_slot(fs)
 			st_emit(c, .StoreLocal, types.data(i64(ret_slot), nil))
 			emit_unwind_defers(c, fs, 0)
@@ -998,6 +1051,7 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		st_emit_jump(c, .Jump, fs.loop_continue_labels[len(fs.loop_continue_labels) - 1])
 		st_emit(c, .Push, types.data(nil, nil))
 	case ast.StBlock:
+		fs.tco.in_tail_pos = at_tail
 		emit_st_block(c, fs, e.Stmts, false)
 	}
 }
@@ -1005,6 +1059,10 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 // Emits `expr` for its side effects only, leaving net 0 values on the operand stack
 // without emitting redundant `Push (nil)` + `Pop` pairs on void statements.
 emit_st_void_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
+	at_tail := fs.tco.in_tail_pos
+	fs.tco.in_tail_pos = false
+	defer fs.tco.in_tail_pos = at_tail
+
 	if expr == nil {
 		return
 	}
@@ -1023,6 +1081,7 @@ emit_st_void_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		emit_assign(c, fs, e, true)
 		return
 	case ast.StBlock:
+		fs.tco.in_tail_pos = at_tail
 		emit_st_block(c, fs, e.Stmts, true)
 		return
 	case ast.StIf:
@@ -1030,17 +1089,23 @@ emit_st_void_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 			skip_lbl := st_new_label(c)
 			emit_st_expr(c, fs, e.Cond)
 			st_emit_jump(c, .JumpIfNot, skip_lbl)
+			fs.tco.in_tail_pos = at_tail
 			emit_st_void_expr(c, fs, e.ThenBranch)
+			fs.tco.in_tail_pos = false
 			st_emit_label(c, skip_lbl)
 		} else {
 			else_lbl := st_new_label(c)
 			end_lbl := st_new_label(c)
 			emit_st_expr(c, fs, e.Cond)
 			st_emit_jump(c, .JumpIfNot, else_lbl)
+			fs.tco.in_tail_pos = at_tail
 			emit_st_void_expr(c, fs, e.ThenBranch)
+			fs.tco.in_tail_pos = false
 			st_emit_jump(c, .Jump, end_lbl)
 			st_emit_label(c, else_lbl)
+			fs.tco.in_tail_pos = at_tail
 			emit_st_void_expr(c, fs, e.ElseBranch)
+			fs.tco.in_tail_pos = false
 			st_emit_label(c, end_lbl)
 		}
 		return
@@ -1071,18 +1136,21 @@ emit_st_void_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 			return
 		}
 	case ast.StMatch:
-		emit_match(c, fs, e, true)
+		emit_match(c, fs, e, true, at_tail)
 		return
 	case ast.StReturn:
+		has_defers := has_active_defers(fs, 0)
 		if e.Value != nil {
 			if fs.return_type != nil {
 				check_type_assignable(c, fs, fs.return_type, e.Value, "return statement")
 			}
+			fs.tco.in_tail_pos = !has_defers
 			emit_st_expr(c, fs, e.Value)
+			fs.tco.in_tail_pos = false
 		} else {
 			st_emit(c, .Push, types.data(nil, nil))
 		}
-		if has_active_defers(fs, 0) {
+		if has_defers {
 			ret_slot := alloc_slot(fs)
 			st_emit(c, .StoreLocal, types.data(i64(ret_slot), nil))
 			emit_unwind_defers(c, fs, 0)
@@ -1150,6 +1218,7 @@ emit_st_void_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		}
 	}
 
+	fs.tco.in_tail_pos = at_tail
 	emit_st_expr(c, fs, expr)
 	st_emit(c, .Pop, nil)
 }
@@ -1489,7 +1558,93 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 	st_emit(c, .GetMember, types.data(m.Member, c.arena))
 }
 
-emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
+try_emit_self_tail_call :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	call: ast.StCall,
+	at_tail: bool,
+	has_new_recv: bool = false,
+	new_recv_expr: ^ast.StExpr = nil,
+	owner_class: string = "",
+	owner_object: string = "",
+	owner_enum: string = "",
+) -> bool {
+	has_defers := has_active_defers(fs, 0)
+	if !at_tail || has_defers {
+		fs.tco.nontail_call_count += 1
+		if fs.tco.nontail_call_count == 1 {
+			fs.tco.first_nontail_pos = current_src_pos
+			fs.tco.nontail_has_defer = at_tail && has_defers
+		}
+		return false
+	}
+
+	fs.tco.tail_call_count += 1
+	saved_tail := fs.tco.in_tail_pos
+	fs.tco.in_tail_pos = false
+	defer fs.tco.in_tail_pos = saved_tail
+
+	recv_tmp_slot := fs.tco.this_slot
+	if has_new_recv && new_recv_expr != nil {
+		recv_tmp_slot = alloc_slot(fs)
+		emit_st_expr(c, fs, new_recv_expr)
+		st_emit(c, .StoreLocal, types.data(i64(recv_tmp_slot), nil))
+	}
+
+	emit_resolved_args(
+		c, fs, call, fs.tco.params, fs.tco.def_site, fs.tco.display_name,
+		owner_class, owner_object, owner_enum, recv_tmp_slot,
+	)
+
+	for i := len(fs.tco.param_slots) - 1; i >= 0; i -= 1 {
+		if fs.tco.param_boxed[i] {
+			st_emit(c, .MakeCell, nil)
+		}
+		st_emit(c, .StoreLocal, types.data(i64(fs.tco.param_slots[i]), nil))
+	}
+	if has_new_recv && new_recv_expr != nil && fs.tco.this_slot >= 0 {
+		st_emit(c, .LoadLocal, types.data(i64(recv_tmp_slot), nil))
+		st_emit(c, .StoreLocal, types.data(i64(fs.tco.this_slot), nil))
+	}
+	st_emit_jump(c, .Jump, fs.tco.loop_label)
+	return true
+}
+
+verify_tailrec_after_body :: proc(c: ^StCompiler, fs: ^FuncScope) {
+	if !fs.tco.is_tailrec_ann do return
+	saved := current_src_pos
+	defer current_src_pos = saved
+
+	if fs.tco.nontail_call_count > 0 {
+		if fs.tco.first_nontail_pos.line > 0 {
+			current_src_pos = fs.tco.first_nontail_pos
+		} else if fs.tco.name_byte_offset > 0 {
+			current_src_pos = byte_offset_to_src_pos(fs.filepath, fs.tco.name_byte_offset)
+		}
+		note := "help: 'defer' executes after the recursive call returns, preventing tail-call optimization" if fs.tco.nontail_has_defer else "help: ensure the recursive call is the final operation returned on every recursive branch, or remove '@tailrec'"
+		compile_error_with_note(
+			fs.filepath,
+			note,
+			"Compile error: @tailrec method '%s' contains a recursive call not in tail position",
+			fs.tco.display_name,
+		)
+		return
+	}
+
+	if fs.tco.tail_call_count == 0 {
+		if fs.tco.name_byte_offset > 0 {
+			current_src_pos = byte_offset_to_src_pos(fs.filepath, fs.tco.name_byte_offset)
+		}
+		compile_error_with_note(
+			fs.filepath,
+			"help: remove '@tailrec' if this method does not recurse",
+			"Compile error: @tailrec method '%s' contains no recursive calls",
+			fs.tco.display_name,
+		)
+	}
+}
+
+emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall, at_tail: bool = false) {
 	// 1. Direct identifier callee
 	if id, is_id := call.Callee^.(ast.StIdent); is_id {
 		name := id.Name
@@ -1553,7 +1708,7 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		if name == "this" && fs.in_ctor && fs.enclosing_class != "" {
 			cls := c.classes[fs.enclosing_class]
 			site := c.decl_sites[fs.enclosing_class]
-			cparams, arity := pick_matching_ctor(cls, call, fs.filepath)
+			cparams, arity := pick_matching_ctor(c, fs, cls, site, call)
 			emit_load_this(c, fs)
 			emit_resolved_args(c, fs, call, cparams, site, cls.Name)
 			init_lbl := fmt.aprintf("init$%s:%d", fs.enclosing_class, arity, allocator = c.arena)
@@ -1590,6 +1745,18 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 			return
 		}
 		if _, ok := fs.upvalues[name]; ok {
+			if fs.tco.kind == .LocalDef && name == fs.tco.method_name {
+				if try_emit_self_tail_call(c, fs, call, at_tail, false, nil, fs.enclosing_class, fs.enclosing_object, fs.enclosing_enum) {
+					return
+				}
+				emit_ident_read(c, fs, name)
+				emit_resolved_args(
+					c, fs, call, fs.tco.params, fs.tco.def_site, name,
+					fs.enclosing_class, fs.enclosing_object, fs.enclosing_enum, fs.tco.this_slot,
+				)
+				st_emit(c, .CallValue, types.data(i64(len(fs.tco.params)), nil))
+				return
+			}
 			emit_ident_read(c, fs, name)
 			for arg in call.Args {
 				emit_st_expr(c, fs, arg)
@@ -1599,6 +1766,11 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		}
 		if fs.has_this {
 			if md, owner_type, has_m := owner_find_method(c, fs, name); has_m {
+				if fs.tco.kind == .Member && name == fs.tco.method_name && owner_type == fs.tco.target_qkey {
+					if try_emit_self_tail_call(c, fs, call, at_tail, false, nil, fs.enclosing_class, fs.enclosing_object, fs.enclosing_enum) {
+						return
+					}
+				}
 				site := DeclSiteInfo{pkg_id = fs.pkg_id, filepath = fs.filepath, file_imports = fs.file_imports}
 				self_slot := -1
 				if tb, has_tb := lookup_local(fs, "this"); has_tb {
@@ -1634,6 +1806,11 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		}
 		// Imported object method (`import MathUtils.*` -> `clamp(x)`)
 		if qowner, orig_m, is_om := resolve_imported_obj_member(c, fs, name); is_om {
+			if fs.tco.kind == .Member && fs.enclosing_object == qowner && orig_m == fs.tco.method_name {
+				if try_emit_self_tail_call(c, fs, call, at_tail, false, nil, "", qowner, "") {
+					return
+				}
+			}
 			obj_key := fmt.aprintf("object$%s", qowner, allocator = c.arena)
 			st_emit(c, .Load, types.data(obj_key, c.arena))
 			if md, site, ok_m := find_method_on_qtype(c, qowner, orig_m); ok_m {
@@ -1651,7 +1828,12 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		}
 		// Companion `object.apply(...)` if defined and matching!
 		if qobj, is_obj := resolve_pkg_object(c, fs, name); is_obj {
-			if md, site, has_apply := find_method_on_qtype(c, qobj, "apply"); has_apply && can_match_params(md.Params, call.Args, call.ArgNames) {
+			if md, site, has_apply := find_method_on_qtype(c, qobj, "apply"); has_apply && can_match_params(md.Params, call.Args, call.ArgNames, call.ArgSpreads) {
+				if fs.tco.kind == .Member && fs.enclosing_object == qobj && fs.tco.method_name == "apply" {
+					if try_emit_self_tail_call(c, fs, call, at_tail, false, nil, "", qobj, "") {
+						return
+					}
+				}
 				obj_key := fmt.aprintf("object$%s", qobj, allocator = c.arena)
 				st_emit(c, .Load, types.data(obj_key, c.arena))
 				emit_resolved_args(c, fs, call, md.Params, site, name, owner_object = qobj)
@@ -1663,13 +1845,18 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		if qcls, is_cls := resolve_pkg_class(c, fs, name); is_cls {
 			cls := c.classes[qcls]
 			site := c.decl_sites[qcls]
-			cparams, arity := pick_matching_ctor(cls, call, fs.filepath)
+			cparams, arity := pick_matching_ctor(c, fs, cls, site, call)
 			emit_resolved_args(c, fs, call, cparams, site, name)
 			ctor_lbl := fmt.aprintf("ctor$%s:%d", qcls, arity, allocator = c.arena)
 			st_emit_jump(c, .Call, ctor_lbl)
 			return
 		}
 		if qfunc, md, is_tf := resolve_pkg_func(c, fs, name); is_tf {
+			if fs.tco.kind == .TopFunc && qfunc == fs.tco.target_qkey {
+				if try_emit_self_tail_call(c, fs, call, at_tail) {
+					return
+				}
+			}
 			site := c.decl_sites[qfunc]
 			emit_resolved_args(c, fs, call, md.Params, site, name)
 			tf_lbl := fmt.aprintf("top$%s", qfunc, allocator = c.arena)
@@ -1691,14 +1878,15 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		}
 		// Built-in variadic collection & Option factories: `List(...)`, `Array(...)`, `Some(...)`
 		if name == "List" {
-			for arg in call.Args {
-				emit_st_expr(c, fs, arg)
-			}
-			st_emit(c, .Push, types.data(i64(len(call.Args)), nil))
-			st_emit(c, .MakeList, nil)
+			emit_packed_varargs_list(c, fs, call.Args, call.ArgSpreads)
 			return
 		}
 		if name == "Array" {
+			if call_has_any_spread(call) {
+				emit_packed_varargs_list(c, fs, call.Args, call.ArgSpreads)
+				st_emit(c, .InvokeMethod, types.data("toArray:0", c.arena))
+				return
+			}
 			for arg in call.Args {
 				emit_st_expr(c, fs, arg)
 			}
@@ -1735,19 +1923,31 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		    btag == "CPtr#Module" || btag == "Task#Module" || btag == "Future#Module" ||
 		    btag == "Channel#Module" || btag == "Mutex#Module" || btag == "AtomicInt#Module") {
 			if btag == "List#Module" {
-				for arg in call.Args {
-					emit_st_expr(c, fs, arg)
-				}
-				st_emit(c, .Push, types.data(i64(len(call.Args)), nil))
-				st_emit(c, .MakeList, nil)
+				emit_packed_varargs_list(c, fs, call.Args, call.ArgSpreads)
 				return
 			}
 			if btag == "Array#Module" {
+				if call_has_any_spread(call) {
+					emit_packed_varargs_list(c, fs, call.Args, call.ArgSpreads)
+					st_emit(c, .InvokeMethod, types.data("toArray:0", c.arena))
+					return
+				}
 				for arg in call.Args {
 					emit_st_expr(c, fs, arg)
 				}
 				st_emit(c, .Push, types.data(i64(len(call.Args)), nil))
 				st_emit(c, .MakeArray, nil)
+				return
+			}
+			if call_has_any_spread(call) &&
+			   (btag == "Bytes#Module" || btag == "Map#Module" || btag == "MutableMap#Module" ||
+			    btag == "Set#Module" || btag == "MutableSet#Module" || btag == "ArrayBuffer#Module" ||
+			    btag == "Deque#Module" || btag == "PriorityQueue#Module" || btag == "Iterator#Module") {
+				st_emit(c, .Push, types.data(i64(0), nil))
+				st_emit(c, .MakeVariant, types.data(btag, c.arena))
+				emit_packed_varargs_list(c, fs, call.Args, call.ArgSpreads)
+				from_m := "from:1" if btag == "Iterator#Module" else "fromList:1"
+				st_emit(c, .InvokeMethod, types.data(from_m, c.arena))
 				return
 			}
 			switch btag {
@@ -1974,7 +2174,12 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 				q := pkg_qual(target_pkg, mem_callee.Member, c.arena)
 				check_pkg_visibility(c, fs, target_pkg, q, mem_callee.Member)
 				if _, is_obj := c.objects[q]; is_obj {
-					if md, site, has_apply := find_method_on_qtype(c, q, "apply"); has_apply && can_match_params(md.Params, call.Args, call.ArgNames) {
+					if md, site, has_apply := find_method_on_qtype(c, q, "apply"); has_apply && can_match_params(md.Params, call.Args, call.ArgNames, call.ArgSpreads) {
+						if fs.tco.kind == .Member && fs.enclosing_object == q && fs.tco.method_name == "apply" {
+							if try_emit_self_tail_call(c, fs, call, at_tail, false, nil, "", q, "") {
+								return
+							}
+						}
 						obj_key := fmt.aprintf("object$%s", q, allocator = c.arena)
 						st_emit(c, .Load, types.data(obj_key, c.arena))
 						emit_resolved_args(c, fs, call, md.Params, site, mem_callee.Member, owner_object = q)
@@ -1985,13 +2190,18 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 				}
 				if cls, is_cls := c.classes[q]; is_cls {
 					site := c.decl_sites[q]
-					cparams, arity := pick_matching_ctor(cls, call, fs.filepath)
+					cparams, arity := pick_matching_ctor(c, fs, cls, site, call)
 					emit_resolved_args(c, fs, call, cparams, site, mem_callee.Member, owner_class = q)
 					ctor_lbl := fmt.aprintf("ctor$%s:%d", q, arity, allocator = c.arena)
 					st_emit_jump(c, .Call, ctor_lbl)
 					return
 				}
 				if md, is_tf := c.top_funcs[q]; is_tf {
+					if fs.tco.kind == .TopFunc && q == fs.tco.target_qkey {
+						if try_emit_self_tail_call(c, fs, call, at_tail) {
+							return
+						}
+					}
 					site := c.decl_sites[q]
 					emit_resolved_args(c, fs, call, md.Params, site, mem_callee.Member)
 					tf_lbl := fmt.aprintf("top$%s", q, allocator = c.arena)
@@ -2056,6 +2266,11 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 				if qobj, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
 					check_member_visibility(c, fs, qobj, mem_callee.Member)
 					if md, site, ok_m := find_method_on_qtype(c, qobj, mem_callee.Member); ok_m {
+						if fs.tco.kind == .Member && fs.enclosing_object == qobj && mem_callee.Member == fs.tco.method_name {
+							if try_emit_self_tail_call(c, fs, call, at_tail, false, nil, "", qobj, "") {
+								return
+							}
+						}
 						obj_key := fmt.aprintf("object$%s", qobj, allocator = c.arena)
 						st_emit(c, .Load, types.data(obj_key, c.arena))
 						emit_resolved_args(c, fs, call, md.Params, site, mem_callee.Member, owner_object = qobj)
@@ -2119,6 +2334,11 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 						check_pkg_visibility(c, fs, target_pkg, qsub, inner_mem.Member)
 						check_member_visibility(c, fs, qsub, mem_callee.Member)
 						if md, site, ok_m := find_method_on_qtype(c, qsub, mem_callee.Member); ok_m {
+							if fs.tco.kind == .Member && fs.enclosing_object == qsub && mem_callee.Member == fs.tco.method_name {
+								if try_emit_self_tail_call(c, fs, call, at_tail, false, nil, "", qsub, "") {
+									return
+								}
+							}
 							obj_key := fmt.aprintf("object$%s", qsub, allocator = c.arena)
 							st_emit(c, .Load, types.data(obj_key, c.arena))
 							emit_resolved_args(c, fs, call, md.Params, site, mem_callee.Member, owner_object = qsub)
@@ -2168,6 +2388,13 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		}
 
 		// 2e. Receiver method call with static type resolution for default/named arguments
+		if fs.tco.kind == .Member && mem_callee.Member == fs.tco.method_name {
+			if oid, is_oid := mem_callee.Object^.(ast.StIdent); is_oid && oid.Name == "this" {
+				if try_emit_self_tail_call(c, fs, call, at_tail, false, nil, fs.enclosing_class, fs.enclosing_object, fs.enclosing_enum) {
+					return
+				}
+			}
+		}
 		rec_qtype := infer_static_type_qkey(c, fs, nil, mem_callee.Object)
 		if rec_qtype == "" {
 			rec_qtype = infer_static_type_qkey(c, fs, infer_concrete_expr_type(c, fs, mem_callee.Object, false), mem_callee.Object)
@@ -2178,7 +2405,22 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 				own_cls := rec_qtype if (rec_qtype in c.classes || rec_qtype in c.traits) else ""
 				own_obj := rec_qtype if (rec_qtype in c.objects) else ""
 				own_en := rec_qtype if (rec_qtype in c.enum_decls) else ""
-				if call.ArgNames == nil && len(call.Args) == len(md.Params) {
+				is_same_concrete_owner := false
+				if fs.tco.kind == .Member && mem_callee.Member == fs.tco.method_name {
+					if oid, is_oid := mem_callee.Object^.(ast.StIdent); !(is_oid && oid.Name == "this") {
+						if (fs.enclosing_class != "" && rec_qtype == fs.enclosing_class && rec_qtype in c.classes) ||
+						   (fs.enclosing_enum != "" && rec_qtype == fs.enclosing_enum) ||
+						   (fs.enclosing_object != "" && rec_qtype == fs.enclosing_object) {
+							is_same_concrete_owner = true
+						}
+					}
+				}
+				if is_same_concrete_owner {
+					if try_emit_self_tail_call(c, fs, call, at_tail, true, mem_callee.Object, own_cls, own_obj, own_en) {
+						return
+					}
+				}
+				if call.ArgNames == nil && !has_vararg_param(md.Params) && !call_has_any_spread(call) && len(call.Args) == len(md.Params) {
 					emit_st_expr(c, fs, mem_callee.Object)
 					emit_resolved_args(c, fs, call, md.Params, site, mem_callee.Member, own_cls, own_obj, own_en)
 				} else {
@@ -2200,7 +2442,7 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall) {
 		// 2e.5. Extension method call (`recv.extMethod(args...)` or infix `a dot b`)
 		if !is_stdlib_handle_expr(c, fs, mem_callee.Object) {
 			if ext, ok_ext := find_extension_for_expr(c, fs, mem_callee.Object, mem_callee.Member); ok_ext {
-				emit_extension_call(c, fs, ext, mem_callee.Object, call.Args, call.ArgNames, call.TypeArgs)
+				emit_extension_call(c, fs, ext, mem_callee.Object, call.Args, call.ArgNames, call.TypeArgs, at_tail, call.ArgSpreads)
 				return
 			}
 		}
@@ -2970,6 +3212,66 @@ flatten_curried_fold_call :: proc(c: ^StCompiler, fs: ^FuncScope, outer: ast.StC
 // Named & Default Call Argument Emission
 // ============================================================================
 
+// Packs `exprs` (where `spreads[i]` marks `exprs[i]*` sequence unpacking) into a single `List` on the stack.
+emit_packed_varargs_list :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	exprs: []^ast.StExpr,
+	spreads: []bool,
+) {
+	any_sp := false
+	for i in 0 ..< len(exprs) {
+		if spreads != nil && i < len(spreads) && spreads[i] {
+			any_sp = true
+			break
+		}
+	}
+	if !any_sp {
+		for ex in exprs {
+			emit_st_expr(c, fs, ex)
+		}
+		st_emit(c, .Push, types.data(i64(len(exprs)), nil))
+		st_emit(c, .MakeList, nil)
+		return
+	}
+	if len(exprs) == 1 {
+		emit_st_expr(c, fs, exprs[0])
+		st_emit(c, .InvokeMethod, types.data("toList:0", c.arena))
+		return
+	}
+
+	have_acc := false
+	i := 0
+	for i < len(exprs) {
+		is_sp := spreads != nil && i < len(spreads) && spreads[i]
+		if is_sp {
+			emit_st_expr(c, fs, exprs[i])
+			st_emit(c, .InvokeMethod, types.data("toList:0", c.arena))
+			if have_acc {
+				st_emit(c, .InvokeMethod, types.data("concat:1", c.arena))
+			}
+			have_acc = true
+			i += 1
+		} else {
+			run_start := i
+			for i < len(exprs) && !(spreads != nil && i < len(spreads) && spreads[i]) {
+				emit_st_expr(c, fs, exprs[i])
+				i += 1
+			}
+			st_emit(c, .Push, types.data(i64(i - run_start), nil))
+			st_emit(c, .MakeList, nil)
+			if have_acc {
+				st_emit(c, .InvokeMethod, types.data("concat:1", c.arena))
+			}
+			have_acc = true
+		}
+	}
+	if !have_acc {
+		st_emit(c, .Push, types.data(i64(0), nil))
+		st_emit(c, .MakeList, nil)
+	}
+}
+
 emit_resolved_args :: proc(
 	c: ^StCompiler,
 	caller_fs: ^FuncScope,
@@ -2982,7 +3284,8 @@ emit_resolved_args :: proc(
 	owner_enum: string = "",
 	receiver_slot: int = -1,
 ) {
-	if call.ArgNames == nil && len(call.Args) == len(params) {
+	is_vararg := has_vararg_param(params)
+	if !is_vararg && call.ArgNames == nil && !call_has_any_spread(call) && len(call.Args) == len(params) {
 		check_resolved_call_arg_types(c, caller_fs, call, params, def_site, callee_name, owner_class, owner_object, owner_enum)
 		for arg in call.Args {
 			emit_st_expr(c, caller_fs, arg)
@@ -2990,7 +3293,47 @@ emit_resolved_args :: proc(
 		return
 	}
 
-	if !can_match_params(params, call.Args, call.ArgNames) {
+	if !can_match_params(params, call.Args, call.ArgNames, call.ArgSpreads) {
+		// Check first if failure was specifically due to spreading into a non-variadic parameter so the message is crystal clear
+		if call_has_any_spread(call) && !is_vararg {
+			for sp, idx in call.ArgSpreads {
+				if sp && idx < len(call.Args) {
+					saved_p := enter_node(call.Args[idx])
+					compile_error(caller_fs.filepath, "Compile error: cannot unpack spread argument ('*') into non-variadic function '%s'", callee_name)
+					current_src_pos = saved_p
+					break
+				}
+			}
+			for arg in call.Args {
+				emit_st_expr(c, caller_fs, arg)
+				st_emit(c, .Pop, nil)
+			}
+			for _ in 0 ..< len(params) {
+				st_emit(c, .Push, types.data(nil, nil))
+			}
+			return
+		}
+		if call_has_any_spread(call) && is_vararg {
+			fixed_n := len(params) - 1
+			for sp, idx in call.ArgSpreads {
+				aname := call.ArgNames[idx] if call.ArgNames != nil && idx < len(call.ArgNames) else ""
+				target_pi := map_call_arg_to_param_index(params, idx, aname)
+				if sp && target_pi >= 0 && target_pi < fixed_n && idx < len(call.Args) {
+					saved_p := enter_node(call.Args[idx])
+					compile_error(caller_fs.filepath, "Compile error: cannot unpack spread argument ('*') into non-variadic parameter '%s' of '%s'", params[target_pi].Name, callee_name)
+					current_src_pos = saved_p
+					for arg in call.Args {
+						emit_st_expr(c, caller_fs, arg)
+						st_emit(c, .Pop, nil)
+					}
+					for _ in 0 ..< len(params) {
+						st_emit(c, .Push, types.data(nil, nil))
+					}
+					return
+				}
+			}
+		}
+
 		sig_b := strings.builder_make(c.arena)
 		for p, pi in params {
 			if pi > 0 do strings.write_string(&sig_b, ", ")
@@ -2999,16 +3342,28 @@ emit_resolved_args :: proc(
 				strings.write_string(&sig_b, ": ")
 				strings.write_string(&sig_b, format_st_type(p.Type, c.arena))
 			}
+			if p.IsVararg {
+				strings.write_byte(&sig_b, '*')
+			}
 			if p.Default != nil {
 				strings.write_string(&sig_b, " = ...")
 			}
 		}
-		compile_error_with_note(
-			caller_fs.filepath,
-			fmt.tprintf("help: expected parameters (%s)", strings.to_string(sig_b)),
-			"Compile error: invalid arguments in call to '%s' (got %d, expected up to %d)",
-			callee_name, len(call.Args), len(params),
-		)
+		if is_vararg {
+			compile_error_with_note(
+				caller_fs.filepath,
+				fmt.tprintf("help: expected parameters (%s)", strings.to_string(sig_b)),
+				"Compile error: invalid arguments in call to '%s'",
+				callee_name,
+			)
+		} else {
+			compile_error_with_note(
+				caller_fs.filepath,
+				fmt.tprintf("help: expected parameters (%s)", strings.to_string(sig_b)),
+				"Compile error: invalid arguments in call to '%s' (got %d, expected up to %d)",
+				callee_name, len(call.Args), len(params),
+			)
+		}
 		for arg in call.Args {
 			emit_st_expr(c, caller_fs, arg)
 			st_emit(c, .Pop, nil)
@@ -3020,26 +3375,49 @@ emit_resolved_args :: proc(
 	}
 	check_resolved_call_arg_types(c, caller_fs, call, params, def_site, callee_name, owner_class, owner_object, owner_enum)
 
+	// Fast positional variadic path: all fixed args supplied positionally, followed by `0..m` vararg items
+	if is_vararg && call.ArgNames == nil {
+		fixed_n := len(params) - 1
+		if len(call.Args) >= fixed_n {
+			for idx in 0 ..< fixed_n {
+				emit_st_expr(c, caller_fs, call.Args[idx])
+			}
+			tail_spreads: []bool = nil
+			if call.ArgSpreads != nil && len(call.ArgSpreads) > fixed_n {
+				tail_spreads = call.ArgSpreads[fixed_n:]
+			}
+			emit_packed_varargs_list(c, caller_fs, call.Args[fixed_n:], tail_spreads)
+			return
+		}
+	}
+
 	param_slots := make([]int, len(params), c.arena)
 	filled := make([]bool, len(params), c.arena)
 	for _, pi in params {
 		param_slots[pi] = alloc_slot(caller_fs)
 	}
 
+	vararg_pi := len(params) - 1 if is_vararg else -1
+	vararg_exprs := make([dynamic]^ast.StExpr, 0, c.arena)
+	vararg_spreads := make([dynamic]bool, 0, c.arena)
+
 	for idx in 0 ..< len(call.Args) {
 		aname := call.ArgNames[idx] if call.ArgNames != nil && idx < len(call.ArgNames) else ""
-		target_pi := idx
-		if aname != "" {
-			for p, pi in params {
-				if p.Name == aname {
-					target_pi = pi
-					break
-				}
-			}
+		target_pi := map_call_arg_to_param_index(params, idx, aname)
+		if is_vararg && target_pi == vararg_pi {
+			append(&vararg_exprs, call.Args[idx])
+			append(&vararg_spreads, is_call_arg_spread(call, idx))
+			continue
 		}
 		emit_st_expr(c, caller_fs, call.Args[idx])
 		st_emit(c, .StoreLocal, types.data(i64(param_slots[target_pi]), nil))
 		filled[target_pi] = true
+	}
+
+	if is_vararg {
+		emit_packed_varargs_list(c, caller_fs, vararg_exprs[:], vararg_spreads[:])
+		st_emit(c, .StoreLocal, types.data(i64(param_slots[vararg_pi]), nil))
+		filled[vararg_pi] = true
 	}
 
 	def_pkg := def_site.pkg_id if def_site.filepath != "" else caller_fs.pkg_id
@@ -3122,18 +3500,21 @@ emit_pattern_match :: proc(
 	val_slot: int,
 	fail_lbl: string,
 	bind_as_var: bool,
+	expected_t: ^ast.StType = nil,
 ) {
+	exp_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, expected_t) if expected_t != nil else nil
 	switch p in pat {
 	case ast.StWildcardPattern:
-		inferred_tq := ""
+		eff_t := exp_r
 		if p.TypeFilter != nil {
 			desc := resolve_is_type_descriptor(c, fs, p.TypeFilter)
 			st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
 			st_emit(c, .IsType, types.data(desc, c.arena))
 			st_emit_jump(c, .JumpIfNot, fail_lbl)
-			inferred_tq = infer_static_type_qkey(c, fs, p.TypeFilter, nil)
+			eff_t = p.TypeFilter
 		}
-		bind_pattern_var(c, fs, p.Name, val_slot, bind_as_var, inferred_tq)
+		inferred_tq := infer_static_type_qkey(c, fs, eff_t, nil)
+		bind_pattern_var(c, fs, p.Name, val_slot, bind_as_var, inferred_tq, eff_t)
 
 	case ast.StLitPattern:
 		st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
@@ -3145,38 +3526,47 @@ emit_pattern_match :: proc(
 		st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
 		st_emit(c, .MatchTuple, types.data(i64(len(p.Elems)), nil))
 		st_emit_jump(c, .JumpIfNot, fail_lbl)
+		var_elems: []^ast.StType = nil
+		if exp_r != nil {
+			if tt, is_tt := exp_r^.(ast.StTupleType); is_tt && len(tt.ElemTypes) == len(p.Elems) {
+				var_elems = tt.ElemTypes
+			}
+		}
 		for sub, idx in p.Elems {
 			if is_trivial_wildcard_pat(sub) do continue
 			elem_slot := alloc_slot(fs)
 			st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
 			st_emit(c, .GetVariantField, types.data(i64(idx), nil))
 			st_emit(c, .StoreLocal, types.data(i64(elem_slot), nil))
-			emit_pattern_match(c, fs, sub, elem_slot, fail_lbl, bind_as_var)
+			sub_t: ^ast.StType = var_elems[idx] if var_elems != nil else nil
+			emit_pattern_match(c, fs, sub, elem_slot, fail_lbl, bind_as_var, sub_t)
 		}
 
 	case ast.StConsPattern:
 		st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
 		st_emit(c, .MatchListMinLen, types.data(i64(1), nil))
 		st_emit_jump(c, .JumpIfNot, fail_lbl)
+		elem_t := infer_for_generator_elem_type(c, fs, exp_r)
 		if !is_trivial_wildcard_pat(p.Head^) {
 			h_slot := alloc_slot(fs)
 			st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
 			st_emit(c, .GetMember, types.data("head", c.arena))
 			st_emit(c, .StoreLocal, types.data(i64(h_slot), nil))
-			emit_pattern_match(c, fs, p.Head^, h_slot, fail_lbl, bind_as_var)
+			emit_pattern_match(c, fs, p.Head^, h_slot, fail_lbl, bind_as_var, elem_t)
 		}
 		if !is_trivial_wildcard_pat(p.Tail^) {
 			t_slot := alloc_slot(fs)
 			st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
 			st_emit(c, .GetMember, types.data("tail", c.arena))
 			st_emit(c, .StoreLocal, types.data(i64(t_slot), nil))
-			emit_pattern_match(c, fs, p.Tail^, t_slot, fail_lbl, bind_as_var)
+			emit_pattern_match(c, fs, p.Tail^, t_slot, fail_lbl, bind_as_var, exp_r)
 		}
 
 	case ast.StListPattern:
 		st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
 		st_emit(c, .MatchListExact, types.data(i64(len(p.Elems)), nil))
 		st_emit_jump(c, .JumpIfNot, fail_lbl)
+		elem_t := infer_for_generator_elem_type(c, fs, exp_r)
 		for sub, idx in p.Elems {
 			if is_trivial_wildcard_pat(sub) do continue
 			el_slot := alloc_slot(fs)
@@ -3184,7 +3574,7 @@ emit_pattern_match :: proc(
 			st_emit(c, .Push, types.data(i64(idx), nil))
 			st_emit(c, .GetIndex, nil)
 			st_emit(c, .StoreLocal, types.data(i64(el_slot), nil))
-			emit_pattern_match(c, fs, sub, el_slot, fail_lbl, bind_as_var)
+			emit_pattern_match(c, fs, sub, el_slot, fail_lbl, bind_as_var, elem_t)
 		}
 
 	case ast.StOrPattern:
@@ -3199,10 +3589,10 @@ emit_pattern_match :: proc(
 		}
 		try_right_lbl := st_new_label(c)
 		or_ok_lbl := st_new_label(c)
-		emit_pattern_match(c, fs, p.Left^, val_slot, try_right_lbl, bind_as_var)
+		emit_pattern_match(c, fs, p.Left^, val_slot, try_right_lbl, bind_as_var, exp_r)
 		st_emit_jump(c, .Jump, or_ok_lbl)
 		st_emit_label(c, try_right_lbl)
-		emit_pattern_match(c, fs, p.Right^, val_slot, fail_lbl, bind_as_var)
+		emit_pattern_match(c, fs, p.Right^, val_slot, fail_lbl, bind_as_var, exp_r)
 		st_emit_label(c, or_ok_lbl)
 
 	case ast.StVariantPattern:
@@ -3285,8 +3675,16 @@ emit_pattern_match :: proc(
 			st_emit(c, .LoadLocal, types.data(i64(val_slot), nil))
 			sub_t: ^ast.StType = nil
 			if is_case_cls && bidx < len(case_cls.Params) {
-				if case_cls.Params[bidx].Type != nil {
-					sub_t = qualify_def_site_type(c, c.decl_sites[mtag], case_cls.Params[bidx].Type)
+				eff_p := param_effective_type(case_cls.Params[bidx], c.arena)
+				if eff_p != nil {
+					sub_t = qualify_def_site_type(c, c.decl_sites[mtag], eff_p)
+					if exp_r != nil {
+						if ent, is_ent := exp_r^.(ast.StNamedType); is_ent && len(ent.TypeArgs) == len(case_cls.TypeParams) && len(case_cls.TypeParams) > 0 {
+							subst := make(map[string]^ast.StType, allocator = c.arena)
+							for tp, ti in case_cls.TypeParams do subst[tp] = ent.TypeArgs[ti]
+							sub_t = substitute_type_params(sub_t, subst, c.arena)
+						}
+					}
 				}
 				if fslot, ok_s := lookup_static_struct_field_slot(c, mtag, case_cls.Params[bidx].Name); ok_s {
 					st_emit(c, .GetMember, types.data(i64(fslot), nil))
@@ -3294,7 +3692,38 @@ emit_pattern_match :: proc(
 					st_emit(c, .GetMember, types.data(case_cls.Params[bidx].Name, c.arena))
 				}
 			} else {
-				if bidx == 0 {
+				if exp_r != nil {
+					if ent, is_ent := exp_r^.(ast.StNamedType); is_ent {
+						if (mtag == "Some" || mtag == "Option#Some" || mtag == "Ok" || mtag == "Result#Ok") && bidx == 0 && len(ent.TypeArgs) >= 1 {
+							sub_t = ent.TypeArgs[0]
+						} else if (mtag == "Err" || mtag == "Result#Err") && bidx == 0 && len(ent.TypeArgs) >= 2 {
+							sub_t = ent.TypeArgs[1]
+						}
+					}
+				}
+				if sub_t == nil {
+					if hash := strings.last_index_byte(mtag, '#'); hash > 0 {
+						qen := mtag[:hash]
+						cname := mtag[hash + 1:]
+						if emap, has_en := c.enums[qen]; has_en {
+							if ec, has_c := emap[cname]; has_c && bidx < len(ec.Params) {
+								eff_ep := param_effective_type(ec.Params[bidx], c.arena)
+								if eff_ep != nil {
+									sub_t = qualify_def_site_type(c, c.decl_sites[qen], eff_ep)
+									en_decl := c.enum_decls[qen]
+									if exp_r != nil {
+										if ent, is_ent := exp_r^.(ast.StNamedType); is_ent && len(ent.TypeArgs) == len(en_decl.TypeParams) && len(en_decl.TypeParams) > 0 {
+											subst := make(map[string]^ast.StType, allocator = c.arena)
+											for tp, ti in en_decl.TypeParams do subst[tp] = ent.TypeArgs[ti]
+											sub_t = substitute_type_params(sub_t, subst, c.arena)
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+				if sub_t == nil && bidx == 0 {
 					switch mtag {
 					case "Json#Bool": sub_t = make_named_type("Boolean", nil, c.arena)
 					case "Json#Num":  sub_t = make_named_type("Double", nil, c.arena)
@@ -3316,14 +3745,24 @@ emit_pattern_match :: proc(
 			if wp_sub, is_wp := sub.(ast.StWildcardPattern); is_wp && wp_sub.TypeFilter == nil && sub_t != nil {
 				bind_pattern_var(c, fs, wp_sub.Name, f_slot, bind_as_var, infer_static_type_qkey(c, fs, sub_t, nil), sub_t)
 			} else {
-				emit_pattern_match(c, fs, sub, f_slot, fail_lbl, bind_as_var)
+				emit_pattern_match(c, fs, sub, f_slot, fail_lbl, bind_as_var, sub_t)
 			}
 		}
 	}
 }
 
-emit_match :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatch, discard_result: bool = false) {
+emit_match :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatch, discard_result: bool = false, at_tail: bool = false) {
 	check_match_exhaustiveness(c, fs, m)
+	scrut_t := infer_concrete_expr_type(c, fs, m.Scrutinee, false)
+	if scrut_t == nil && m.Scrutinee != nil {
+		if id, is_this := m.Scrutinee^.(ast.StIdent); is_this && id.Name == "this" {
+			if fs.enclosing_enum != "" {
+				scrut_t = make_named_type(fs.enclosing_enum, nil, c.arena)
+			} else if fs.enclosing_class != "" {
+				scrut_t = make_named_type(fs.enclosing_class, nil, c.arena)
+			}
+		}
+	}
 	scrut_slot := alloc_slot(fs)
 	emit_st_expr(c, fs, m.Scrutinee)
 	st_emit(c, .StoreLocal, types.data(i64(scrut_slot), nil))
@@ -3335,17 +3774,19 @@ emit_match :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatch, discard_resul
 
 		saved_pos := current_src_pos
 		if mc.Pos.line > 0 do current_src_pos = mc.Pos
-		emit_pattern_match(c, fs, mc.Pattern, scrut_slot, next_lbl, false)
+		emit_pattern_match(c, fs, mc.Pattern, scrut_slot, next_lbl, false, scrut_t)
 		current_src_pos = saved_pos
 		if mc.Guard != nil {
 			emit_st_expr(c, fs, mc.Guard)
 			st_emit_jump(c, .JumpIfNot, next_lbl)
 		}
+		fs.tco.in_tail_pos = at_tail
 		if discard_result {
 			emit_st_void_expr(c, fs, mc.Body)
 		} else {
 			emit_st_expr(c, fs, mc.Body)
 		}
+		fs.tco.in_tail_pos = false
 		st_emit_jump(c, .Jump, end_lbl)
 
 		pop_block_scope(fs)
@@ -3386,6 +3827,8 @@ emit_extension_call :: proc(
 	args: []^ast.StExpr,
 	arg_names: []string,
 	type_args: []^ast.StType,
+	at_tail: bool = false,
+	arg_spreads: []bool = nil,
 ) {
 	if ext.is_private && ext.site.pkg_id != fs.pkg_id {
 		compile_error(fs.filepath, "Compile error: extension method '%s' is private to package '%s'", ext.method.Name, c.pkg_display[ext.site.pkg_id])
@@ -3403,11 +3846,24 @@ emit_extension_call :: proc(
 			var_names[1 + i] = an
 		}
 	}
+	var_spreads: []bool = nil
+	if arg_spreads != nil {
+		var_spreads = make([]bool, 1 + len(arg_spreads), c.arena)
+		for sp, i in arg_spreads {
+			var_spreads[1 + i] = sp
+		}
+	}
 	full_call := ast.StCall {
-		Callee   = ast.box_st_expr(ast.StIdent{Name = synth_md.Name}, c.arena),
-		TypeArgs = type_args,
-		Args     = all_args,
-		ArgNames = var_names,
+		Callee     = ast.box_st_expr(ast.StIdent{Name = synth_md.Name}, c.arena),
+		TypeArgs   = type_args,
+		Args       = all_args,
+		ArgNames   = var_names,
+		ArgSpreads = var_spreads,
+	}
+	if fs.tco.kind == .TopFunc && ext.func_qkey == fs.tco.target_qkey {
+		if try_emit_self_tail_call(c, fs, full_call, at_tail) {
+			return
+		}
 	}
 	emit_resolved_args(c, fs, full_call, synth_md.Params, ext.site, synth_md.Name)
 	st_emit_jump(c, .Call, ext.func_label)
@@ -3609,6 +4065,8 @@ emit_monadic_option_clauses :: proc(
 
 	case .ValBind:
 		push_block_scope(fs, c.arena)
+		inferred_vt := infer_concrete_expr_type(c, fs, cl.Expr, false)
+		vt := resolve_for_clause_bind_type(c, fs, cl, inferred_vt, true)
 		if cl.Pattern != nil {
 			vslot := alloc_slot(fs)
 			emit_st_expr(c, fs, cl.Expr)
@@ -3616,7 +4074,6 @@ emit_monadic_option_clauses :: proc(
 			emit_pattern_match(c, fs, cl.Pattern^, vslot, none_lbl, false)
 		} else {
 			boxed := fs.captured_vars[cl.VarName]
-			vt := infer_concrete_expr_type(c, fs, cl.Expr, false)
 			vq := infer_static_type_qkey(c, fs, vt, cl.Expr)
 			emit_st_expr(c, fs, cl.Expr)
 			if boxed do st_emit(c, .MakeCell, nil)
@@ -3629,7 +4086,7 @@ emit_monadic_option_clauses :: proc(
 	case .Generator:
 		push_block_scope(fs, c.arena)
 		opt_t := infer_concrete_expr_type(c, fs, cl.Expr, false)
-		elem_t := infer_for_clause_elem_type(c, fs, opt_t)
+		elem_t := resolve_for_clause_bind_type(c, fs, cl, infer_for_clause_elem_type(c, fs, opt_t), true)
 		elem_q := infer_static_type_qkey(c, fs, elem_t, nil)
 
 		opt_slot := alloc_slot(fs)
@@ -3702,6 +4159,8 @@ emit_monadic_result_clauses :: proc(
 
 	case .ValBind:
 		push_block_scope(fs, c.arena)
+		inferred_vt := infer_concrete_expr_type(c, fs, cl.Expr, false)
+		vt := resolve_for_clause_bind_type(c, fs, cl, inferred_vt, true)
 		if cl.Pattern != nil {
 			vslot := alloc_slot(fs)
 			pat_fail_lbl := st_new_label(c)
@@ -3719,7 +4178,6 @@ emit_monadic_result_clauses :: proc(
 			st_emit_label(c, pat_ok_lbl)
 		} else {
 			boxed := fs.captured_vars[cl.VarName]
-			vt := infer_concrete_expr_type(c, fs, cl.Expr, false)
 			vq := infer_static_type_qkey(c, fs, vt, cl.Expr)
 			emit_st_expr(c, fs, cl.Expr)
 			if boxed do st_emit(c, .MakeCell, nil)
@@ -3732,7 +4190,7 @@ emit_monadic_result_clauses :: proc(
 	case .Generator:
 		push_block_scope(fs, c.arena)
 		res_t := infer_concrete_expr_type(c, fs, cl.Expr, false)
-		elem_t := infer_for_clause_elem_type(c, fs, res_t)
+		elem_t := resolve_for_clause_bind_type(c, fs, cl, infer_for_clause_elem_type(c, fs, res_t), true)
 		elem_q := infer_static_type_qkey(c, fs, elem_t, nil)
 
 		res_slot := alloc_slot(fs)
@@ -3794,6 +4252,7 @@ wrap_for_lambda_body :: proc(
 				Name    = vb.VarName,
 				Pattern = vb.Pattern,
 				IsVar   = false,
+				Type    = vb.Type,
 				Init    = vb.Expr,
 			})
 		}
@@ -3824,6 +4283,12 @@ desugar_monadic_for_expr :: proc(
 		s[0] = name
 		return s
 	}
+	make_ptype_slice :: proc(pt: ^ast.StType, a: mem.Allocator) -> []^ast.StType {
+		if pt == nil do return nil
+		s := make([]^ast.StType, 1, a)
+		s[0] = pt
+		return s
+	}
 	make_arg_slice :: proc(arg: ^ast.StExpr, a: mem.Allocator) -> []^ast.StExpr {
 		s := make([]^ast.StExpr, 1, a)
 		s[0] = arg
@@ -3831,6 +4296,7 @@ desugar_monadic_for_expr :: proc(
 	}
 
 	cl := clauses[idx]
+	param_ptypes := make_ptype_slice(cl.Type, arena)
 	param_name := cl.VarName
 	if cl.Pattern != nil || param_name == "" || param_name == "_" {
 		param_name = fmt.aprintf("__for_p_%d", idx, allocator = arena)
@@ -3872,8 +4338,9 @@ desugar_monadic_for_expr :: proc(
 			copy(vb_snap, val_binds[:])
 			guard_body := wrap_for_lambda_body(arena, cl.Pattern, param_name, vb_snap, clauses[k].Expr)
 			guard_lam := ast.box_st_expr(ast.StLambda{
-				Params = make_param_slice(param_name, arena),
-				Body   = guard_body,
+				Params     = make_param_slice(param_name, arena),
+				ParamTypes = param_ptypes,
+				Body       = guard_body,
 			}, arena)
 			cur_src = ast.box_st_expr(ast.StCall{
 				Callee = ast.box_st_expr(ast.StMember{Object = cur_src, Member = "filter"}, arena),
@@ -3887,8 +4354,9 @@ desugar_monadic_for_expr :: proc(
 	if k >= len(clauses) {
 		end_body := wrap_for_lambda_body(arena, cl.Pattern, param_name, val_binds[:], body)
 		end_lam := ast.box_st_expr(ast.StLambda{
-			Params = make_param_slice(param_name, arena),
-			Body   = end_body,
+			Params     = make_param_slice(param_name, arena),
+			ParamTypes = param_ptypes,
+			Body       = end_body,
 		}, arena)
 		mname := "map" if is_yield else "foreach"
 		return ast.box_st_expr(ast.StCall{
@@ -3900,8 +4368,9 @@ desugar_monadic_for_expr :: proc(
 	next_expr := desugar_monadic_for_expr(c, clauses, k, body, is_yield)
 	fm_body := wrap_for_lambda_body(arena, cl.Pattern, param_name, val_binds[:], next_expr)
 	fm_lam := ast.box_st_expr(ast.StLambda{
-		Params = make_param_slice(param_name, arena),
-		Body   = fm_body,
+		Params     = make_param_slice(param_name, arena),
+		ParamTypes = param_ptypes,
+		Body       = fm_body,
 	}, arena)
 	return ast.box_st_expr(ast.StCall{
 		Callee = ast.box_st_expr(ast.StMember{Object = cur_src, Member = "flatMap"}, arena),

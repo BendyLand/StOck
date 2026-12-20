@@ -605,7 +605,11 @@ needs_space_between :: proc(
 	prev_was_unary: bool,
 	in_import_line: bool,
 	import_brace_depth: int,
+	curr_is_postfix_star: bool = false,
 ) -> bool {
+	if curr_is_postfix_star {
+		return false
+	}
 	if curr.kind == .LineComment {
 		return true
 	}
@@ -857,7 +861,7 @@ format_source :: proc(
 	last_code_tok: tok.TokenKind = .Eof
 	pending_blank := false
 
-	for fl in lines {
+	for fl, line_idx in lines {
 		if fl.is_blank {
 			if wrote_any_line {
 				pending_blank = true
@@ -982,9 +986,34 @@ format_source :: proc(
 		prev_item := FmtItem{}
 		prev_was_unary := false
 
-		for it in fl.items {
+		for it, item_idx in fl.items {
+			curr_is_postfix_star := false
+			if it.tok_kind == .Star && has_prev {
+				next_code_tok: tok.TokenKind = .Eof
+				found_next := false
+				for ni := item_idx + 1; ni < len(fl.items); ni += 1 {
+					nit := fl.items[ni]
+					if nit.kind == .Word || nit.kind == .Punct {
+						next_code_tok = nit.tok_kind
+						found_next = true
+						break
+					}
+				}
+				if !found_next {
+					for nl_idx := line_idx + 1; nl_idx < len(lines); nl_idx += 1 {
+						if lines[nl_idx].is_blank do continue
+						if fci, has_fci := first_code_item(lines[nl_idx].items[:]); has_fci {
+							next_code_tok = fci.tok_kind
+						}
+						break
+					}
+				}
+				if next_code_tok == .RParen || next_code_tok == .Comma {
+					curr_is_postfix_star = true
+				}
+			}
 			if has_prev {
-				if needs_space_between(prev_item, it, prev_was_unary, in_import_line, import_brace_depth) {
+				if needs_space_between(prev_item, it, prev_was_unary, in_import_line, import_brace_depth, curr_is_postfix_star) {
 					strings.write_byte(&out, ' ')
 				}
 			}

@@ -59,7 +59,7 @@ STDLIB_IMPORT_MODULES := [?]StdModuleDoc{
 PRELUDE_FUNCTIONS := [?]StdMemberInfo{
 	{"println", true, "(value: Any)", "Unit", "def println(value: Any): Unit", "Prints a value followed by a newline to standard output."},
 	{"print", true, "(value: Any)", "Unit", "def print(value: Any): Unit", "Prints a value to standard output without a trailing newline."},
-	{"printf", true, "(fmt: String, args: Any...)", "Unit", "def printf(fmt: String, args: Any...): Unit", "Formats and prints values to standard output."},
+	{"printf", true, "(fmt: String, args: Any*)", "Unit", "def printf(fmt: String, args: Any*): Unit", "Formats and prints values to standard output."},
 	{"eprintln", true, "(value: Any)", "Unit", "def eprintln(value: Any): Unit", "Prints a value followed by a newline to standard error."},
 	{"eprint", true, "(value: Any)", "Unit", "def eprint(value: Any): Unit", "Prints a value to standard error without a trailing newline."},
 	{"readLine", true, "()", "Option[String]", "def readLine(): Option[String]", "Reads the next line from standard input, or None on EOF."},
@@ -68,11 +68,11 @@ PRELUDE_FUNCTIONS := [?]StdMemberInfo{
 	{"None", false, "", "Option[Any]", "case None: Option[Nothing]", "Represents an absent Option value."},
 	{"Ok", true, "(value: T)", "Result[T, E]", "case Ok[T, E](value: T): Result[T, E]", "Constructs a successful Result[T, E] wrapping value."},
 	{"Err", true, "(error: E)", "Result[T, E]", "case Err[T, E](error: E): Result[T, E]", "Constructs a failed Result[T, E] wrapping error."},
-	{"List", true, "(elems: T...)", "List[T]", "def List[T](elems: T...): List[T]", "Constructs an immutable linked List[T] from elements."},
-	{"Array", true, "(elems: T...)", "Array[T]", "def Array[T](elems: T...): Array[T]", "Constructs a contiguous mutable Array[T] from elements."},
-	{"Map", true, "(entries: (K, V)...)", "Map[K, V]", "def Map[K, V](entries: (K, V)...): Map[K, V]", "Constructs an immutable structural hash Map[K, V] from key-value pairs (e.g. Map(\"a\" -> 1))."},
-	{"Set", true, "(elems: T...)", "Set[T]", "def Set[T](elems: T...): Set[T]", "Constructs an immutable structural hash Set[T] from elements."},
-	{"Iterator", true, "(elems: T...)", "Iterator[T]", "def Iterator[T](elems: T...): Iterator[T]", "Constructs a lazy streaming Iterator[T] over elements."},
+	{"List", true, "(elems: T*)", "List[T]", "def List[T](elems: T*): List[T]", "Constructs an immutable linked List[T] from elements."},
+	{"Array", true, "(elems: T*)", "Array[T]", "def Array[T](elems: T*): Array[T]", "Constructs a contiguous mutable Array[T] from elements."},
+	{"Map", true, "(entries: (K, V)*)", "Map[K, V]", "def Map[K, V](entries: (K, V)*): Map[K, V]", "Constructs an immutable structural hash Map[K, V] from key-value pairs (e.g. Map(\"a\" -> 1))."},
+	{"Set", true, "(elems: T*)", "Set[T]", "def Set[T](elems: T*): Set[T]", "Constructs an immutable structural hash Set[T] from elements."},
+	{"Iterator", true, "(elems: T*)", "Iterator[T]", "def Iterator[T](elems: T*): Iterator[T]", "Constructs a lazy streaming Iterator[T] over elements."},
 }
 
 STDLIB_MODULE_DOCS := [?]StdModuleDoc{
@@ -182,7 +182,7 @@ FS_MODULE_MEMBERS := [?]StdMemberInfo{
 }
 
 PATH_MODULE_MEMBERS := [?]StdMemberInfo{
-	{"join", true, "(parts: String...)", "String", "def join(parts: String...): String", "Joins path segments using normalized separators."},
+	{"join", true, "(parts: String*)", "String", "def join(parts: String*): String", "Joins path segments using normalized separators."},
 	{"normalize", true, "(path: String)", "String", "def normalize(path: String): String", "Cleans redundant '.' and '..' segments from path."},
 	{"dirname", true, "(path: String)", "String", "def dirname(path: String): String", "Returns the parent directory portion of path."},
 	{"parent", true, "(path: String)", "Option[String]", "def parent(path: String): Option[String]", "Returns Some(parent) directory of path, or None at root."},
@@ -300,7 +300,7 @@ REGEX_MODULE_MEMBERS := [?]StdMemberInfo{
 BYTES_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"empty", true, "()", "Bytes", "def empty(): Bytes", "Returns an empty 0-byte Bytes buffer."},
 	{"alloc", true, "(size: Int, fill: Int = 0)", "Bytes", "def alloc(size: Int, fill: Int = 0): Bytes", "Allocates a Bytes buffer of length size initialized to fill."},
-	{"of", true, "(bytes: Int...)", "Bytes", "def of(bytes: Int...): Bytes", "Constructs a Bytes buffer from integer byte values (0..255)."},
+	{"of", true, "(bytes: Int*)", "Bytes", "def of(bytes: Int*): Bytes", "Constructs a Bytes buffer from integer byte values (0..255)."},
 	{"fromUtf8", true, "(text: String)", "Bytes", "def fromUtf8(text: String): Bytes", "Copies the raw UTF-8 bytes of text into a Bytes buffer."},
 	{"fromHex", true, "(hex: String)", "Result[Bytes, String]", "def fromHex(hex: String): Result[Bytes, String]", "Decodes a hexadecimal string into Bytes."},
 	{"fromBase64", true, "(b64: String)", "Result[Bytes, String]", "def fromBase64(b64: String): Result[Bytes, String]", "Decodes a standard or URL-safe Base64 string into Bytes."},
@@ -315,7 +315,7 @@ STRING_BUILDER_MODULE_MEMBERS := [?]StdMemberInfo{
 
 COLLECTION_FACTORY_MEMBERS := [?]StdMemberInfo{
 	{"empty", true, "()", "Any", "def empty(): Collection", "Creates an empty collection instance."},
-	{"of", true, "(elems: Any...)", "Any", "def of(elems: T...): Collection[T]", "Creates a collection containing the given elements."},
+	{"of", true, "(elems: Any*)", "Any", "def of(elems: T*): Collection[T]", "Creates a collection containing the given elements."},
 	{"fromSeq", true, "(seq: Seq[Any])", "Any", "def fromSeq(seq: Seq[T]): Collection[T]", "Constructs a collection from an existing sequence of elements or pairs."},
 	{"fill", true, "(n: Int, elem: T)", "List[T]", "def fill[T](n: Int, elem: T): Collection[T]", "Creates a collection of length n filled with elem."},
 	{"range", true, "(start: Int, endExclusive: Int, step: Int = 1)", "List[Int]", "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]", "Creates an integer sequence from start up to endExclusive."},
@@ -358,8 +358,8 @@ STDIN_MODULE_MEMBERS := [?]StdMemberInfo{
 STDOUT_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"println", true, "(text: Any = \"\")", "Unit", "def println(text: Any = \"\"): Unit", "Writes text followed by a newline to this stream."},
 	{"print", true, "(text: Any)", "Unit", "def print(text: Any): Unit", "Writes text without a trailing newline to this stream."},
-	{"printf", true, "(fmt: String, args: Any...)", "Unit", "def printf(fmt: String, args: Any...): Unit", "Formats values using printf-style specifiers and writes to this stream."},
-	{"format", true, "(fmt: String, args: Any...)", "String", "def format(fmt: String, args: Any...): String", "Formats values using printf-style specifiers and returns a String."},
+	{"printf", true, "(fmt: String, args: Any*)", "Unit", "def printf(fmt: String, args: Any*): Unit", "Formats values using printf-style specifiers and writes to this stream."},
+	{"format", true, "(fmt: String, args: Any*)", "String", "def format(fmt: String, args: Any*): String", "Formats values using printf-style specifiers and returns a String."},
 	{"printLines", true, "(lines: Seq[Any])", "Unit", "def printLines(lines: Seq[Any]): Unit", "Prints each element of lines on its own line."},
 	{"write", true, "(text: String)", "Unit", "def write(text: String): Unit", "Writes raw UTF-8 text to this stream."},
 	{"writeBytes", true, "(data: Bytes)", "Unit", "def writeBytes(data: Bytes): Unit", "Writes raw Bytes to this stream."},
@@ -378,7 +378,7 @@ CONSOLE_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"err", false, "", "StdErr", "val err: StdErr", "Standard error stream handle."},
 	{"println", true, "(text: Any = \"\")", "Unit", "def println(text: Any = \"\"): Unit", "Prints text followed by a newline to Console.out."},
 	{"print", true, "(text: Any)", "Unit", "def print(text: Any): Unit", "Prints text to Console.out."},
-	{"printf", true, "(fmt: String, args: Any...)", "Unit", "def printf(fmt: String, args: Any...): Unit", "Formats and prints values to Console.out."},
+	{"printf", true, "(fmt: String, args: Any*)", "Unit", "def printf(fmt: String, args: Any*): Unit", "Formats and prints values to Console.out."},
 	{"readLine", true, "(prompt: String = \"\")", "String", "def readLine(prompt: String = \"\"): String", "Optionally prints prompt and reads a line from Console.in."},
 	{"readLineOpt", true, "(prompt: String = \"\")", "Option[String]", "def readLineOpt(prompt: String = \"\"): Option[String]", "Optionally prints prompt and reads Some(line) or None on EOF."},
 	{"styled", true, "(style: String, text: Any)", "String", "def styled(style: String, text: Any): String", "Formats text with ANSI style names (bold, dim, red, green, yellow, blue, cyan, ...)."},
@@ -508,6 +508,7 @@ STRING_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"take", true, "(n: Int)", "String", "def take(n: Int): String", "Returns the first n characters."},
 	{"drop", true, "(n: Int)", "String", "def drop(n: Int): String", "Drops the first n characters and returns the remainder."},
 	{"chars", true, "()", "List[Char]", "def chars(): List[Char]", "Decodes UTF-8 code points into a List[Char]."},
+	{"toList", false, "", "List[Char]", "def toList: List[Char]", "Decodes UTF-8 code points into a List[Char]."},
 	{"bytes", true, "()", "Bytes", "def bytes(): Bytes", "Copies raw UTF-8 bytes into a Bytes buffer."},
 	{"toInt", true, "()", "Int", "def toInt(): Int", "Parses string as signed 64-bit integer (panics on invalid syntax)."},
 	{"toIntOpt", true, "()", "Option[Int]", "def toIntOpt(): Option[Int]", "Safely parses string as Int, returning Some(n) or None."},
@@ -718,7 +719,7 @@ REGEX_MATCH_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"text", false, "", "String", "val text: String", "Full matched substring ($0)."},
 	{"start", false, "", "Int", "val start: Int", "Start byte offset of the match."},
 	{"end", false, "", "Int", "val end: Int", "Exclusive end byte offset of the match."},
-	{"groups", false, "", "List[Option[String]]", "val groups: List[Option[String]]", "Captured sub-groups ($1..$N) as Option[String] values."},
+	{"groups", false, "", "List[String]", "val groups: List[String]", "Captured sub-groups ($1..$N) as a List[String]."},
 	{"group", true, "(idx: Int)", "Option[String]", "def group(idx: Int): Option[String]", "Returns capture group idx (0 for whole match), or None."},
 }
 
@@ -804,6 +805,9 @@ CHILD_PROCESS_MEMBERS := [?]StdMemberInfo{
 NUMERIC_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"abs", false, "", "Int", "def abs: T", "Absolute value of this number."},
 	{"toInt", false, "", "Int", "def toInt: Int", "Converts numeric value to 64-bit Int."},
+	{"toLong", false, "", "Long", "def toLong: Long", "Converts numeric value to signed 64-bit Long."},
+	{"toByte", false, "", "Int", "def toByte: Int", "Truncates numeric value to signed 8-bit range (-128..127) as Int."},
+	{"toUInt", false, "", "Int", "def toUInt: Int", "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."},
 	{"toULong", false, "", "ULong", "def toULong: ULong", "Reinterprets/converts numeric value to unsigned 64-bit ULong."},
 	{"toUnsignedString", false, "", "String", "def toUnsignedString: String", "Formats 64-bit integer as unsigned base-10 decimal String."},
 	{"toHexString", false, "", "String", "def toHexString: String", "Formats 64-bit integer as unsigned lowercase hexadecimal String."},
@@ -827,7 +831,7 @@ CHAR_INSTANCE_MEMBERS := [?]StdMemberInfo{
 
 ITERATOR_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"empty", true, "()", "Iterator[T]", "def empty[T](): Iterator[T]", "Returns an empty Iterator[T]."},
-	{"of", true, "(elems: T...)", "Iterator[T]", "def of[T](elems: T...): Iterator[T]", "Creates a lazy Iterator[T] over the given elements."},
+	{"of", true, "(elems: T*)", "Iterator[T]", "def of[T](elems: T*): Iterator[T]", "Creates a lazy Iterator[T] over the given elements."},
 	{"range", true, "(start: Int, endExclusive: Int, step: Int = 1)", "Iterator[Int]", "def range(start: Int, endExclusive: Int, step: Int = 1): Iterator[Int]", "Lazily yields integers from start until endExclusive."},
 	{"rangeInclusive", true, "(start: Int, endInclusive: Int, step: Int = 1)", "Iterator[Int]", "def rangeInclusive(start: Int, endInclusive: Int, step: Int = 1): Iterator[Int]", "Lazily yields integers from start through endInclusive."},
 	{"from", true, "(start: Int, step: Int = 1)", "Iterator[Int]", "def from(start: Int, step: Int = 1): Iterator[Int]", "Creates an infinite arithmetic Iterator[Int] starting at start."},
@@ -973,8 +977,8 @@ JSON_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"Str", true, "(value: String)", "Json", "case Str(value: String): Json", "JSON string value."},
 	{"Arr", true, "(items: List[Json])", "Json", "case Arr(items: List[Json]): Json", "JSON array wrapping a List[Json]."},
 	{"Obj", true, "(fields: Map[String, Json])", "Json", "case Obj(fields: Map[String, Json]): Json", "JSON object wrapping a Map[String, Json]."},
-	{"arr", true, "(items: Any...)", "Json", "def arr(items: Any...): Json", "Variadic JSON array constructor converting arguments to Json."},
-	{"obj", true, "(entries: (String, Any)...)", "Json", "def obj(entries: (String, Any)...): Json", "Variadic JSON object constructor from \"key\" -> value pairs."},
+	{"arr", true, "(items: Any*)", "Json", "def arr(items: Any*): Json", "Variadic JSON array constructor converting arguments to Json."},
+	{"obj", true, "(entries: (String, Any)*)", "Json", "def obj(entries: (String, Any)*): Json", "Variadic JSON object constructor from \"key\" -> value pairs."},
 	{"from", true, "(value: Any)", "Json", "def from(value: Any): Json", "Converts any StOck primitive, collection, Option, or case class into a Json AST."},
 	{"parse", true, "(raw: String)", "Result[Json, String]", "def parse(raw: String): Result[Json, String]", "Parses an RFC 8259 JSON document with line:col error diagnostics."},
 	{"stringify", true, "(value: Any)", "String", "def stringify(value: Any): String", "Serializes a Json AST or StOck case class/collection to compact JSON text."},
@@ -1256,7 +1260,7 @@ FFI_FN_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"arity", false, "", "Int", "def arity: Int", "Number of C parameters expected by this function."},
 	{"returnType", false, "", "String", "def returnType: String", "C return type descriptor of this bound function."},
 	{"address", false, "", "CPtr", "def address: CPtr", "Raw function pointer address."},
-	{"call", true, "(args: Any...)", "Result[Any, String]", "def call(args: Any...): Result[Any, String]", "Invokes the bound C function using the host C ABI."},
+	{"call", true, "(args: Any*)", "Result[Any, String]", "def call(args: Any*): Result[Any, String]", "Invokes the bound C function using the host C ABI."},
 	{"callList", true, "(args: List[Any])", "Result[Any, String]", "def callList(args: List[Any]): Result[Any, String]", "Invokes the bound C function with arguments supplied as a List."},
 }
 
@@ -1945,6 +1949,9 @@ LANG_ALIASES_VAR       := [?]string{"mutable"}
 LANG_ALIASES_DEF       := [?]string{"fn", "func", "function"}
 LANG_ALIASES_MAIN      := [?]string{"main"}
 LANG_ALIASES_TEST      := [?]string{}
+LANG_ALIASES_TAILREC   := [?]string{"tailrec", "tco"}
+LANG_ALIASES_SEALED    := [?]string{"sealed trait", "exhaustive"}
+LANG_ALIASES_VARARGS   := [?]string{"vararg", "spread"}
 LANG_ALIASES_IF        := [?]string{"then", "else", "if else"}
 LANG_ALIASES_MATCH     := [?]string{"case", "pattern", "unapply"}
 LANG_ALIASES_FOR       := [?]string{"yield", "for yield", "to", "until", "by", "comprehension"}
@@ -1982,8 +1989,8 @@ LANGUAGE_CONSTRUCT_DOCS := [?]StdLanguageConstructDoc{
 	{
 		"def", LANG_ALIASES_DEF[:],
 		"keyword def — Function & Method Declaration",
-		"Declares a top-level, member, or nested local function supporting type parameters, type bounds (`[T <: Comparable]`), default arguments, named arguments, and currying.",
-		"def clamp[T <: Comparable](x: T, lo: T, hi: T): T =\n\tif x < lo then lo else if x > hi then hi else x\n\ndef greet(name: String, excited: Boolean = false): String =\n\tif excited then s\"Hello, $name!\" else s\"Hello, $name.\"",
+		"Declares a top-level, member, or nested local function supporting type parameters, type bounds (`[T <: Comparable]`), default arguments, named arguments, variadic parameters (`args: T*`), and automatic self-tail-call optimization.",
+		"def clamp[T <: Comparable](x: T, lo: T, hi: T): T =\n\tif x < lo then lo else if x > hi then hi else x\n\ndef sumAll(nums: Int*): Int = nums.foldLeft(0)(_ + _)",
 	},
 	{
 		"@main", LANG_ALIASES_MAIN[:],
@@ -1998,6 +2005,18 @@ LANGUAGE_CONSTRUCT_DOCS := [?]StdLanguageConstructDoc{
 		"import std.test.*\n\n@test(\"addition commutes\")\ndef testAdd(): Unit =\n\tassertEq(2 + 3, 3 + 2)",
 	},
 	{
+		"@tailrec", LANG_ALIASES_TAILREC[:],
+		"annotation @tailrec — Verified Self-Tail-Call Optimization",
+		"Verifies at compile time that a `def` function or method is self-recursive and that every recursive call appears in strict tail position, guaranteeing constant-stack loop execution.",
+		"@tailrec\ndef gcd(a: Int, b: Int): Int =\n\tif b == 0 then a else gcd(b, a % b)",
+	},
+	{
+		"varargs", LANG_ALIASES_VARARGS[:],
+		"syntax T* / xs* — Variadic Parameters & Sequence Spread",
+		"Declares a trailing variadic parameter (`items: T*`, bound inside the body as `List[T]`) and unpacks any sequence collection into a variadic call or collection constructor via `xs*`.",
+		"def joinNonEmpty(sep: String, parts: String*): String =\n\tparts.filter(_.nonEmpty).mkString(sep)\n\nval base = List(\"a\", \"b\")\nval all = joinNonEmpty(\"-\", \"start\", base*, \"end\")",
+	},
+	{
 		"if", LANG_ALIASES_IF[:],
 		"keyword if / then / else — Conditional Expression",
 		"Value-producing conditional expression (`if <cond> then <expr> else <expr>`, or multi-line indented branches; `if` without `else` evaluates to `Unit`).",
@@ -2006,7 +2025,7 @@ LANGUAGE_CONSTRUCT_DOCS := [?]StdLanguageConstructDoc{
 	{
 		"match", LANG_ALIASES_MATCH[:],
 		"keyword match / case — Algebraic & Structural Pattern Matching",
-		"Postfix `expr match` expression supporting exhaustiveness-checked `enum` variants, nested `case class` & tuple destructuring, list patterns (`h :: tail`, `List(a, b)`), `|` alternatives, `if` guards, runtime `: Type` tests, and custom `unapply` extractors.",
+		"Postfix `expr match` expression supporting compile-time exhaustiveness checking across `enum`, `sealed trait`, `Option`, `Result`, `Boolean`, and nested tuple/`case class` patterns, plus list patterns (`h :: tail`), `|` alternatives, `if` guards, runtime `: Type` tests, and custom `unapply` extractors.",
 		"res match\n\tcase Ok(value) if value > 0 => s\"positive: $value\"\n\tcase Ok(_) | Err(IoError.NotFound(_)) => \"fallback\"\n\tcase Err(e) => s\"failed: ${e.message}\"",
 	},
 	{
@@ -2024,20 +2043,26 @@ LANGUAGE_CONSTRUCT_DOCS := [?]StdLanguageConstructDoc{
 	{
 		"class", LANG_ALIASES_CLASS[:],
 		"keyword class — Object-Oriented Class Declaration",
-		"Declares a reference class with primary constructor parameters (`val`/`var`/private), fields, methods, auxiliary `def this(...)` constructors, `apply`/`update` indexing sugar, and `extends Trait with ...` mixins.",
-		"class Counter(private var count: Int = 0):\n\tdef this() = this(0)\n\tdef inc(step: Int = 1): Int =\n\t\tcount += step\n\t\tcount",
+		"Declares a reference class with primary constructor parameters (`val`/`var` or constructor-scoped), private/public fields, methods, auxiliary `def this(...)` constructors, `apply`/`update` indexing sugar, and `extends Trait with ...` mixins.",
+		"class Counter(initial: Int = 0):\n\tprivate var count: Int = initial\n\tdef this() = this(0)\n\tdef inc(step: Int = 1): Int =\n\t\tcount += step\n\t\tcount",
 	},
 	{
 		"case class", LANG_ALIASES_CASE_CLS[:],
 		"keyword case class — Immutable Structural Record",
 		"Declares an immutable value record with public fields, structural `==` equality, structural `Map`/`Set` hashing, `toString`, `.copy(field = newVal)`, and pattern-match destructuring.",
-		"case class Point(x: Int, y: Int):\n\tdef moved(dx: Int, dy: Int): Point = copy(x = x + dx, y = y + dy)\n\nval p1 = Point(3, 4)\nval p2 = p1.copy(y = 10)",
+		"case class Point(x: Int, y: Int):\n\tdef moved(dx: Int, dy: Int): Point = this.copy(x = x + dx, y = y + dy)\n\nval p1 = Point(3, 4)\nval p2 = p1.copy(y = 10)",
 	},
 	{
 		"trait", LANG_ALIASES_TRAIT[:],
 		"keyword trait / extends / with — Polymorphic Mixin Interface",
 		"Declares a generic or concrete interface supporting abstract methods, default method implementations, and inherited fields; mixed into `class`, `case class`, `enum`, or `object` via `extends T1 with T2`.",
 		"trait Printable:\n\tdef render: String\n\tdef printOut(): Unit = println(render)\n\ncase class Tag(name: String) extends Printable:\n\tdef render: String = s\"<$name>\"",
+	},
+	{
+		"sealed", LANG_ALIASES_SEALED[:],
+		"keyword sealed trait — Closed Exhaustive Trait Hierarchy",
+		"Restricts all direct subtypes (`case class`, `class`, `case object`, `object`, `enum`, or sub-`sealed trait`) to the same source file and enables compile-time `match` exhaustiveness checking over the entire hierarchy.",
+		"sealed trait Expr\ncase class Num(n: Int) extends Expr\ncase class Add(l: Expr, r: Expr) extends Expr\ncase object Zero extends Expr\n\ndef eval(e: Expr): Int = e match\n\tcase Num(n)    => n\n\tcase Add(l, r) => eval(l) + eval(r)\n\tcase Zero      => 0",
 	},
 	{
 		"enum", LANG_ALIASES_ENUM[:],
@@ -2055,7 +2080,7 @@ LANGUAGE_CONSTRUCT_DOCS := [?]StdLanguageConstructDoc{
 		"private", LANG_ALIASES_PRIVATE[:],
 		"keyword private — Package & Companion Encapsulation",
 		"Restricts top-level declarations to the declaring `package`, and restricts class/object/enum fields or methods to the declaring type and its same-package companion.",
-		"private val secretKey = \"dev-only\"\nclass Box(private val token: String)",
+		"private val secretKey = \"dev-only\"\n\nclass Box(initToken: String):\n\tprivate val token: String = initToken",
 	},
 	{
 		"extension", LANG_ALIASES_EXTENSION[:],

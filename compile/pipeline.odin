@@ -564,6 +564,10 @@ compile_package_units_detailed :: proc(units: []^PackageUnit, arena: mem.Allocat
 		_ = mname
 	}
 
+	// Enforce same-file extension & sub-trait sealing invariants for all `sealed trait` hierarchies
+	validate_sealed_trait_extensions(&c)
+	validate_trait_tailrec_annotations(&c)
+
 	// Stage 1: Link precompiled `.star` libraries and emit all classes, objects, enum methods, trait defaults, and pure helper `def`s
 	for unit in units {
 		if unit.is_precompiled_star && unit.star_lib != nil {

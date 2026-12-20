@@ -93,8 +93,8 @@ Start with the [interactive browser docs](https://bendyland.github.io/StOck/) or
 | --- | --- |
 | **[Interactive Browser Docs](https://bendyland.github.io/StOck/)** | Full site (also available offline at [`docs/index.html`](docs/index.html)) with **Start Here**, **Language Guide**, **Standard Library Reference**, light/dark themes, and `/` (`Ctrl+K`) fuzzy search |
 | **[1. Getting Started](docs/01-getting-started.md)** | Building `stock`, running `.st` scripts, `-e` one-liners, `stock repl`, `stock docs`, `stock fmt`, `@main` CLI arguments, and editor setup |
-| **[2. Language Basics](docs/02-language-basics.md)** | `val` vs `var`, everyday types (including `ULong`), `s"..."` & `s"""..."""` strings, indentation & brace blocks, `if` / `for` / `while`, functions & lambdas |
-| **[3. Data Modeling & Pattern Matching](docs/03-data-and-matching.md)** | Tuples, generic `case class` records & `enum` ADTs, `type` aliases, exhaustive `match` & `unapply` extractors, `extension` methods, type bounds, `class`, `trait`, and `object` |
+| **[2. Language Basics](docs/02-language-basics.md)** | `val` vs `var`, everyday types (including `ULong`), `s"..."` & `s"""..."""` strings, indentation & brace blocks, `if` / `for` / `while`, functions, variadics (`T*` / `xs*`), `@tailrec`, & lambdas |
+| **[3. Data Modeling & Pattern Matching](docs/03-data-and-matching.md)** | Tuples, generic `case class` records & `enum` ADTs, `sealed trait` hierarchies, `type` aliases, exhaustive `match` & `unapply` extractors, `extension` methods, type bounds, `class`, `trait`, and `object` |
 | **[4. Collections, Errors & Files](docs/04-collections-and-errors.md)** | `List`, `Map`, `Set`, lazy `Iterator`s, `Ordering`, `Option[T]`, `Result[T, E]`, `?` & monadic `for ... yield`, file I/O (`Fs`, `Path`), and `defer` |
 | **[5. Packages, Testing & Distribution](docs/05-modules-testing-and-more.md)** | Multi-file `package` / `import` & `stock.toml`, `@test` suites, `.star` libraries (`--info`, `--merge`), `stock bundle` native executables, multi-core `Task` / `Channel` / `Signal`, `std.ffi`, and `comptime` |
 
@@ -222,8 +222,8 @@ vim.api.nvim_create_autocmd("FileType", {
 
 For contributors or anyone curious about how StOck works internally:
 
-- **Expressive Type & Object System:** Generic `enum` ADTs, `class` & `case class` declarations (primary/auxiliary `def this` constructors, structural equality/hashing, `.copy`, `apply`/`update` indexing sugar, companion-aware `private` visibility), generic `trait` mixins (`extends Trait[A, B] with ...` across classes, enums, singleton objects, and sub-traits with compile-time type-parameter substitution), Scala 3 `extension` methods & custom infix operators, type bounds (`[T <: Bound]`) & `Ordering`, custom `unapply` pattern extractors, singleton `object`s, tuples, and parameterized `type` aliases.
-- **Closures, Error Propagation & Control Flow:** Lexical closures with shared mutable upvalues, currying, `_` placeholder lambdas, automatic tuple untupling, postfix `?` early-return & monadic `for ... yield` over `Option`/`Result`, lazy `O(1)`-memory `Iterator` pipelines, and LIFO `defer` unwinding across normal exits, `?`, `return`, `break`, and `continue`.
+- **Expressive Type & Object System:** Generic `enum` ADTs, `sealed trait` closed same-file hierarchies, `class` & `case class` declarations (primary/auxiliary `def this` constructors, variadic parameters `T*` & sequence spread `xs*`, cycle-safe structural equality/hashing/`toString`, `.copy`, `apply`/`update` indexing sugar, companion-aware `private` visibility), generic `trait` mixins (`extends Trait[A, B] with ...` across classes, enums, `case object`/singleton `object`s, and sub-traits with compile-time type-parameter substitution), generalized constructor-matrix `match` exhaustiveness checking (`sealed trait`, `enum`, `Option`, `Result`, `Boolean`, and nested `case class`/tuple patterns), Scala 3 `extension` methods & custom infix operators, type bounds (`[T <: Bound]`) & `Ordering`, custom `unapply` pattern extractors, tuples, and parameterized `type` aliases.
+- **Closures, Tail-Call Optimization, Error Propagation & Control Flow:** Lexical closures with shared mutable upvalues, automatic self-tail-call loop optimization (TCO) with compile-time `@tailrec` verification across functions/methods/extensions/local `def`s, `_` placeholder lambdas, automatic tuple untupling, postfix `?` early-return & monadic `for ... yield` over `Option`/`Result`, lazy `O(1)`-memory `Iterator` pipelines, and LIFO `defer` unwinding across normal exits, `?`, `return`, `break`, and `continue`.
 - **Sandboxed `comptime`, RTA Pruning & `.star` Linking:** Pure initializers and `comptime` blocks run during compilation and serialize primitives, structs, enum variants, closures, `List`, `Map`, `Set`, `Bytes`, `Regex`, `Duration`, and `DateTime` directly into portable little-endian `.star` constant pools. Whole-program Rapid Type Analysis (RTA) prunes unreachable code in executables while preserving full package stubs in `.star` libraries (`--info`, `--merge`, `-L`, `stock.toml`), and `stock bundle` packages `.star` payloads into standalone single-file native executables.
 - **VM Execution, Multi-Core Workers, C FFI & Diagnostics:** Stack VM with decoded superinstructions, static integer struct field slots (`0..13`), unboxed `Option`/`Result` tagged values, flat higher-order sequence continuations, and a contiguous call-frame local slab (`STOCK_MAX_CALL_DEPTH`, default 200,000); paired with a lock-free per-VM mark-and-sweep GC (`vm/gc.odin`), isolated multi-core OS worker-VM threads (`Task`, `Channel`, `Mutex`, `AtomicInt`, `Poll`, async-signal-safe `Signal`), a pure-Odin C-ABI dynamic library trampoline (`std.ffi`), multi-character `file:line:col` caret diagnostics (`"did you mean"` suggestions & `= help:` notes), and `(file:line)` runtime backtraces.
 
@@ -249,7 +249,7 @@ For contributors or anyone curious about how StOck works internally:
 ├── lsp/               # Native JSON-RPC 2.0 Language Server (diagnostics, hover, rename, symbols, fmt)
 ├── editors/           # First-party Tree-sitter grammar & Helix editor queries
 ├── examples/          # Example programs, multi-file packages, error showcases & logscope.st
-├── tests/             # Odin unit suites (50 tests) & 21 StOck (.st / .star) suites (108 @test cases)
+├── tests/             # Odin unit suites (63 tests across 7 packages) & 22 StOck (.st / .star) suites (112 @test cases)
 └── docs/              # Beginner Markdown guides & offline HTML docs (docs/index.html)
 ```
 
@@ -259,7 +259,7 @@ For contributors or anyone curious about how StOck works internally:
 # Debug or optimized build
 odin build . -o:speed -out:stock
 
-# 1. Run all 21 StOck language & stdlib suites (.st source + .star archive round-trip)
+# 1. Run all 22 StOck language & stdlib suites (.st source + .star archive round-trip)
 ./run_tests.sh
 
 # 2. Run Odin compiler, serializer, formatter, REPL, LSP, and VM suites with leak/bad-free detection

@@ -153,6 +153,9 @@ write_info_params :: proc(b: ^strings.Builder, params: []ast.StParam, alias_to_p
 			strings.write_string(b, ": ")
 			strings.write_string(b, format_info_type(p.Type, alias_to_pkg, arena))
 		}
+		if p.IsVararg {
+			strings.write_byte(b, '*')
+		}
 		if p.Default != nil {
 			strings.write_string(b, " = ...")
 		}
@@ -281,6 +284,7 @@ write_package_meta_info :: proc(
 		for tr in traits {
 			strings.write_string(b, "    ")
 			if tr.IsPrivate do strings.write_string(b, "private ")
+			if tr.IsSealed do strings.write_string(b, "sealed ")
 			strings.write_string(b, "trait ")
 			strings.write_string(b, tr.Name)
 			write_info_tparams(b, tr.TypeParams, tr.TypeBounds, alias_to_pkg, arena)

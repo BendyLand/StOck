@@ -6,7 +6,6 @@ import "core:slice"
 import "core:strings"
 import "core:text/regex"
 import regex_vm "core:text/regex/virtual_machine"
-import "core:unicode/utf8"
 
 import "../heap"
 import "../types"

@@ -34,6 +34,7 @@ StParam :: struct {
 	Default:  ^StExpr,
 	IsVal:    bool,
 	IsVar:    bool,
+	IsVararg: bool,
 	NameSpan: ByteSpan,
 	Span:     ByteSpan,
 }
@@ -55,6 +56,7 @@ StMethodDecl :: struct {
 	IsOverride: bool,
 	IsMain:     bool,
 	IsTest:     bool,
+	IsTailRec:  bool,
 	TestLabel:  string,
 	HasParens:  bool,
 	TypeParams: []string,
@@ -84,9 +86,10 @@ StClassDecl :: struct {
 }
 
 StTraitDecl :: struct {
-	Name:       string,
-	IsPrivate:  bool,
-	TypeParams: []string,
+	Name:        string,
+	IsPrivate:   bool,
+	IsSealed:    bool,
+	TypeParams:  []string,
 	TypeBounds: []StTypeBound,
 	Extends:    []string,
 	ExtendTypes: []^StType,
@@ -371,10 +374,11 @@ StMember :: struct {
 }
 
 StCall :: struct {
-	Callee:   ^StExpr,
-	TypeArgs: []^StType,
-	Args:     []^StExpr,
-	ArgNames: []string,
+	Callee:     ^StExpr,
+	TypeArgs:   []^StType,
+	Args:       []^StExpr,
+	ArgNames:   []string,
+	ArgSpreads: []bool,
 }
 
 StNewArray :: struct {
@@ -403,6 +407,7 @@ StForClause :: struct {
 	Kind:     StForClauseKind,
 	VarName:  string,
 	Pattern:  ^StPattern,
+	Type:     ^StType,
 	Expr:     ^StExpr,
 	NameSpan: ByteSpan,
 }

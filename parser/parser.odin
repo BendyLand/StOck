@@ -2,7 +2,6 @@ package parser
 
 import "core:fmt"
 import "core:mem"
-import "core:os"
 import "core:strconv"
 import "core:strings"
 
@@ -19,6 +18,7 @@ Parser :: struct {
 	panic_mode:         bool,
 	panic_line:         int,
 	disallow_colon_arg: bool,
+	in_call_arg:        bool,
 }
 
 tok_span :: proc(t: tok.Token) -> ast.ByteSpan {
@@ -326,8 +326,10 @@ parse_type_params_with_bounds :: proc(p: ^Parser) -> ([]string, []ast.StTypeBoun
 	tbounds := make([dynamic]ast.StTypeBound, 0, p.arena)
 	if !check(p, .RBracket) {
 		for {
-			// Optional variance `+T` / `-T`
-			_ = match(p, .Plus, .Minus)
+			if check(p, .Plus) || check(p, .Minus) {
+				vtok := advance(p)
+				syntax_error_token(p, vtok, fmt.tprintf("variance annotation '%s' on type parameter is not supported; generic type parameters are invariant", vtok.lexeme))
+			}
 			tp := consume(p, .Ident, "Expected type parameter name").lexeme
 			// Optional upper/context bound `<: Bound` or `: ContextBound`
 			if match(p, .Subtype) {
@@ -369,15 +371,16 @@ parse_extends_parent_name :: proc(p: ^Parser) -> (string, ^ast.StType) {
 		consume(p, .RBracket, "Expected ']' after parent type arguments")
 		var_targs = targs[:]
 	}
-	// Optional empty parent constructor args `extends Base()`
 	if match(p, .LParen) {
+		lp_tok := previous(p)
 		if !check(p, .RParen) {
 			for {
 				_ = parse_st_expr(p)
-				if !match(p, .Comma) do break
+				if !match(p, .Comma) || p.panic_mode do break
 			}
 		}
-		consume(p, .RParen, "Expected ')' after parent constructor arguments")
+		consume(p, .RParen, "Expected ')' after parent arguments")
+		syntax_error_token(p, lp_tok, fmt.tprintf("parent trait '%s' cannot take constructor arguments in 'extends'", name))
 	}
 	pt := new(ast.StType, p.arena)
 	pt^ = ast.StNamedType{Name = name, TypeArgs = var_targs}
@@ -401,81 +404,156 @@ parse_extends_clause :: proc(p: ^Parser) -> ([]string, []^ast.StType) {
 	return parents[:], ptypes[:]
 }
 
-parse_decl_annotations :: proc(p: ^Parser) -> (is_main: bool, is_test: bool, test_label: string) {
+DeclAnnotations :: struct {
+	is_main:     bool,
+	is_test:     bool,
+	is_tailrec:  bool,
+	test_label:  string,
+	first_tok:   tok.Token,
+	has_any:     bool,
+}
+
+parse_decl_annotations :: proc(p: ^Parser) -> (anns: DeclAnnotations) {
 	for match(p, .At) {
-		ann := consume(p, .Ident, "Expected annotation name after '@'").lexeme
-		if ann == "main" {
-			is_main = true
-		} else if ann == "test" {
-			is_test = true
+		at_tok := previous(p)
+		ann_tok := consume(p, .Ident, "Expected annotation name after '@'")
+		ann := ann_tok.lexeme
+		if !anns.has_any {
+			anns.first_tok = at_tok
+			anns.has_any = true
+		}
+		switch ann {
+		case "main":
+			anns.is_main = true
+			if match(p, .LParen) {
+				lp := previous(p)
+				for !check(p, .RParen) && !is_at_end(p) {
+					_ = advance(p)
+				}
+				consume(p, .RParen, "Expected ')' after '@main' arguments")
+				syntax_error_token(p, lp, "'@main' does not take arguments")
+			}
+		case "tailrec":
+			anns.is_tailrec = true
+			if match(p, .LParen) {
+				lp := previous(p)
+				for !check(p, .RParen) && !is_at_end(p) {
+					_ = advance(p)
+				}
+				consume(p, .RParen, "Expected ')' after '@tailrec' arguments")
+				syntax_error_token(p, lp, "'@tailrec' does not take arguments")
+			}
+		case "test":
+			anns.is_test = true
 			if match(p, .LParen) {
 				if check(p, .StringLit) {
-					test_label = advance(p).lexeme
+					anns.test_label = advance(p).lexeme
 				} else {
 					syntax_error(p, "Expected string literal description inside @test(\"...\")")
 				}
 				consume(p, .RParen, "Expected ')' after @test argument")
 			}
-		} else if match(p, .LParen) {
-			for !check(p, .RParen) && !is_at_end(p) {
-				advance(p)
+		case:
+			if match(p, .LParen) {
+				for !check(p, .RParen) && !is_at_end(p) {
+					_ = advance(p)
+				}
+				consume(p, .RParen, "Expected ')' after annotation arguments")
 			}
-			consume(p, .RParen, "Expected ')' after annotation arguments")
+			if ann != "$error" {
+				syntax_error_token(p, ann_tok, fmt.tprintf("unknown annotation '@%s' (supported annotations: @main, @test, @tailrec)", ann))
+			}
 		}
 		skip_newlines(p)
 	}
 	return
 }
 
+reject_non_def_annotations :: proc(p: ^Parser, anns: DeclAnnotations, target_desc: string) {
+	if anns.is_main || anns.is_test || anns.is_tailrec {
+		syntax_error_token(p, anns.first_tok, fmt.tprintf("annotations (@main, @test, @tailrec) can only be applied to 'def' declarations, not %s", target_desc))
+	}
+}
+
 parse_top_decl :: proc(p: ^Parser) -> ast.StTopDecl {
 	decl_start := peek(p).byte_offset
-	is_main, is_test, test_label := parse_decl_annotations(p)
-	is_private := match(p, .KwPrivate)
-	is_override := match(p, .KwOverride)
+	anns := parse_decl_annotations(p)
+	is_private := false
+	is_override := false
+	is_sealed := false
+	sealed_tok: tok.Token
+	for {
+		if !is_private && match(p, .KwPrivate) {
+			is_private = true
+			continue
+		}
+		if !is_override && match(p, .KwOverride) {
+			is_override = true
+			continue
+		}
+		if !is_sealed && match(p, .KwSealed) {
+			is_sealed = true
+			sealed_tok = previous(p)
+			continue
+		}
+		break
+	}
 	is_case := false
 	if check(p, .KwCase) && (peek_offset(p, 1).kind == .KwClass || peek_offset(p, 1).kind == .KwObject) {
 		advance(p)
 		is_case = true
 	}
+	if is_sealed && peek(p).kind != .KwTrait {
+		syntax_error_token(p, sealed_tok, "'sealed' modifier can only be applied to a 'trait' declaration")
+	}
 
 	#partial switch peek(p).kind {
 	case .KwClass:
+		reject_non_def_annotations(p, anns, "a class declaration")
 		cls := parse_class_decl(p, is_case)
 		cls.IsPrivate = is_private
 		cls.Span.start = min(cls.Span.start, decl_start)
 		return cls
 	case .KwTrait:
+		reject_non_def_annotations(p, anns, "a trait declaration")
 		tr := parse_trait_decl(p)
 		tr.IsPrivate = is_private
+		tr.IsSealed = is_sealed
 		tr.Span.start = min(tr.Span.start, decl_start)
 		return tr
 	case .KwObject:
+		reject_non_def_annotations(p, anns, "an object declaration")
 		obj := parse_object_decl(p)
 		obj.IsPrivate = is_private
 		obj.Span.start = min(obj.Span.start, decl_start)
 		return obj
 	case .KwEnum:
+		reject_non_def_annotations(p, anns, "an enum declaration")
 		en := parse_enum_decl(p)
 		en.IsPrivate = is_private
 		en.Span.start = min(en.Span.start, decl_start)
 		return en
 	case .KwType:
+		reject_non_def_annotations(p, anns, "a type alias")
 		ta := parse_type_alias_decl(p, is_private)
 		ta.Span.start = min(ta.Span.start, decl_start)
 		return ta
 	case .KwExtension:
+		reject_non_def_annotations(p, anns, "an extension block (annotate individual 'def' methods instead)")
 		ext := parse_extension_decl(p, is_private)
 		ext.Span.start = min(ext.Span.start, decl_start)
 		return ext
 	case .KwDef:
-		md := parse_method_decl(p, is_private, is_override, is_main, false, is_test, test_label)
+		md := parse_method_decl(p, is_private, is_override, anns.is_main, false, anns.is_test, anns.test_label, anns.is_tailrec)
 		md.Span.start = min(md.Span.start, decl_start)
 		return md
 	case .KwVal, .KwVar, .KeywordLet:
+		reject_non_def_annotations(p, anns, "a 'val'/'var' declaration")
 		fd := parse_field_decl(p, is_private)
 		fd.Span.start = min(fd.Span.start, decl_start)
 		return fd
 	case:
+		reject_non_def_annotations(p, anns, "an expression")
 		return ast.StTopExpr{Expr = parse_expr_with_placeholders(p)}
 	}
 }
@@ -505,6 +583,10 @@ parse_extension_decl :: proc(p: ^Parser, is_private: bool) -> ast.StExtensionDec
 	tparams, tbounds := parse_type_params_with_bounds(p)
 	consume(p, .LParen, "Expected '(' for extension receiver parameter")
 	self_param := parse_param(p, false)
+	if self_param.IsVararg {
+		tok.lex_error(p.filepath, 1, 1, fmt.tprintf("Syntax error: extension receiver parameter '%s' cannot be variadic ('*')", self_param.Name), self_param.Span.start, max(self_param.Span.end - self_param.Span.start, 1))
+		self_param.IsVararg = false
+	}
 	consume(p, .RParen, "Expected ')' after extension receiver parameter")
 
 	fields := make([dynamic]ast.StFieldDecl, 0, p.arena)
@@ -517,9 +599,13 @@ parse_extension_decl :: proc(p: ^Parser, is_private: bool) -> ast.StExtensionDec
 		parse_member_brace_suite(p, &fields, &aux_ctors, &methods, false, false)
 	} else {
 		skip_newlines(p)
+		m_anns := parse_decl_annotations(p)
+		if m_anns.is_main {
+			syntax_error_token(p, m_anns.first_tok, "'@main' can only annotate a top-level 'def' function")
+		}
 		m_priv := match(p, .KwPrivate)
 		m_over := match(p, .KwOverride)
-		append(&methods, parse_method_decl(p, m_priv, m_over, false, false))
+		append(&methods, parse_method_decl(p, m_priv, m_over, false, false, m_anns.is_test, m_anns.test_label, m_anns.is_tailrec))
 	}
 
 	return ast.StExtensionDecl {
@@ -554,6 +640,7 @@ parse_class_decl :: proc(p: ^Parser, is_case: bool) -> ast.StClassDecl {
 			}
 		}
 		consume(p, .RParen, "Expected ')' after class parameters")
+		validate_param_list_varargs(p, params[:])
 	}
 
 	extends_list, extend_types := parse_extends_clause(p)
@@ -650,7 +737,10 @@ parse_member_item :: proc(
 	allow_abstract: bool,
 ) {
 	item_start := peek(p).byte_offset
-	_, is_test, test_label := parse_decl_annotations(p)
+	anns := parse_decl_annotations(p)
+	if anns.is_main {
+		syntax_error_token(p, anns.first_tok, "'@main' can only annotate a top-level 'def' function")
+	}
 	is_private := match(p, .KwPrivate)
 	is_override := match(p, .KwOverride)
 	if !is_private {
@@ -658,20 +748,26 @@ parse_member_item :: proc(
 	}
 	if check(p, .KwDef) {
 		if in_class && peek_offset(p, 1).kind == .Ident && peek_offset(p, 1).lexeme == "this" {
+			if anns.is_test || anns.is_tailrec {
+				syntax_error_token(p, anns.first_tok, "annotations cannot be applied to auxiliary constructors ('def this')")
+			}
 			md := parse_method_decl(p, is_private, is_override, false, false)
 			md.Span.start = min(md.Span.start, item_start)
 			append(aux_ctors, md)
 		} else {
-			md := parse_method_decl(p, is_private, is_override, false, allow_abstract, is_test, test_label)
+			md := parse_method_decl(p, is_private, is_override, false, allow_abstract, anns.is_test, anns.test_label, anns.is_tailrec)
 			md.Span.start = min(md.Span.start, item_start)
 			append(methods, md)
 		}
 	} else if check(p, .KwVal) || check(p, .KwVar) {
+		reject_non_def_annotations(p, anns, "a field declaration")
 		fd := parse_field_decl(p, is_private, in_class || allow_abstract)
 		fd.Span.start = min(fd.Span.start, item_start)
 		append(fields, fd)
 	} else if check(p, .KwType) {
+		kw_tok := peek(p)
 		_ = parse_type_alias_decl(p, is_private)
+		syntax_error_token(p, kw_tok, "type alias declarations are only supported at top level or inside block scopes")
 	} else {
 		syntax_error(p, "Expected field ('val'/'var') or method ('def') in body")
 	}
@@ -769,7 +865,11 @@ parse_enum_decl :: proc(p: ^Parser) -> ast.StEnumDecl {
 				cns := tok_span(ctok)
 				cstart := case_kw_start if len(cases) == 0 || case_kw_start > 0 else cns.start
 				case_kw_start = 0
-				_ = parse_type_params(p)
+				if check(p, .LBracket) {
+					lb_tok := peek(p)
+					_ = parse_type_params(p)
+					syntax_error_token(p, lb_tok, "GADT type parameters on individual enum cases are not supported; declare type parameters on the enum itself")
+				}
 				has_parens := false
 				cparams := make([dynamic]ast.StParam, 0, p.arena)
 				if match(p, .LParen) {
@@ -781,10 +881,12 @@ parse_enum_decl :: proc(p: ^Parser) -> ast.StEnumDecl {
 						}
 					}
 					consume(p, .RParen, "Expected ')' after enum case parameters")
+					validate_param_list_varargs(p, cparams[:])
 				}
-				// Optional GADT `extends EnumName[...]` on enum case
 				if match(p, .KwExtends) {
+					ext_tok := previous(p)
 					_, _ = parse_extends_parent_name(p)
+					syntax_error_token(p, ext_tok, "GADT 'extends' clauses on individual enum cases are not supported")
 				}
 				append(&cases, ast.StEnumCase{
 					Name      = ctok.lexeme,
@@ -821,6 +923,29 @@ parse_enum_decl :: proc(p: ^Parser) -> ast.StEnumDecl {
 	}
 }
 
+validate_param_list_varargs :: proc(p: ^Parser, params: []ast.StParam) {
+	for idx := 0; idx + 1 < len(params); idx += 1 {
+		if params[idx].IsVararg {
+			sp := params[idx].Span
+			line, col := 1, 1
+			for t in p.tokens^ {
+				if t.byte_offset >= sp.start {
+					line, col = t.line, t.col
+					break
+				}
+			}
+			tok.lex_error(
+				p.filepath,
+				line,
+				col,
+				fmt.tprintf("Syntax error: variadic parameter '%s' must be the last parameter", params[idx].Name),
+				sp.start,
+				max(sp.end - sp.start, 1),
+			)
+		}
+	}
+}
+
 parse_param :: proc(p: ^Parser, allow_val_var: bool) -> ast.StParam {
 	start_byte := peek(p).byte_offset
 	is_val := false
@@ -838,9 +963,15 @@ parse_param :: proc(p: ^Parser, allow_val_var: bool) -> ast.StParam {
 	if match(p, .Colon) {
 		var_type = parse_type(p)
 	}
+	is_vararg := match(p, .Star)
 	default_expr: ^ast.StExpr = nil
 	if match(p, .Eq) {
+		eq_tok := previous(p)
 		default_expr = parse_expr_with_placeholders(p)
+		if is_vararg {
+			syntax_error_token(p, eq_tok, fmt.tprintf("variadic parameter '%s' cannot have a default value", name_tok.lexeme))
+			default_expr = nil
+		}
 	}
 	return ast.StParam {
 		Name     = name_tok.lexeme,
@@ -848,6 +979,7 @@ parse_param :: proc(p: ^Parser, allow_val_var: bool) -> ast.StParam {
 		Default  = default_expr,
 		IsVal    = is_val,
 		IsVar    = is_var,
+		IsVararg = is_vararg,
 		NameSpan = ns,
 		Span     = decl_full_span(p, start_byte, ns),
 	}
@@ -943,6 +1075,7 @@ parse_method_decl :: proc(
 	allow_abstract: bool,
 	is_test: bool = false,
 	test_label: string = "",
+	is_tailrec: bool = false,
 ) -> ast.StMethodDecl {
 	start_byte := peek(p).byte_offset
 	consume(p, .KwDef, "Expected 'def'")
@@ -965,6 +1098,7 @@ parse_method_decl :: proc(
 			}
 		}
 		consume(p, .RParen, "Expected ')' after method parameters")
+		validate_param_list_varargs(p, params[:])
 	}
 	ret_type: ^ast.StType = nil
 	if match(p, .Colon) {
@@ -989,6 +1123,7 @@ parse_method_decl :: proc(
 		IsOverride = is_override,
 		IsMain     = is_main,
 		IsTest     = is_test,
+		IsTailRec  = is_tailrec,
 		TestLabel  = test_label,
 		HasParens  = has_parens,
 		TypeParams = tparams,
@@ -1006,7 +1141,13 @@ parse_type :: proc(p: ^Parser, allow_func_arrow: bool = true) -> ^ast.StType {
 		ptypes := make([dynamic]^ast.StType, 0, p.arena)
 		if !check(p, .RParen) {
 			for !is_at_end(p) && !check(p, .RParen) {
-				append(&ptypes, parse_type(p, true))
+				pt := parse_type(p, true)
+				if match(p, .Star) {
+					targs := make([]^ast.StType, 1, p.arena)
+					targs[0] = pt
+					pt = ast.box_st_type(ast.StNamedType{Name = "List", TypeArgs = targs}, p.arena)
+				}
+				append(&ptypes, pt)
 				if !match(p, .Comma) || p.panic_mode do break
 			}
 		}
@@ -1163,8 +1304,10 @@ parse_expr_with_placeholders :: proc(p: ^Parser) -> ^ast.StExpr {
 // ============================================================================
 
 parse_stmt_block_until :: proc(p: ^Parser, closer: tok.TokenKind, close_err: string) -> ^ast.StExpr {
+	opener_tok := previous(p)
 	stmts := make([dynamic]ast.StStmt, 0, p.arena)
 	skip_newlines(p)
+	first_tok := peek(p)
 	for !check(p, closer) && !is_at_end(p) {
 		iter_before := p.current
 		p.panic_mode = false
@@ -1177,8 +1320,26 @@ parse_stmt_block_until :: proc(p: ^Parser, closer: tok.TokenKind, close_err: str
 			_ = advance(p)
 		}
 	}
+	start_tok := opener_tok if closer == .RBrace && opener_tok.kind == .LBrace else (first_tok if len(stmts) > 0 else opener_tok)
+	body_end := decl_full_span(p, start_tok.byte_offset).end
 	consume(p, closer, close_err)
-	return ast.box_st_expr(ast.StBlock{Stmts = stmts[:]}, p.arena)
+	if closer == .RBrace && previous(p).kind == .RBrace {
+		body_end = max(body_end, previous(p).byte_offset + previous(p).byte_len)
+	}
+	blk := ast.box_st_expr(ast.StBlock{Stmts = stmts[:]}, p.arena)
+	if start_tok.line > 0 {
+		ast.record_node_pos(blk, ast.SrcPos{
+			line        = start_tok.line,
+			col         = start_tok.col,
+			byte_offset = start_tok.byte_offset,
+			byte_len    = max(start_tok.byte_len, 1),
+		})
+	}
+	ast.record_node_full_span(blk, ast.ByteSpan{
+		start = start_tok.byte_offset,
+		end   = max(body_end, start_tok.byte_offset),
+	})
+	return blk
 }
 
 parse_suite_or_expr :: proc(p: ^Parser) -> ^ast.StExpr {
@@ -1192,9 +1353,14 @@ parse_suite_or_expr :: proc(p: ^Parser) -> ^ast.StExpr {
 }
 
 parse_st_stmt :: proc(p: ^Parser) -> ast.StStmt {
+	anns: DeclAnnotations
+	if check(p, .At) {
+		anns = parse_decl_annotations(p)
+	}
 	is_private := match(p, .KwPrivate)
 	is_override := match(p, .KwOverride)
 	if check(p, .KwVal) || check(p, .KwVar) || check(p, .KeywordLet) {
+		reject_non_def_annotations(p, anns, "a local 'val'/'var' statement")
 		kw_line := peek(p).line
 		fd := parse_field_decl(p, is_private)
 		return ast.StValVarStmt {
@@ -1209,17 +1375,23 @@ parse_st_stmt :: proc(p: ^Parser) -> ast.StStmt {
 		}
 	}
 	if check(p, .KwDef) {
-		md := parse_method_decl(p, is_private, is_override, false, false)
+		if anns.is_main || anns.is_test {
+			syntax_error_token(p, anns.first_tok, "'@main' and '@test' cannot be applied to local 'def' declarations")
+		}
+		md := parse_method_decl(p, is_private, is_override, false, false, false, "", anns.is_tailrec)
 		return ast.StLocalDefStmt{Method = md}
 	}
 	if check(p, .KwType) {
+		reject_non_def_annotations(p, anns, "a local type alias")
 		ta := parse_type_alias_decl(p, is_private)
 		return ast.StTypeAliasStmt{Alias = ta}
 	}
 	if match(p, .KwDefer) {
+		reject_non_def_annotations(p, anns, "a 'defer' statement")
 		_ = match(p, .Colon)
 		return ast.StDeferStmt{Body = parse_suite_or_expr(p)}
 	}
+	reject_non_def_annotations(p, anns, "an expression statement")
 	return ast.StExprStmt{Expr = parse_expr_with_placeholders(p)}
 }
 
@@ -1329,27 +1501,30 @@ parse_for_clause_item :: proc(p: ^Parser, clauses: ^[dynamic]ast.StForClause) {
 		vtok := advance(p)
 		vname := vtok.lexeme
 		vns := tok_span(vtok)
+		cl_type: ^ast.StType = nil
 		if match(p, .Colon) {
-			_ = parse_type(p)
+			cl_type = parse_type(p)
 		}
 		if match(p, .Eq) {
 			rhs := parse_st_expr(p)
-			append(clauses, ast.StForClause{Kind = .ValBind, VarName = vname, Expr = rhs, NameSpan = vns})
+			append(clauses, ast.StForClause{Kind = .ValBind, VarName = vname, Type = cl_type, Expr = rhs, NameSpan = vns})
 		} else {
 			consume(p, .LeftArrow, "Expected '<-' in for generator")
 			coll := parse_st_expr(p)
-			append(clauses, ast.StForClause{Kind = .Generator, VarName = vname, Expr = coll, NameSpan = vns})
+			append(clauses, ast.StForClause{Kind = .Generator, VarName = vname, Type = cl_type, Expr = coll, NameSpan = vns})
 		}
 	} else {
 		pat := parse_cons_pattern(p)
+		cl_type: ^ast.StType = nil
 		if match(p, .Colon) {
-			_ = parse_type(p)
+			cl_type = parse_type(p)
 		}
 		if match(p, .Eq) {
 			rhs := parse_st_expr(p)
 			append(clauses, ast.StForClause{
 				Kind    = .ValBind,
 				Pattern = ast.box_st_pattern(pat, p.arena),
+				Type    = cl_type,
 				Expr    = rhs,
 			})
 		} else {
@@ -1358,6 +1533,7 @@ parse_for_clause_item :: proc(p: ^Parser, clauses: ^[dynamic]ast.StForClause) {
 			append(clauses, ast.StForClause{
 				Kind    = .Generator,
 				Pattern = ast.box_st_pattern(pat, p.arena),
+				Type    = cl_type,
 				Expr    = coll,
 			})
 		}
@@ -1848,7 +2024,13 @@ parse_st_term :: proc(p: ^Parser) -> ^ast.StExpr {
 
 parse_st_factor :: proc(p: ^Parser) -> ^ast.StExpr {
 	expr := parse_st_unary(p)
-	for match(p, .Star, .Slash, .Percent) {
+	for {
+		if p.in_call_arg && check(p, .Star) && (peek_offset(p, 1).kind == .Comma || peek_offset(p, 1).kind == .RParen) {
+			break
+		}
+		if !match(p, .Star, .Slash, .Percent) {
+			break
+		}
 		op := previous(p).lexeme
 		right := parse_st_unary(p)
 		expr = ast.box_st_expr(ast.StBinary{Op = op, Left = expr, Right = right}, p.arena)
@@ -1879,12 +2061,18 @@ parse_st_pow :: proc(p: ^Parser) -> ^ast.StExpr {
 
 parse_call_arguments :: proc(p: ^Parser, callee: ^ast.StExpr, targs: []^ast.StType) -> ^ast.StExpr {
 	saved_no_colon := p.disallow_colon_arg
+	saved_in_arg := p.in_call_arg
 	p.disallow_colon_arg = false
-	defer p.disallow_colon_arg = saved_no_colon
+	defer {
+		p.disallow_colon_arg = saved_no_colon
+		p.in_call_arg = saved_in_arg
+	}
 
 	args := make([dynamic]^ast.StExpr, 0, p.arena)
 	arg_names := make([dynamic]string, 0, p.arena)
+	arg_spreads := make([dynamic]bool, 0, p.arena)
 	has_named := false
+	has_spread := false
 	has_bare_placeholder := false
 
 	if !check(p, .RParen) {
@@ -1899,7 +2087,13 @@ parse_call_arguments :: proc(p: ^Parser, callee: ^ast.StExpr, targs: []^ast.StTy
 				has_named = true
 			}
 			saved_ph := p.placeholder_seen
+			p.in_call_arg = true
 			arg_expr := parse_st_expr(p)
+			p.in_call_arg = false
+			is_spread := match(p, .Star)
+			if is_spread {
+				has_spread = true
+			}
 			if id, is_id := arg_expr^.(ast.StIdent); is_id && id.Name == "_" {
 				has_bare_placeholder = true
 			} else {
@@ -1907,6 +2101,7 @@ parse_call_arguments :: proc(p: ^Parser, callee: ^ast.StExpr, targs: []^ast.StTy
 			}
 			append(&args, arg_expr)
 			append(&arg_names, aname)
+			append(&arg_spreads, is_spread)
 			if !match(p, .Comma) || p.panic_mode do break
 			if tok.is_diagnostic_capture_mode() && (check(p, .RParen) || check(p, .Dedent) || check(p, .RBrace) || is_at_end(p)) {
 				if check(p, .RParen) {
@@ -1919,11 +2114,13 @@ parse_call_arguments :: proc(p: ^Parser, callee: ^ast.StExpr, targs: []^ast.StTy
 	consume(p, .RParen, "Expected ')' after arguments")
 
 	names_slice: []string = arg_names[:] if has_named else nil
+	spreads_slice: []bool = arg_spreads[:] if has_spread else nil
 	call_node := ast.box_st_expr(ast.StCall{
-		Callee   = callee,
-		TypeArgs = targs,
-		Args     = args[:],
-		ArgNames = names_slice,
+		Callee     = callee,
+		TypeArgs   = targs,
+		Args       = args[:],
+		ArgNames   = names_slice,
+		ArgSpreads = spreads_slice,
 	}, p.arena)
 
 	// Rule A: Partial application `add(_, 10)` or `_.add(_)` wraps the `StCall` itself into a lambda!
@@ -2088,7 +2285,7 @@ parse_st_primary :: proc(p: ^Parser) -> ^ast.StExpr {
 		pk := peek(p)
 		#partial switch pk.kind {
 		case .Newline, .Dedent, .RBrace, .RParen, .RBracket, .Semicolon, .Eof,
-		     .KwDef, .KwVal, .KwVar, .KwClass, .KwTrait, .KwObject, .KwEnum, .KwImport, .KwPackage:
+		     .KwDef, .KwVal, .KwVar, .KwClass, .KwSealed, .KwTrait, .KwObject, .KwEnum, .KwImport, .KwPackage:
 			err_line, err_col, err_boff, err_blen := diagnostic_anchor(p, pk)
 			if !p.panic_mode {
 				p.panic_mode = true
@@ -2130,13 +2327,23 @@ parse_st_primary :: proc(p: ^Parser) -> ^ast.StExpr {
 		return ast.box_st_expr(ast.StIdent{Name = tok_cur.lexeme}, p.arena)
 	case .LBrace:
 		saved_no_colon := p.disallow_colon_arg
+		saved_in_arg := p.in_call_arg
 		p.disallow_colon_arg = false
-		defer p.disallow_colon_arg = saved_no_colon
+		p.in_call_arg = false
+		defer {
+			p.disallow_colon_arg = saved_no_colon
+			p.in_call_arg = saved_in_arg
+		}
 		return parse_stmt_block_until(p, .RBrace, "Expected '}' to close block expression")
 	case .LParen:
 		saved_no_colon := p.disallow_colon_arg
+		saved_in_arg := p.in_call_arg
 		p.disallow_colon_arg = false
-		defer p.disallow_colon_arg = saved_no_colon
+		p.in_call_arg = false
+		defer {
+			p.disallow_colon_arg = saved_no_colon
+			p.in_call_arg = saved_in_arg
+		}
 		if match(p, .RParen) {
 			return ast.box_st_expr(ast.StBlock{Stmts = nil}, p.arena)
 		}
@@ -2307,6 +2514,14 @@ consume :: proc(p: ^Parser, kind: tok.TokenKind, msg: string) -> tok.Token {
 literal_error :: proc(p: ^Parser, msg: string) {
 	t := previous(p)
 	tok.lex_error(p.filepath, t.line, t.col, fmt.tprintf("Syntax error: %s", msg), t.byte_offset, max(t.byte_len, 1))
+}
+
+syntax_error_token :: proc(p: ^Parser, t: tok.Token, msg: string) {
+	if tok.is_diagnostic_capture_mode() && p.panic_mode {
+		return
+	}
+	line, col, boff, blen := diagnostic_anchor(p, t)
+	tok.lex_error(p.filepath, line, col, fmt.tprintf("Syntax error: %s", msg), boff, max(blen, 1))
 }
 
 syntax_error :: proc(p: ^Parser, msg: string) {

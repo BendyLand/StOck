@@ -19,9 +19,9 @@ Prefer reading right in your editor or on GitHub? Follow the guide in order:
 1. **[Getting Started](01-getting-started.md)**
    Build `stock`, run a one-line `hello.st` or `-e` expression, explore interactively in `stock repl`, format code with `stock fmt`, accept CLI arguments with `@main`, and enable editor tooling with `stock lsp`.
 2. **[Language Basics](02-language-basics.md)**
-   Learn `val` vs `var`, everyday types (including `ULong`), `s"..."` & `s"""..."""` string interpolation, indentation and brace blocks, `if`/`for`/`while`, and functions & lambdas.
+   Learn `val` vs `var`, everyday types (including `ULong`), `s"..."` & `s"""..."""` string interpolation, indentation and brace blocks, `if`/`for`/`while`, functions, variadic parameters & spread (`T*` / `xs*`), `@tailrec` tail recursion, and lambdas.
 3. **[Data Modeling & Pattern Matching](03-data-and-matching.md)**
-   Group data with tuples, generic `case class` records, `enum` variants, and `type` aliases, then unpack and extend them with `match`, `unapply` extractors, `extension` methods, type bounds, classes, traits, and `object`s.
+   Group data with tuples, generic `case class` records, `enum` variants, `sealed trait` hierarchies, and `type` aliases, then unpack and extend them with exhaustive `match`, `unapply` extractors, `extension` methods, type bounds, classes, traits, and `object`s.
 4. **[Collections, Errors & Files](04-collections-and-errors.md)**
    Work with `List`, `Map`, `Set`, `ArrayBuffer`, and lazy `Iterator` streams, chain `Option` and `Result` cleanly with `?` and `for ... yield`, and guarantee file cleanup with `defer`.
 5. **[Packages, Testing & Distribution](05-modules-testing-and-more.md)**

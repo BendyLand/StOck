@@ -1,7 +1,6 @@
 package compile
 
 import "core:mem"
-import "core:strings"
 
 import "../ast"
 

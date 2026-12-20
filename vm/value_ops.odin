@@ -14,6 +14,35 @@ import "../utils"
 // Structural Equality, Structural Hashing, Natural Ordering & Value Formatting
 // ============================================================================
 
+RefVisitNode :: struct {
+	id:   i64,
+	prev: ^RefVisitNode,
+}
+
+RefPairVisitNode :: struct {
+	a:    i64,
+	b:    i64,
+	prev: ^RefPairVisitNode,
+}
+
+has_visited_ref :: #force_inline proc(active: ^RefVisitNode, id: i64) -> bool {
+	for cur := active; cur != nil; cur = cur.prev {
+		if cur.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+has_visited_ref_pair :: #force_inline proc(active: ^RefPairVisitNode, a, b: i64) -> bool {
+	for cur := active; cur != nil; cur = cur.prev {
+		if (cur.a == a && cur.b == b) || (cur.a == b && cur.b == a) {
+			return true
+		}
+	}
+	return false
+}
+
 fnv1a_bytes :: proc(raw: []u8) -> u64 {
 	h: u64 = 0xcbf29ce484222325
 	for b in raw {
@@ -23,6 +52,10 @@ fnv1a_bytes :: proc(raw: []u8) -> u64 {
 }
 
 hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
+	return hash_data_visited(vm, d, nil)
+}
+
+hash_data_visited :: proc(vm: ^VM, d: types.Data, active: ^RefVisitNode) -> u64 {
 	if host_stack_exhausted() {
 		_ = raise_stack_overflow(vm, "value nesting", effective_call_depth_limit(vm), context.temp_allocator)
 		return 0
@@ -30,7 +63,7 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 	if _, short_tag, payload, has_p, is_u := unbox_adt_full(d); is_u {
 		h := fnv1a_bytes(transmute([]u8)short_tag)
 		if has_p {
-			h = mix_u64(h ~ hash_data(vm, payload))
+			h = mix_u64(h ~ hash_data_visited(vm, payload, active))
 		}
 		return h
 	}
@@ -55,6 +88,10 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 		return fnv1a_bytes(transmute([]u8)v)
 	case types.ref:
 		id := i64(v)
+		if has_visited_ref(active, id) {
+			return 0xc1c1e000c1c1e001
+		}
+		visit_node := RefVisitNode{id = id, prev = active}
 		obj, exists := heap_lookup(vm, id)
 		if !exists {
 			return mix_u64(transmute(u64)id)
@@ -65,7 +102,7 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 		case ^heap.List:
 			h: u64 = 0x5555555555555555
 			for el in x {
-				h = mix_u64(h ~ hash_data(vm, el))
+				h = mix_u64(h ~ hash_data_visited(vm, el, &visit_node))
 			}
 			return h
 		case ^heap.Variant:
@@ -73,7 +110,7 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 			tag_key := short if (short == "Some" || short == "None" || short == "Ok" || short == "Err") else x.tag
 			h := fnv1a_bytes(transmute([]u8)tag_key)
 			for f in x.fields {
-				h = mix_u64(h ~ hash_data(vm, f))
+				h = mix_u64(h ~ hash_data_visited(vm, f, &visit_node))
 			}
 			return h
 		case ^heap.Struct:
@@ -96,7 +133,7 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 						if idx == len(fcsv) || fcsv[idx] == ',' {
 							fname := fcsv[start:idx]
 							if fv, has_f := heap.struct_get(x, fname); has_f {
-								h = mix_u64(h ~ hash_data(vm, fv))
+								h = mix_u64(h ~ hash_data_visited(vm, fv, &visit_node))
 							}
 							start = idx + 1
 						}
@@ -110,7 +147,7 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 				acc: u64 = 0x7777777777777777
 				for entry in x.entries {
 					if entry.active {
-						acc ~= mix_u64(hash_data(vm, entry.key) * 31 + hash_data(vm, entry.value))
+						acc ~= mix_u64(hash_data_visited(vm, entry.key, &visit_node) * 31 + hash_data_visited(vm, entry.value, &visit_node))
 					}
 				}
 				return acc
@@ -121,7 +158,7 @@ hash_data :: proc(vm: ^VM, d: types.Data) -> u64 {
 				acc: u64 = 0x8888888888888888
 				for entry in x.elems {
 					if entry.active {
-						acc ~= mix_u64(hash_data(vm, entry.elem))
+						acc ~= mix_u64(hash_data_visited(vm, entry.elem, &visit_node))
 					}
 				}
 				return acc
@@ -313,6 +350,10 @@ eval_ordering_compare :: proc(vm: ^VM, ord: types.Data, a, b: types.Data, alloca
 }
 
 data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
+	return data_equals_visited(vm, lhs, rhs, nil)
+}
+
+data_equals_visited :: proc(vm: ^VM, lhs, rhs: types.Data, active: ^RefPairVisitNode) -> bool {
 	if host_stack_exhausted() {
 		_ = raise_stack_overflow(vm, "value nesting", effective_call_depth_limit(vm), context.temp_allocator)
 		return false
@@ -322,12 +363,12 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 			oa, sa, pa := inspect_option_data(vm, lhs)
 			ob, sb, pb := inspect_option_data(vm, rhs)
 			if !oa || !ob || sa != sb do return false
-			return !sa || data_equals(vm, pa, pb)
+			return !sa || data_equals_visited(vm, pa, pb, active)
 		}
 		ra, oka, pa := inspect_result_data(vm, lhs)
 		rb, okb, pb := inspect_result_data(vm, rhs)
 		if !ra || !rb || oka != okb do return false
-		return data_equals(vm, pa, pb)
+		return data_equals_visited(vm, pa, pb, active)
 	}
 	if lhs.kind != rhs.kind {
 		return false
@@ -350,6 +391,10 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 		if a == b {
 			return true
 		}
+		if has_visited_ref_pair(active, i64(a), i64(b)) {
+			return true
+		}
+		pair_node := RefPairVisitNode{a = i64(a), b = i64(b), prev = active}
 		obj_a, ok_a := heap_lookup(vm, i64(a))
 		obj_b, ok_b := heap_lookup(vm, i64(b))
 		if !ok_a || !ok_b {
@@ -370,7 +415,7 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 				return false
 			}
 			for i in 0 ..< len(va.fields) {
-				if !data_equals(vm, va.fields[i], vb.fields[i]) {
+				if !data_equals_visited(vm, va.fields[i], vb.fields[i], &pair_node) {
 					return false
 				}
 			}
@@ -391,14 +436,14 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 			if case_a && case_b && sa.type_name == sb.type_name && heap.struct_total_fields(sa) == heap.struct_total_fields(sb) {
 				for i in 0 ..< sa.count {
 					fvb, has_k := heap.struct_get(sb, sa.inline[i].name)
-					if !has_k || !data_equals(vm, sa.inline[i].val, fvb) {
+					if !has_k || !data_equals_visited(vm, sa.inline[i].val, fvb, &pair_node) {
 						return false
 					}
 				}
 				if len(sa.overflow) > 0 {
 					for k, fva in sa.overflow {
 						fvb, has_k := heap.struct_get(sb, k)
-						if !has_k || !data_equals(vm, fva, fvb) {
+						if !has_k || !data_equals_visited(vm, fva, fvb, &pair_node) {
 							return false
 						}
 					}
@@ -414,7 +459,7 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 				return false
 			}
 			for i in 0 ..< len(la) {
-				if !data_equals(vm, la[i], lb[i]) {
+				if !data_equals_visited(vm, la[i], lb[i], &pair_node) {
 					return false
 				}
 			}
@@ -446,7 +491,7 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 		ma, is_ma := obj_a.(^heap.Map)
 		mb, is_mb := obj_b.(^heap.Map)
 		if is_ma && is_mb {
-			return maps_equal(vm, ma, mb)
+			return maps_equal_visited(vm, ma, mb, &pair_node)
 		}
 		sta, is_sta := obj_a.(^heap.Set)
 		stb, is_stb := obj_b.(^heap.Set)
@@ -456,7 +501,7 @@ data_equals :: proc(vm: ^VM, lhs, rhs: types.Data) -> bool {
 		dqa, is_dqa := obj_a.(^heap.Deque)
 		dqb, is_dqb := obj_b.(^heap.Deque)
 		if is_dqa && is_dqb {
-			return deques_equal(vm, dqa, dqb)
+			return deques_equal_visited(vm, dqa, dqb, &pair_node)
 		}
 		rea, is_rea := obj_a.(^heap.Regex)
 		reb, is_reb := obj_b.(^heap.Regex)
@@ -594,6 +639,10 @@ format_data :: proc(vm: ^VM, val: types.Data, allocator: mem.Allocator) -> strin
 // structures format in linear time). Fails with a clean StackOverflowError instead
 // of exhausting the host stack on pathologically deep values.
 format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocator: mem.Allocator) {
+	format_data_into_visited(vm, b, val, allocator, nil)
+}
+
+format_data_into_visited :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocator: mem.Allocator, active: ^RefVisitNode) {
 	if host_stack_exhausted() {
 		_ = raise_stack_overflow(vm, "value nesting", effective_call_depth_limit(vm), allocator)
 		strings.write_string(b, "...")
@@ -606,7 +655,7 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 		}
 		strings.write_string(b, short_tag)
 		strings.write_byte(b, '(')
-		format_data_into(vm, b, payload, allocator)
+		format_data_into_visited(vm, b, payload, allocator, active)
 		strings.write_byte(b, ')')
 		return
 	}
@@ -650,9 +699,15 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 		strings.write_string(b, utf8.runes_to_string(buf[:], allocator))
 		return
 	case types.ref:
-		obj, ok := heap_lookup(vm, i64(v))
+		ref_id := i64(v)
+		if has_visited_ref(active, ref_id) {
+			strings.write_string(b, "<...>")
+			return
+		}
+		visit_node := RefVisitNode{id = ref_id, prev = active}
+		obj, ok := heap_lookup(vm, ref_id)
 		if !ok {
-			strings.write_string(b, fmt.aprintf("<ref:%d>", i64(v), allocator = allocator))
+			strings.write_string(b, fmt.aprintf("<ref:%d>", ref_id, allocator = allocator))
 			return
 		}
 		switch x in obj {
@@ -671,7 +726,7 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 					if i > 0 {
 						fmt.sbprint(b, ", ")
 					}
-					format_data_into(vm, b, x.fields[i], allocator)
+					format_data_into_visited(vm, b, x.fields[i], allocator, &visit_node)
 				}
 				fmt.sbprint(b, ")")
 				return
@@ -702,7 +757,7 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 				if i > 0 {
 					fmt.sbprint(b, ", ")
 				}
-				format_data_into(vm, b, x.fields[i], allocator)
+				format_data_into_visited(vm, b, x.fields[i], allocator, &visit_node)
 			}
 			fmt.sbprint(b, ")")
 			return
@@ -739,7 +794,7 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 								strings.write_string(b, ", ")
 							}
 							if fv, has_f := heap.struct_get(x, fname); has_f {
-								format_data_into(vm, b, fv, allocator)
+								format_data_into_visited(vm, b, fv, allocator, &visit_node)
 							}
 							idx += 1
 							start = pos + 1
@@ -758,7 +813,7 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 				if i > 0 {
 					fmt.sbprint(b, ", ")
 				}
-				format_data_into(vm, b, x[i], allocator)
+				format_data_into_visited(vm, b, x[i], allocator, &visit_node)
 			}
 			fmt.sbprint(b, ")")
 			return
@@ -768,7 +823,7 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 				if i > 0 {
 					fmt.sbprint(b, ", ")
 				}
-				format_data_into(vm, b, x[i], allocator)
+				format_data_into_visited(vm, b, x[i], allocator, &visit_node)
 			}
 			fmt.sbprint(b, ")")
 			return
@@ -788,15 +843,15 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 				if i > 0 {
 					fmt.sbprint(b, ", ")
 				}
-				format_data_into(vm, b, x.elems[i], allocator)
+				format_data_into_visited(vm, b, x.elems[i], allocator, &visit_node)
 			}
 			fmt.sbprint(b, ")")
 			return
 		case ^heap.Map:
-			strings.write_string(b, format_map(vm, x, allocator))
+			format_map_into_visited(vm, b, x, allocator, &visit_node)
 			return
 		case ^heap.Set:
-			strings.write_string(b, format_set(vm, x, allocator))
+			format_set_into_visited(vm, b, x, allocator, &visit_node)
 			return
 		case ^heap.Deque:
 			fmt.sbprint(b, "Deque(")
@@ -804,7 +859,7 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 				if i > 0 {
 					fmt.sbprint(b, ", ")
 				}
-				format_data_into(vm, b, deque_get(x, i), allocator)
+				format_data_into_visited(vm, b, deque_get(x, i), allocator, &visit_node)
 			}
 			fmt.sbprint(b, ")")
 			return
@@ -814,7 +869,7 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 				if i > 0 {
 					fmt.sbprint(b, ", ")
 				}
-				format_data_into(vm, b, x.elems[i], allocator)
+				format_data_into_visited(vm, b, x.elems[i], allocator, &visit_node)
 			}
 			fmt.sbprint(b, ")")
 			return
@@ -835,7 +890,7 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 			strings.write_string(b, strings.clone("<closure>", allocator))
 			return
 		case ^heap.Cell:
-			format_data_into(vm, b, x.value, allocator)
+			format_data_into_visited(vm, b, x.value, allocator, &visit_node)
 			return
 		case ^heap.Iterator:
 			strings.write_string(b, "<iterator>")
@@ -886,11 +941,15 @@ format_data_into :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, allocato
 }
 
 deques_equal :: proc(vm: ^VM, a, b: ^heap.Deque) -> bool {
+	return deques_equal_visited(vm, a, b, nil)
+}
+
+deques_equal_visited :: proc(vm: ^VM, a, b: ^heap.Deque, active: ^RefPairVisitNode) -> bool {
 	if a.count != b.count {
 		return false
 	}
 	for i in 0 ..< a.count {
-		if !data_equals(vm, deque_get(a, i), deque_get(b, i)) {
+		if !data_equals_visited(vm, deque_get(a, i), deque_get(b, i), active) {
 			return false
 		}
 	}
@@ -1091,13 +1150,17 @@ clone_map_obj :: proc(vm: ^VM, src: ^heap.Map, as_mutable: bool) -> (^heap.Map, 
 }
 
 maps_equal :: proc(vm: ^VM, a, b: ^heap.Map) -> bool {
+	return maps_equal_visited(vm, a, b, nil)
+}
+
+maps_equal_visited :: proc(vm: ^VM, a, b: ^heap.Map, active: ^RefPairVisitNode) -> bool {
 	if a.live_count != b.live_count {
 		return false
 	}
 	for e in a.entries {
 		if !e.active do continue
 		bv, found := map_get_opt(vm, b, e.key)
-		if !found || !data_equals(vm, e.value, bv) {
+		if !found || !data_equals_visited(vm, e.value, bv, active) {
 			return false
 		}
 	}
@@ -1106,20 +1169,24 @@ maps_equal :: proc(vm: ^VM, a, b: ^heap.Map) -> bool {
 
 format_map :: proc(vm: ^VM, m: ^heap.Map, allocator: mem.Allocator) -> string {
 	b := strings.builder_make(allocator)
-	fmt.sbprint(&b, "MutableMap(" if m.is_mutable else "Map(")
+	format_map_into_visited(vm, &b, m, allocator, nil)
+	return strings.to_string(b)
+}
+
+format_map_into_visited :: proc(vm: ^VM, b: ^strings.Builder, m: ^heap.Map, allocator: mem.Allocator, active: ^RefVisitNode) {
+	fmt.sbprint(b, "MutableMap(" if m.is_mutable else "Map(")
 	first := true
 	for e in m.entries {
 		if !e.active do continue
 		if !first {
-			fmt.sbprint(&b, ", ")
+			fmt.sbprint(b, ", ")
 		}
 		first = false
-		format_data_into(vm, &b, e.key, allocator)
-		fmt.sbprint(&b, " -> ")
-		format_data_into(vm, &b, e.value, allocator)
+		format_data_into_visited(vm, b, e.key, allocator, active)
+		fmt.sbprint(b, " -> ")
+		format_data_into_visited(vm, b, e.value, allocator, active)
 	}
-	fmt.sbprint(&b, ")")
-	return strings.to_string(b)
+	fmt.sbprint(b, ")")
 }
 
 alloc_set_obj :: proc(vm: ^VM, is_mutable: bool, cap_hint: int = 0) -> (^heap.Set, types.Data) {
@@ -1251,16 +1318,20 @@ sets_equal :: proc(vm: ^VM, a, b: ^heap.Set) -> bool {
 
 format_set :: proc(vm: ^VM, s: ^heap.Set, allocator: mem.Allocator) -> string {
 	b := strings.builder_make(allocator)
-	fmt.sbprint(&b, "MutableSet(" if s.is_mutable else "Set(")
+	format_set_into_visited(vm, &b, s, allocator, nil)
+	return strings.to_string(b)
+}
+
+format_set_into_visited :: proc(vm: ^VM, b: ^strings.Builder, s: ^heap.Set, allocator: mem.Allocator, active: ^RefVisitNode) {
+	fmt.sbprint(b, "MutableSet(" if s.is_mutable else "Set(")
 	first := true
 	for e in s.elems {
 		if !e.active do continue
 		if !first {
-			fmt.sbprint(&b, ", ")
+			fmt.sbprint(b, ", ")
 		}
 		first = false
-		format_data_into(vm, &b, e.elem, allocator)
+		format_data_into_visited(vm, b, e.elem, allocator, active)
 	}
-	fmt.sbprint(&b, ")")
-	return strings.to_string(b)
+	fmt.sbprint(b, ")")
 }

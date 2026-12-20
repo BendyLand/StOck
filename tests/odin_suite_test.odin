@@ -2657,3 +2657,204 @@ test_codebase_strict_upwards_file_dependency_dag :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+expect_compile_diag_substr :: proc(t: ^testing.T, h: ^TestHarness, label: string, src: string, expected_substr: string) {
+	bundle, _, diags, ok := compile.try_compile_repl_source(src, "", false, h.alloc)
+	if bundle.methods != nil {
+		delete(bundle.methods)
+	}
+	testing.expectf(t, !ok, "[%s] Expected compile failure containing '%s', but compilation succeeded", label, expected_substr)
+	found := false
+	joined := strings.builder_make(h.alloc)
+	for d, idx in diags {
+		if idx > 0 do strings.write_string(&joined, " | ")
+		strings.write_string(&joined, d.message)
+		if strings.contains(d.message, expected_substr) {
+			found = true
+		}
+	}
+	testing.expectf(t, found, "[%s] Expected diagnostic containing '%s', got: %s", label, expected_substr, strings.to_string(joined))
+}
+
+@(test)
+test_docs_html_embedded_json_in_sync :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	repo_root := "."
+	if !os.is_file("main.odin") && os.is_file("../main.odin") {
+		repo_root = ".."
+	}
+	html_path := utils.path_join(repo_root, "docs/index.html", h.alloc)
+	raw_bytes, rerr := os.read_entire_file(html_path, h.alloc)
+	testing.expectf(t, rerr == nil, "Failed to read '%s': %v", html_path, rerr)
+	if rerr != nil do return
+
+	html := string(raw_bytes)
+	marker := "<script id=\"stock-api-json\" type=\"application/json\">"
+	m_idx := strings.index(html, marker)
+	testing.expect(t, m_idx >= 0, "Expected <script id=\"stock-api-json\"> in docs/index.html")
+	if m_idx < 0 do return
+	after := html[m_idx + len(marker):]
+	end_idx := strings.index(after, "</script>")
+	testing.expect(t, end_idx >= 0, "Expected closing </script> after #stock-api-json")
+	if end_idx < 0 do return
+
+	embedded := strings.trim_space(after[:end_idx])
+	expected := strings.trim_space(compile.format_compiler_docs_json(h.alloc))
+	testing.expectf(
+		t,
+		embedded == expected,
+		"docs/index.html #stock-api-json drifted from compile.format_compiler_docs_json (embedded %d bytes vs expected %d bytes)",
+		len(embedded),
+		len(expected),
+	)
+}
+
+@(test)
+test_silent_syntax_rejections_block_spans_and_cycles :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	// 1. Silent syntax discards now produce located diagnostics
+	expect_compile_diag_substr(t, &h, "unknown-annotation", "@tests\ndef foo(): Unit = ()\n", "unknown annotation '@tests'")
+	expect_compile_diag_substr(t, &h, "main-with-args", "@main(1)\ndef run(): Unit = ()\n", "'@main' does not take arguments")
+	expect_compile_diag_substr(t, &h, "tailrec-with-args", "@tailrec(true)\ndef f(n: Int): Int = if n <= 0 then 0 else f(n - 1)\n", "'@tailrec' does not take arguments")
+	expect_compile_diag_substr(t, &h, "ann-on-class", "@main\nclass App\n", "can only be applied to 'def' declarations")
+	expect_compile_diag_substr(t, &h, "main-on-member", "object App:\n\t@main def run(): Unit = ()\n", "'@main' can only annotate a top-level 'def'")
+	expect_compile_diag_substr(t, &h, "main-on-local", "def outer(): Unit =\n\t@main def inner(): Unit = ()\n\tinner()\n", "cannot be applied to local 'def'")
+	expect_compile_diag_substr(t, &h, "variance-plus", "class Box[+T](val v: T)\n", "variance annotation '+'")
+	expect_compile_diag_substr(t, &h, "variance-minus", "trait Sink[-T]\n", "variance annotation '-'")
+	expect_compile_diag_substr(t, &h, "extends-args", "trait Base\nclass Sub extends Base(1, 2)\n", "cannot take constructor arguments in 'extends'")
+	expect_compile_diag_substr(t, &h, "member-type-alias", "object Holder:\n\ttype Id = Int\n", "type alias declarations are only supported at top level")
+	expect_compile_diag_substr(t, &h, "enum-case-gadt-tparam", "enum Expr[T]:\n\tcase Lit[U](v: U)\n", "GADT type parameters on individual enum cases are not supported")
+	expect_compile_diag_substr(t, &h, "enum-case-gadt-extends", "enum Expr:\n\tcase Lit(v: Int) extends Expr\n", "GADT 'extends' clauses on individual enum cases are not supported")
+	expect_compile_diag_substr(t, &h, "sealed-non-trait", "sealed class Foo\n", "'sealed' modifier can only be applied to a 'trait'")
+	expect_compile_diag_substr(t, &h, "for-gen-type-mismatch", "val xs = for x: String <- List(1, 2) yield x\n", "Type error in for generator: element type 'Int' is not assignable to declared type 'String'")
+	expect_compile_diag_substr(t, &h, "for-val-type-mismatch", "val xs = for x <- List(1, 2); y: String = x + 1 yield y\n", "Type error in for binding: expected 'String', got 'Int'")
+
+	// 2. `StBlock` source spans cover from the start of the block through its end (not collapsing to `.Dedent`)
+	blk_src := "def demo(x: Int): Int =\n\tval a = x + 1\n\ta * 2\n"
+	prog := parser.parse_source(blk_src, "span_check.st", h.alloc)
+	testing.expect(t, len(prog.Decls) == 1, "Expected 1 top-level method decl")
+	if len(prog.Decls) == 1 {
+		md, is_md := prog.Decls[0].(ast.StMethodDecl)
+		testing.expect(t, is_md && md.Body != nil, "Expected method with StBlock body")
+		if is_md && md.Body != nil {
+			bpos, ok_p := ast.node_pos(md.Body)
+			bspan, ok_s := ast.node_full_span(md.Body)
+			testing.expectf(t, ok_p && bpos.line == 2, "Expected StBlock start line 2, got line %d", bpos.line)
+			val_idx := strings.index(blk_src, "val a")
+			end_idx := strings.index(blk_src, "a * 2") + len("a * 2")
+			testing.expectf(t, ok_s && bspan.start == val_idx && bspan.end == end_idx, "Expected StBlock span [%d..%d], got [%d..%d]", val_idx, end_idx, bspan.start, bspan.end)
+		}
+	}
+
+	// 3. Cyclic mutable containers & cyclic `case class` graphs format, compare, and hash without StackOverflowError
+	cycle_out := run_stock_snippet(
+		t, &h, "cycles.st",
+		`case class CNode(id: Int, var next: Option[CNode])
+val a = CNode(1, None)
+val b = CNode(1, None)
+a.next = Some(a)
+b.next = Some(b)
+println(a.toString)
+println(a == b)
+
+val arr = Array[Any](0)
+arr(0) = arr
+println(arr.toString)
+`,
+	)
+	testing.expect_value(t, strings.trim_space(cycle_out), "CNode(1, Some(<...>))\ntrue\nArray(<...>)")
+}
+
+@(test)
+test_sealed_tailrec_varargs_formatter_and_star_roundtrip :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	// 1. Formatter idempotency across `sealed trait`, `@tailrec`, variadic `T*`, spread `xs*`, and binary `*`
+	raw_fmt_src := `sealed trait Expr
+case class Num(v: Int) extends Expr
+case class Sum(items: List[Expr]) extends Expr
+
+@tailrec
+def foldInts(acc: Int, rem: List[Int]): Int =
+	rem match
+		case Nil => acc
+		case h :: t => foldInts(acc + h * 2, t)
+
+def combine(scale: Int, nums: Int*): Int =
+	foldInts(0, nums) * scale
+
+val base = List(1, 2, 3)
+val total = combine(10, 0, base*, 4)
+`
+	f1, ferr1, fok1 := format.format_source(raw_fmt_src, "fmt_check.st", h.alloc)
+	testing.expectf(t, fok1, "Expected formatter pass 1 to succeed, got: %s", ferr1)
+	f2, ferr2, fok2 := format.format_source(f1, "fmt_check.st", h.alloc)
+	testing.expectf(t, fok2 && f1 == f2, "Expected formatter idempotency: err=%s\nf1:\n%s\nf2:\n%s", ferr2, f1, f2)
+	testing.expect(t, strings.contains(f1, "nums: Int*)"), "Expected no space before postfix vararg '*'")
+	testing.expect(t, strings.contains(f1, "base*, 4)"), "Expected no space before postfix spread '*'")
+	testing.expect(t, strings.contains(f1, "h * 2"), "Expected spaces preserved around binary '*'")
+
+	// 2. `.star` library archive round-trip: `sealed trait` exhaustiveness + cross-package sealing + variadic functions
+	lib_dir, _ := filepath.join({h.tmp_dir, "shapeslib"}, h.alloc)
+	_ = os.make_directory(lib_dir)
+	lib_src_path, _ := filepath.join({lib_dir, "shapes.st"}, h.alloc)
+	lib_src := `package shapes
+
+sealed trait Shape
+case class Circle(r: Int) extends Shape
+case class Rect(w: Int, h: Int) extends Shape
+case object OriginDot extends Shape
+
+@tailrec
+def repeatTag(tag: String, n: Int, acc: String = ""): String =
+	if n <= 0 then acc else repeatTag(tag, n - 1, acc + tag)
+
+def joinTags(sep: String, tags: String*): String =
+	tags.mkString(sep)
+`
+	_ = os.write_entire_file_from_string(lib_src_path, lib_src)
+	star_out, _ := filepath.join({h.tmp_dir, "shapes.star"}, h.alloc)
+	_ = compile.compile_to_star(lib_dir, star_out, h.alloc)
+	star_slash := utils.path_normalize_slashes(star_out, h.alloc)
+
+	app_src := strings.concatenate({
+		"import shapes \"", star_slash, "\"\n",
+		`def area(s: shapes.Shape): Int =
+	s match
+		case shapes.Circle(r)  => r * r * 3
+		case shapes.Rect(w, h) => w * h
+		case shapes.OriginDot  => 0
+
+val extra = List("b", "c")
+println(area(shapes.Rect(4, 5)))
+println(area(shapes.OriginDot))
+println(shapes.repeatTag("xo", 3))
+println(shapes.joinTags("-", "a", extra*, "d"))
+`,
+	}, h.alloc)
+	out := run_stock_snippet(t, &h, "use_shapes.st", app_src)
+	testing.expect_value(t, strings.trim_space(out), "20\n0\nxoxoxo\na-b-c-d")
+
+	// Cross-file extension of `sealed trait` imported from `.star` library must fail
+	bad_ext_path, _ := filepath.join({h.tmp_dir, "bad_ext.st"}, h.alloc)
+	bad_ext_src := strings.concatenate({
+		"import shapes \"", star_slash, "\"\n",
+		"case class Triangle(b: Int, h: Int) extends shapes.Shape\n",
+	}, h.alloc)
+	_ = os.write_entire_file_from_string(bad_ext_path, bad_ext_src)
+	snap := compile.analyze_entry_for_lsp(bad_ext_path, h.alloc)
+	found_sealed_err := false
+	for _, dlist in snap.diagnostics {
+		for d in dlist {
+			if strings.contains(d.message, "cannot extend sealed trait 'Shape' outside of its defining file") {
+				found_sealed_err = true
+			}
+		}
+	}
+	testing.expect(t, found_sealed_err, "Expected cross-package extension of sealed trait from .star to be rejected")
+}

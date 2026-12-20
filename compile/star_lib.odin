@@ -226,6 +226,9 @@ write_stub_params :: proc(
 			strings.write_string(b, ": ")
 			write_stub_type(b, p.Type, cur_pkg_id, pkg_to_alias)
 		}
+		if p.IsVararg {
+			strings.write_byte(b, '*')
+		}
 		if p.Default != nil {
 			strings.write_string(b, " = null")
 		}
@@ -603,13 +606,19 @@ generate_loaded_file_stub :: proc(
 
 		case ast.StTraitDecl:
 			if d.Span.end > d.Span.start && d.Span.start >= 0 && d.Span.end <= len(raw_src) {
-				if d.IsPrivate {
+				raw_slice := raw_src[d.Span.start:d.Span.end]
+				trimmed_raw := strings.trim_left_space(raw_slice)
+				if d.IsPrivate && !strings.has_prefix(trimmed_raw, "private ") && !strings.has_prefix(trimmed_raw, "sealed private ") {
 					strings.write_string(&b, "private ")
 				}
-				strings.write_string(&b, raw_src[d.Span.start:d.Span.end])
+				if d.IsSealed && !strings.has_prefix(trimmed_raw, "sealed ") && !strings.has_prefix(trimmed_raw, "private sealed ") {
+					strings.write_string(&b, "sealed ")
+				}
+				strings.write_string(&b, raw_slice)
 				strings.write_byte(&b, '\n')
 			} else {
 				if d.IsPrivate do strings.write_string(&b, "private ")
+				if d.IsSealed do strings.write_string(&b, "sealed ")
 				strings.write_string(&b, "trait ")
 				write_stub_ident(&b, d.Name)
 				write_stub_type_params(&b, d.TypeParams, d.TypeBounds, unit.id, pkg_to_alias)

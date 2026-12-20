@@ -1,15 +1,18 @@
 package vm
 
+import "base:runtime"
 import "core:crypto/tls"
 import "core:crypto/x509"
 import "core:encoding/pem"
 import "core:fmt"
 import "core:io"
 import "core:mem"
+import "core:mem/virtual"
 import "core:net"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:time"
 
 import "../heap"
@@ -226,48 +229,95 @@ resolve_endpoint_arg :: proc(host_or_ep: string, explicit_port: int, has_explici
 	return {}, net.Resolve_Error.Unable_To_Resolve
 }
 
-load_system_trust_roots :: proc(arena_alloc: mem.Allocator) -> []^x509.Certificate {
+tls_roots_mutex:       sync.Mutex
+tls_roots_arena:       virtual.Arena
+tls_roots_arena_ready: bool
+tls_roots_cached_path: string
+tls_roots_cached:      []^x509.Certificate
+
+@(fini)
+cleanup_cached_tls_trust_roots :: proc "contextless" () {
+	context = runtime.default_context()
+	if tls_roots_arena_ready {
+		virtual.arena_free_all(&tls_roots_arena)
+		virtual.arena_destroy(&tls_roots_arena)
+		tls_roots_arena_ready = false
+		tls_roots_cached = nil
+		tls_roots_cached_path = ""
+	}
+}
+
+resolve_system_ca_bundle_path :: proc(scratch_alloc: mem.Allocator) -> string {
+	for env_var in ([?]string{"SSL_CERT_FILE", "CURL_CA_BUNDLE"}) {
+		if env_p, has_env := os.lookup_env_alloc(env_var, scratch_alloc); has_env && len(env_p) > 0 && os.exists(env_p) {
+			return env_p
+		}
+	}
 	candidates := [?]string{
 		"/etc/ssl/certs/ca-certificates.crt",
 		"/etc/pki/tls/certs/ca-bundle.crt",
 		"/etc/ssl/cert.pem",
 		"/etc/ssl/ca-bundle.pem",
+		"C:/Program Files/Git/mingw64/etc/ssl/certs/ca-bundle.crt",
+		"C:/Program Files/Git/usr/ssl/certs/ca-bundle.crt",
+		"C:/msys64/usr/ssl/certs/ca-bundle.crt",
 	}
-	bundle_path := ""
-	if env_p, has_env := os.lookup_env_alloc("SSL_CERT_FILE", arena_alloc); has_env && len(env_p) > 0 && os.exists(env_p) {
-		bundle_path = env_p
-	} else {
-		for cp in candidates {
-			if os.exists(cp) {
-				bundle_path = cp
-				break
-			}
+	for cp in candidates {
+		if os.exists(cp) {
+			return cp
 		}
 	}
+	return ""
+}
+
+load_system_trust_roots :: proc(scratch_alloc: mem.Allocator) -> []^x509.Certificate {
+	bundle_path := resolve_system_ca_bundle_path(scratch_alloc)
 	if bundle_path == "" {
 		return nil
 	}
-	pem_bytes, rerr := os.read_entire_file_from_path(bundle_path, arena_alloc)
+
+	sync.mutex_lock(&tls_roots_mutex)
+	defer sync.mutex_unlock(&tls_roots_mutex)
+
+	if tls_roots_arena_ready && tls_roots_cached_path == bundle_path {
+		return tls_roots_cached
+	}
+
+	if !tls_roots_arena_ready {
+		if virtual.arena_init_growing(&tls_roots_arena) != nil {
+			return nil
+		}
+		tls_roots_arena_ready = true
+	} else {
+		virtual.arena_free_all(&tls_roots_arena)
+		tls_roots_cached = nil
+		tls_roots_cached_path = ""
+	}
+
+	cache_alloc := virtual.arena_allocator(&tls_roots_arena)
+	pem_bytes, rerr := os.read_entire_file_from_path(bundle_path, scratch_alloc)
 	if rerr != nil || len(pem_bytes) == 0 {
 		return nil
 	}
-	roots := make([dynamic]^x509.Certificate, 0, 128, arena_alloc)
+	roots := make([dynamic]^x509.Certificate, 0, 128, cache_alloc)
 	rest := pem_bytes
 	for len(rest) > 0 {
-		blk, next_rest, derr := pem.decode(rest, arena_alloc)
+		blk, next_rest, derr := pem.decode(rest, cache_alloc)
 		if derr != nil || blk == nil {
 			break
 		}
 		rest = next_rest
 		if blk.label == pem.LABEL_CERTIFICATE && len(blk.data) > 0 {
-			if parsed, cerr := x509.parse(blk.data[:], arena_alloc); cerr == .None {
-				cptr := new(x509.Certificate, arena_alloc)
+			if parsed, cerr := x509.parse(blk.data[:], cache_alloc); cerr == .None {
+				cptr := new(x509.Certificate, cache_alloc)
 				cptr^ = parsed
 				append(&roots, cptr)
 			}
 		}
 	}
-	return roots[:]
+	tls_roots_cached_path = strings.clone(bundle_path, cache_alloc)
+	tls_roots_cached = roots[:]
+	return tls_roots_cached
 }
 
 dial_tcp_or_tls_internal :: proc(
@@ -308,9 +358,14 @@ dial_tcp_or_tls_internal :: proc(
 	skip_verify := !verify_certs
 	if verify_certs {
 		roots = load_system_trust_roots(allocator)
-		if len(roots) == 0 && ODIN_OS == .Windows {
-			// Fallback when no PEM bundle file is configured on Windows without external Win32 CryptoAPI C calls
-			skip_verify = true
+		if len(roots) == 0 {
+			net.close(tcp_sock)
+			return types.Data{}, make_net_error(
+				vm,
+				"TlsError",
+				fmt.aprintf("%s: TLS verification enabled, but no trusted CA certificate bundle was found (set SSL_CERT_FILE to a PEM CA bundle or pass verifyTls = false)", host, allocator = allocator),
+				allocator,
+			), false
 		}
 	}
 	ts := new(tls.Socket)
@@ -326,6 +381,7 @@ dial_tcp_or_tls_internal :: proc(
 	)
 	if herr != nil {
 		tls.close(ts)
+		net.close(tcp_sock)
 		free(ts)
 		return types.Data{}, map_odin_tls_error(vm, herr, host, allocator), false
 	}

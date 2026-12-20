@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:mem"
 import "core:strconv"
 import "core:strings"
-import "core:unicode/utf8"
 
 import "../heap"
 import "../types"

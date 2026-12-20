@@ -80,6 +80,34 @@ DeferredLambda :: struct {
 	pkg_id:           string,
 	filepath:         string,
 	file_imports:     ^FileImports,
+	local_def:        Maybe(ast.StMethodDecl),
+}
+
+TcoKind :: enum {
+	None,
+	TopFunc,
+	Member,
+	LocalDef,
+}
+
+TcoContext :: struct {
+	kind:               TcoKind,
+	method_name:        string,
+	display_name:       string,
+	name_byte_offset:   int,
+	target_qkey:        string,
+	loop_label:         string,
+	this_slot:          int,
+	param_slots:        []int,
+	param_boxed:        []bool,
+	params:             []ast.StParam,
+	def_site:           DeclSiteInfo,
+	in_tail_pos:        bool,
+	is_tailrec_ann:     bool,
+	tail_call_count:    int,
+	nontail_call_count: int,
+	first_nontail_pos:  ast.SrcPos,
+	nontail_has_defer:  bool,
 }
 
 ComptimeEvalProc :: #type proc(
@@ -157,6 +185,7 @@ FuncScope :: struct {
 	loop_continue_labels: [dynamic]string,
 	defer_scopes:         [dynamic][dynamic]^ast.StExpr,
 	loop_defer_depths:    [dynamic]int,
+	tco:                  TcoContext,
 }
 
 pkg_qual :: proc(pkg_id: string, name: string, arena: mem.Allocator) -> string {

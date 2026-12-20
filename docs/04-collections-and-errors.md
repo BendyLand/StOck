@@ -32,7 +32,7 @@ println(tags.contains("fast")) // true
 println(tags.size)             // 2
 ```
 
-> **Tip:** `a -> b` constructs a 2-element `(a, b)` tuple anywhere—ideal for `Map("a" -> 1, "b" -> 2)`—and `++` concatenates collections, strings, bytes, and lazy iterators! For custom multi-key sorting, pass a composable `Ordering` to `.sorted(...)`, e.g. `words.sorted(Ordering.by((w: String) => w.length).reverse.thenBy((w: String) => w))`.
+> **Tip:** `a -> b` constructs a 2-element `(a, b)` tuple anywhere—ideal for `Map("a" -> 1, "b" -> 2)`—`xs*` unpacks any sequence inside collection constructors or variadic calls (e.g. `List(0, nums*, 40)`), and `++` concatenates collections, strings, bytes, and lazy iterators! For custom multi-key sorting, pass a composable `Ordering` to `.sorted(...)`, e.g. `words.sorted(Ordering.by((w: String) => w.length).reverse.thenBy((w: String) => w))`.
 
 ### Lazy Streaming Views (`Iterator[T]`)
 

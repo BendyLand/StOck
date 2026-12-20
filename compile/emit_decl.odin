@@ -103,6 +103,7 @@ emit_trait_inheritance_for_owner :: proc(
 					rt.site.file_imports,
 					rt.decl.TypeParams,
 					rt.decl.TypeBounds,
+					true,
 				)
 			}
 		}
@@ -269,8 +270,9 @@ emit_class :: proc(
 		this_slot := bind_local(&aux_fs, "this", false, false, qclass)
 		param_slots := make([]int, arity, c.arena)
 		for p, idx in aux.Params {
-			ptq := infer_static_type_qkey(c, &aux_fs, p.Type, nil)
-			param_slots[idx] = bind_local(&aux_fs, p.Name, false, false, ptq)
+			eff_pt := param_effective_type(p, c.arena)
+			ptq := infer_static_type_qkey(c, &aux_fs, eff_pt, nil)
+			param_slots[idx] = bind_local(&aux_fs, p.Name, false, false, ptq, eff_pt)
 		}
 		for i := arity - 1; i >= 0; i -= 1 {
 			st_emit(c, .StoreLocal, types.data(i64(param_slots[i]), nil))
@@ -433,6 +435,7 @@ emit_member_method :: proc(
 	file_imports: ^FileImports,
 	extra_type_params: []string = nil,
 	extra_type_bounds: []ast.StTypeBound = nil,
+	is_inherited_trait_default: bool = false,
 ) {
 	lbl: string
 	if !m.HasParens && len(m.Params) == 0 {
@@ -462,14 +465,17 @@ emit_member_method :: proc(
 	self_qkey := enclosing_class if enclosing_class != "" else enclosing_enum
 	this_slot := bind_local(&fs, "this", false, false, self_qkey)
 	param_slots := make([]int, len(m.Params), c.arena)
+	param_boxed := make([]bool, len(m.Params), c.arena)
 	for p, idx in m.Params {
-		ptq := infer_static_type_qkey(c, &fs, p.Type, nil)
+		eff_pt := param_effective_type(p, c.arena)
+		ptq := infer_static_type_qkey(c, &fs, eff_pt, nil)
 		boxed_p := fs.captured_vars[p.Name]
-		param_slots[idx] = bind_local(&fs, p.Name, false, boxed_p, ptq, p.Type)
+		param_boxed[idx] = boxed_p
+		param_slots[idx] = bind_local(&fs, p.Name, false, boxed_p, ptq, eff_pt)
 	}
 
 	for i := len(m.Params) - 1; i >= 0; i -= 1 {
-		if fs.captured_vars[m.Params[i].Name] {
+		if param_boxed[i] {
 			st_emit(c, .MakeCell, nil)
 		}
 		st_emit(c, .StoreLocal, types.data(i64(param_slots[i]), nil))
@@ -477,10 +483,31 @@ emit_member_method :: proc(
 	st_emit(c, .StoreLocal, types.data(i64(this_slot), nil))
 	st_emit(c, .MarkFrameBase, nil)
 
+	if m.HasParens || len(m.Params) > 0 || m.IsTailRec {
+		tco_lbl := st_new_label(c)
+		st_emit_label(c, tco_lbl)
+		fs.tco = TcoContext{
+			kind             = .Member,
+			method_name      = m.Name,
+			display_name     = m.Name,
+			name_byte_offset = m.NameSpan.start,
+			target_qkey      = owner_type,
+			loop_label       = tco_lbl,
+			this_slot        = this_slot,
+			param_slots      = param_slots,
+			param_boxed      = param_boxed,
+			params           = m.Params,
+			def_site         = DeclSiteInfo{pkg_id = pkg_id, filepath = filepath, file_imports = file_imports},
+			in_tail_pos      = true,
+			is_tailrec_ann   = m.IsTailRec && !is_inherited_trait_default,
+		}
+	}
+
 	if m.ReturnType != nil {
 		check_type_assignable(c, &fs, m.ReturnType, m.Body, fmt.aprintf("return type of '%s'", m.Name, allocator = c.arena))
 	}
 	emit_st_expr(c, &fs, m.Body)
+	verify_tailrec_after_body(c, &fs)
 	st_emit(c, .Return, nil)
 }
 
@@ -505,23 +532,59 @@ emit_top_method :: proc(
 	scan_captured_vars_in_expr(m.Body, &fs.captured_vars, c.arena)
 
 	param_slots := make([]int, len(m.Params), c.arena)
+	param_boxed := make([]bool, len(m.Params), c.arena)
 	for p, idx in m.Params {
-		ptq := infer_static_type_qkey(c, &fs, p.Type, nil)
+		eff_pt := param_effective_type(p, c.arena)
+		ptq := infer_static_type_qkey(c, &fs, eff_pt, nil)
 		boxed_p := fs.captured_vars[p.Name]
-		param_slots[idx] = bind_local(&fs, p.Name, false, boxed_p, ptq, p.Type)
+		param_boxed[idx] = boxed_p
+		param_slots[idx] = bind_local(&fs, p.Name, false, boxed_p, ptq, eff_pt)
 	}
 	for i := len(m.Params) - 1; i >= 0; i -= 1 {
-		if fs.captured_vars[m.Params[i].Name] {
+		if param_boxed[i] {
 			st_emit(c, .MakeCell, nil)
 		}
 		st_emit(c, .StoreLocal, types.data(i64(param_slots[i]), nil))
 	}
 	st_emit(c, .MarkFrameBase, nil)
 
+	disp_name := m.Name
+	if len(disp_name) > 6 && disp_name[:6] == "__ext$" {
+		rest := disp_name[6:]
+		if dollar := len(rest); dollar > 0 {
+			for ci := 0; ci < len(rest); ci += 1 {
+				if rest[ci] == '$' {
+					disp_name = rest[ci + 1:]
+					break
+				}
+			}
+		}
+	}
+	if m.HasParens || len(m.Params) > 0 || m.IsTailRec {
+		tco_lbl := st_new_label(c)
+		st_emit_label(c, tco_lbl)
+		fs.tco = TcoContext{
+			kind             = .TopFunc,
+			method_name      = disp_name,
+			display_name     = disp_name,
+			name_byte_offset = m.NameSpan.start,
+			target_qkey      = qfunc,
+			loop_label       = tco_lbl,
+			this_slot        = -1,
+			param_slots      = param_slots,
+			param_boxed      = param_boxed,
+			params           = m.Params,
+			def_site         = DeclSiteInfo{pkg_id = pkg_id, filepath = filepath, file_imports = file_imports},
+			in_tail_pos      = true,
+			is_tailrec_ann   = m.IsTailRec,
+		}
+	}
+
 	if m.ReturnType != nil {
-		check_type_assignable(c, &fs, m.ReturnType, m.Body, fmt.aprintf("return type of '%s'", m.Name, allocator = c.arena))
+		check_type_assignable(c, &fs, m.ReturnType, m.Body, fmt.aprintf("return type of '%s'", disp_name, allocator = c.arena))
 	}
 	emit_st_expr(c, &fs, m.Body)
+	verify_tailrec_after_body(c, &fs)
 	st_emit(c, .Return, nil)
 }
 
@@ -540,6 +603,12 @@ emit_deferred_lambda :: proc(c: ^StCompiler, dl: DeferredLambda) {
 	)
 	fs.in_callable = true
 	fs.return_type = dl.return_type
+	if lmd, is_lmd := dl.local_def.?; is_lmd {
+		register_type_params_and_bounds(&fs, lmd.TypeParams, lmd.TypeBounds)
+		if lmd.ReturnType != nil {
+			fs.return_type = lmd.ReturnType
+		}
+	}
 	for cap_name, idx in dl.captures {
 		fs.upvalues[cap_name] = idx
 		if dl.boxed_upvalues[cap_name] {
@@ -549,19 +618,56 @@ emit_deferred_lambda :: proc(c: ^StCompiler, dl: DeferredLambda) {
 	scan_captured_vars_in_expr(dl.body, &fs.captured_vars, c.arena)
 
 	param_slots := make([]int, len(dl.params), c.arena)
+	param_boxed := make([]bool, len(dl.params), c.arena)
 	for pname, idx in dl.params {
 		boxed_p := fs.captured_vars[pname]
-		param_slots[idx] = bind_local(&fs, pname, false, boxed_p)
+		param_boxed[idx] = boxed_p
+		var_pt: ^ast.StType = nil
+		var_pq := ""
+		if lmd, is_lmd := dl.local_def.?; is_lmd && idx < len(lmd.Params) {
+			var_pt = param_effective_type(lmd.Params[idx], c.arena)
+			var_pq = infer_static_type_qkey(c, &fs, var_pt, nil)
+		}
+		param_slots[idx] = bind_local(&fs, pname, false, boxed_p, var_pq, var_pt)
 	}
 	for i := len(dl.params) - 1; i >= 0; i -= 1 {
-		if fs.captured_vars[dl.params[i]] {
+		if param_boxed[i] {
 			st_emit(c, .MakeCell, nil)
 		}
 		st_emit(c, .StoreLocal, types.data(i64(param_slots[i]), nil))
 	}
 	st_emit(c, .MarkFrameBase, nil)
 
+	if lmd, is_lmd := dl.local_def.?; is_lmd {
+		this_slot := -1
+		if tb, has_tb := lookup_local(&fs, "this"); has_tb {
+			this_slot = tb.slot
+		}
+		if lmd.HasParens || len(lmd.Params) > 0 || lmd.IsTailRec {
+			tco_lbl := st_new_label(c)
+			st_emit_label(c, tco_lbl)
+			fs.tco = TcoContext{
+				kind             = .LocalDef,
+				method_name      = lmd.Name,
+				display_name     = lmd.Name,
+				name_byte_offset = lmd.NameSpan.start,
+				loop_label       = tco_lbl,
+				this_slot        = this_slot,
+				param_slots      = param_slots,
+				param_boxed      = param_boxed,
+				params           = lmd.Params,
+				def_site         = DeclSiteInfo{pkg_id = dl.pkg_id, filepath = dl.filepath, file_imports = dl.file_imports},
+				in_tail_pos      = true,
+				is_tailrec_ann   = lmd.IsTailRec,
+			}
+		}
+		if lmd.ReturnType != nil {
+			check_type_assignable(c, &fs, lmd.ReturnType, dl.body, fmt.aprintf("return type of '%s'", lmd.Name, allocator = c.arena))
+		}
+	}
+
 	emit_st_expr(c, &fs, dl.body)
+	verify_tailrec_after_body(c, &fs)
 	st_emit(c, .Return, nil)
 }
 

@@ -1321,7 +1321,7 @@
             <li><a href="#guide-running">1. Running Scripts &amp; <code>@main</code></a></li>
             <li><a href="#guide-basics">2. Variables, Types &amp; Strings</a></li>
             <li><a href="#guide-control">3. Indentation &amp; Control Flow</a></li>
-            <li><a href="#guide-functions">4. Functions &amp; Lambdas</a></li>
+            <li><a href="#guide-functions">4. Functions, Variadics &amp; Lambdas</a></li>
           </ul>
         </div>
 
@@ -1583,7 +1583,7 @@ score += <span class="nu">10</span></code></pre>
 
           <h3>Core Built-In Types</h3>
           <ul>
-            <li><strong>Numbers:</strong> <code>Int</code> (e.g. <code>42</code>, <code>1_000_000</code>, <code>0xFF</code>, <code>0b1010</code>), <code>Long</code> (<code>9000000000L</code>), <code>ULong</code> (unsigned 64-bit <code>0uL</code>, <code>0xFFFF_FFFF_FFFF_FFFFuL</code>), <code>Double</code> (<code>3.14</code>, <code>2.5e-3</code>, plus <code>Float</code>, <code>Short</code>, <code>Byte</code>, <code>UInt</code>)</li>
+            <li><strong>Numbers:</strong> <code>Int</code> (e.g. <code>42</code>, <code>1_000_000</code>, <code>0xFF</code>, <code>0b1010</code>), <code>Long</code> (<code>9000000000L</code>), <code>ULong</code> (unsigned 64-bit <code>0uL</code>, <code>0xFFFF_FFFF_FFFF_FFFFuL</code>), <code>Double</code> (<code>3.14</code>, <code>2.5e-3</code>)</li>
             <li><strong>Booleans &amp; Text:</strong> <code>Boolean</code> (<code>true</code>, <code>false</code> with short-circuit <code>&amp;&amp;</code>, <code>||</code>, <code>!</code>), <code>Char</code> (<code>'A'</code>, <code>'\u0041'</code>), <code>String</code> (<code>"UTF-8 text"</code>)</li>
             <li><strong>No meaningful value:</strong> <code>Unit</code> (returned by side-effecting functions like <code>println</code>). Reserved keywords can be escaped as identifiers using backticks (<code>val `type` = "json"</code>).</li>
           </ul>
@@ -1643,23 +1643,31 @@ println(<span class="st">s"Ordered $cups x $item (total = $$${cups * 4})"</span>
 
         <!-- Chapter 4 -->
         <section class="doc-section guide-prose" id="guide-functions" data-skip-index="true"
-                 data-guide-title="4. Functions &amp; Lambdas"
-                 data-guide-keywords="def function return default named arguments lambda closure placeholder underscore"
-                 data-guide-desc="Defining functions with def, default &amp; named parameters, closures, and _ placeholder lambdas.">
+                 data-guide-title="4. Functions, Variadics, @tailrec &amp; Lambdas"
+                 data-guide-keywords="def function return default named arguments varargs variadic spread tailrec tco lambda closure placeholder underscore"
+                 data-guide-desc="Defining functions with def, default &amp; named parameters, variadic T* &amp; xs* spread, @tailrec tail-call optimization, closures, and _ placeholder lambdas.">
           <div class="module-header">
             <div class="module-title-block">
-              <h2>4. Functions &amp; Lambdas <a class="anchor-link" href="#guide-functions">#</a></h2>
+              <h2>4. Functions, Variadics, <code>@tailrec</code> &amp; Lambdas <a class="anchor-link" href="#guide-functions">#</a></h2>
             </div>
             <span class="badge badge-comptime">Chapter 4</span>
           </div>
           <p>
-            Declare functions with <code>def</code> (supporting generic <code>[T]</code> type parameters, multiple curried parameter lists, and nested local <code>def</code>s). Parameters can declare default values, and callers can pass arguments by position or by name:
+            Declare functions with <code>def</code> (supporting generic <code>[T]</code> type parameters, nested local <code>def</code>s, trailing variadic parameters <code>args: T*</code> with <code>xs*</code> sequence spread, and automatic self-tail-call loop optimization with optional <code>@tailrec</code> verification). Parameters can declare default values, and callers can pass arguments by position or by name:
           </p>
           <pre><code><span class="kw">def</span> formatBadge(label: <span class="ty">String</span>, prefix: <span class="ty">String</span> = <span class="st">"["</span>, suffix: <span class="ty">String</span> = <span class="st">"]"</span>): <span class="ty">String</span> =
   <span class="st">s"$prefix$label$suffix"</span>
 
+<span class="kw">def</span> sumAll(nums: <span class="ty">Int</span>*): <span class="ty">Int</span> = nums.foldLeft(<span class="nu">0</span>)(_ + _)
+
+<span class="kw">@tailrec</span>
+<span class="kw">def</span> gcd(a: <span class="ty">Int</span>, b: <span class="ty">Int</span>): <span class="ty">Int</span> =
+  <span class="kw">if</span> b == <span class="nu">0</span> <span class="kw">then</span> a <span class="kw">else</span> gcd(b, a % b)
+
 println(formatBadge(<span class="st">"OK"</span>))                        <span class="cm">// [OK]</span>
-println(formatBadge(<span class="st">"WARN"</span>, suffix = <span class="st">"!]"</span>))       <span class="cm">// [WARN!]</span></code></pre>
+println(formatBadge(<span class="st">"WARN"</span>, suffix = <span class="st">"!]"</span>))       <span class="cm">// [WARN!]</span>
+println(sumAll(<span class="nu">1</span>, List(<span class="nu">2</span>, <span class="nu">3</span>)*, <span class="nu">4</span>))               <span class="cm">// 10</span>
+println(gcd(<span class="nu">1071</span>, <span class="nu">462</span>))                           <span class="cm">// 21</span></code></pre>
 
           <h3>First-Class Lambdas &amp; <code>_</code> Shorthand</h3>
           <p>
@@ -1689,7 +1697,7 @@ println(formatBadge(<span class="st">"WARN"</span>, suffix = <span class="st">"!
           <ul>
             <li><strong><code>case class</code></strong> — Immutable record with automatic value equality (<code>==</code>), hashing, <code>.toString</code>, <code>.copy(...)</code>, and pattern destructuring.</li>
             <li><strong><code>enum</code></strong> — A closed set of variants (each variant can carry its own fields!), great for states, commands, or tree nodes.</li>
-            <li><strong><code>class</code>, <code>trait</code>, <code>object</code>, and <code>extension</code></strong> — Stateful objects with companion-aware <code>private</code> members and <code>apply</code>/<code>update</code> indexing sugar, generic mixin interfaces (<code>extends Trait[A, B] with ...</code> across classes, <code>case class</code>es, <code>enum</code>s, singleton <code>object</code>s, and sub-traits with full type-parameter substitution), singletons/companions, and Scala 3 <code>extension</code> methods &amp; custom infix operators.</li>
+            <li><strong><code>class</code>, <code>trait</code> / <code>sealed trait</code>, <code>object</code> / <code>case object</code>, and <code>extension</code></strong> — Stateful objects with companion-aware <code>private</code> members, variadic constructors, and <code>apply</code>/<code>update</code> indexing sugar; open generic mixin interfaces (<code>extends Trait[A, B] with ...</code>) plus same-file closed <code>sealed trait</code> hierarchies; singletons/companions; and Scala 3 <code>extension</code> methods &amp; custom infix operators.</li>
           </ul>
           <pre><code><span class="cm">// 1. Immutable record</span>
 <span class="kw">case class</span> <span class="ty">TodoItem</span>(title: <span class="ty">String</span>, done: <span class="ty">Boolean</span> = <span class="kw">false</span>):
@@ -1723,7 +1731,7 @@ println(formatBadge(<span class="st">"WARN"</span>, suffix = <span class="st">"!
             <span class="badge badge-alias">Chapter 6</span>
           </div>
           <p>
-            <code>match</code> lets you branch on the shape of data and bind inner fields in one step. When matching on an <code>enum</code>, the compiler checks that every variant is covered!
+            <code>match</code> lets you branch on the shape of data and bind inner fields in one step. When matching on an <code>enum</code>, <code>sealed trait</code> hierarchy, <code>Option</code>, <code>Result</code>, <code>Boolean</code>, or nested <code>case class</code> / tuple pattern, the compiler checks at compile time that every case is covered!
           </p>
           <pre><code><span class="kw">def</span> receiptLine(p: <span class="ty">Payment</span>, cents: <span class="ty">Int</span>): <span class="ty">String</span> =
   p <span class="kw">match</span>
@@ -1843,10 +1851,11 @@ worker.await()</code></pre>
           </p>
           <pre><code><span class="kw">import</span> std.ffi.{Ffi}
 
-<span class="kw">val</span> libc = Ffi.libc().unwrap
-<span class="kw">defer</span> libc.close()
-<span class="kw">val</span> strlen = libc.bind(<span class="st">"strlen"</span>, List(<span class="st">"cstring"</span>), <span class="st">"usize"</span>).unwrap
-println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 9</span></code></pre>
+<span class="kw">@main def</span> run(): <span class="ty">Unit</span> =
+  <span class="kw">val</span> libc = Ffi.libc().unwrap
+  <span class="kw">defer</span> libc.close()
+  <span class="kw">val</span> strlen = libc.bind(<span class="st">"strlen"</span>, List(<span class="st">"cstring"</span>), <span class="st">"usize"</span>).unwrap
+  println(strlen(<span class="st">"StOck FFI"</span>).unwrap) <span class="cm">// 9</span></code></pre>
         </section>
 
         <div class="guide-footer-cta">
@@ -1950,9 +1959,11 @@ stock bundle app.st -o my_app</code></pre>
           <div class="info-box" id="defer-overview">
             <h4>Deterministic Cleanup with <code>defer</code></h4>
             <p><code>defer &lt;expr | block&gt;</code> schedules cleanup in LIFO order when exiting the enclosing lexical block — across normal completion, postfix <code>?</code> early-return, <code>return</code>, <code>break</code>, and <code>continue</code>:</p>
-            <pre><code><span class="kw">val</span> f = Fs.open(path, <span class="st">"w"</span>)?
-<span class="kw">defer</span> { <span class="kw">val</span> _ = f.close() }
-<span class="kw">val</span> _ = f.writeLine(<span class="st">"saved safely"</span>)?</code></pre>
+            <pre><code><span class="kw">def</span> save(path: <span class="ty">String</span>): <span class="ty">Result</span>[<span class="ty">Unit</span>, <span class="ty">IoError</span>] =
+  <span class="kw">val</span> f = Fs.open(path, <span class="st">"w"</span>)?
+  <span class="kw">defer</span> { <span class="kw">val</span> _ = f.close() }
+  <span class="kw">val</span> _ = f.writeLine(<span class="st">"saved safely"</span>)?
+  Ok(())</code></pre>
           </div>
         </div>
       </section>
@@ -1972,7 +1983,7 @@ stock bundle app.st -o my_app</code></pre>
 {
   "version": "0.1.6",
   "lexer": {
-    "keywords": ["package", "import", "using", "comptime", "class", "object", "enum", "case", "match", "def", "val", "var", "private", "new", "if", "then", "else", "while", "do", "for", "return", "true", "false", "Nil", "null", "trait", "extends", "with", "override", "type", "yield", "break", "continue", "defer", "extension"],
+    "keywords": ["package", "import", "using", "comptime", "class", "object", "enum", "case", "match", "def", "val", "var", "private", "new", "if", "then", "else", "while", "do", "for", "return", "true", "false", "Nil", "null", "sealed", "trait", "extends", "with", "override", "type", "yield", "break", "continue", "defer", "extension"],
     "operators": ["::", "@", "?", "=>", "<-", "->", "<:", "++", "**", "|>", "~>", "<->", "<+>", "<|>", "+", "-", "*", "/", "%", "+=", "-=", "*=", "/=", "%=", "&", "&=", "|", "|=", "^", "^=", "~", "<<", "<<=", ">>", ">>=", ">>>", ">>>=", "=", "==", "!=", "<", "<=", ">", ">=", "!", "&&", "||"]
   },
   "constructs": [
@@ -1994,8 +2005,8 @@ stock bundle app.st -o my_app</code></pre>
       "topic": "def",
       "aliases": ["fn", "func", "function"],
       "headline": "keyword def — Function & Method Declaration",
-      "summary": "Declares a top-level, member, or nested local function supporting type parameters, type bounds (`[T <: Comparable]`), default arguments, named arguments, and currying.",
-      "syntax": "def clamp[T <: Comparable](x: T, lo: T, hi: T): T =\n\tif x < lo then lo else if x > hi then hi else x\n\ndef greet(name: String, excited: Boolean = false): String =\n\tif excited then s\"Hello, $name!\" else s\"Hello, $name.\""
+      "summary": "Declares a top-level, member, or nested local function supporting type parameters, type bounds (`[T <: Comparable]`), default arguments, named arguments, variadic parameters (`args: T*`), and automatic self-tail-call optimization.",
+      "syntax": "def clamp[T <: Comparable](x: T, lo: T, hi: T): T =\n\tif x < lo then lo else if x > hi then hi else x\n\ndef sumAll(nums: Int*): Int = nums.foldLeft(0)(_ + _)"
     },
     {
       "topic": "@main",
@@ -2012,6 +2023,20 @@ stock bundle app.st -o my_app</code></pre>
       "syntax": "import std.test.*\n\n@test(\"addition commutes\")\ndef testAdd(): Unit =\n\tassertEq(2 + 3, 3 + 2)"
     },
     {
+      "topic": "@tailrec",
+      "aliases": ["tailrec", "tco"],
+      "headline": "annotation @tailrec — Verified Self-Tail-Call Optimization",
+      "summary": "Verifies at compile time that a `def` function or method is self-recursive and that every recursive call appears in strict tail position, guaranteeing constant-stack loop execution.",
+      "syntax": "@tailrec\ndef gcd(a: Int, b: Int): Int =\n\tif b == 0 then a else gcd(b, a % b)"
+    },
+    {
+      "topic": "varargs",
+      "aliases": ["vararg", "spread"],
+      "headline": "syntax T* / xs* — Variadic Parameters & Sequence Spread",
+      "summary": "Declares a trailing variadic parameter (`items: T*`, bound inside the body as `List[T]`) and unpacks any sequence collection into a variadic call or collection constructor via `xs*`.",
+      "syntax": "def joinNonEmpty(sep: String, parts: String*): String =\n\tparts.filter(_.nonEmpty).mkString(sep)\n\nval base = List(\"a\", \"b\")\nval all = joinNonEmpty(\"-\", \"start\", base*, \"end\")"
+    },
+    {
       "topic": "if",
       "aliases": ["then", "else", "if else"],
       "headline": "keyword if / then / else — Conditional Expression",
@@ -2022,7 +2047,7 @@ stock bundle app.st -o my_app</code></pre>
       "topic": "match",
       "aliases": ["case", "pattern", "unapply"],
       "headline": "keyword match / case — Algebraic & Structural Pattern Matching",
-      "summary": "Postfix `expr match` expression supporting exhaustiveness-checked `enum` variants, nested `case class` & tuple destructuring, list patterns (`h :: tail`, `List(a, b)`), `|` alternatives, `if` guards, runtime `: Type` tests, and custom `unapply` extractors.",
+      "summary": "Postfix `expr match` expression supporting compile-time exhaustiveness checking across `enum`, `sealed trait`, `Option`, `Result`, `Boolean`, and nested tuple/`case class` patterns, plus list patterns (`h :: tail`), `|` alternatives, `if` guards, runtime `: Type` tests, and custom `unapply` extractors.",
       "syntax": "res match\n\tcase Ok(value) if value > 0 => s\"positive: $value\"\n\tcase Ok(_) | Err(IoError.NotFound(_)) => \"fallback\"\n\tcase Err(e) => s\"failed: ${e.message}\""
     },
     {
@@ -2043,15 +2068,15 @@ stock bundle app.st -o my_app</code></pre>
       "topic": "class",
       "aliases": ["this", "new"],
       "headline": "keyword class — Object-Oriented Class Declaration",
-      "summary": "Declares a reference class with primary constructor parameters (`val`/`var`/private), fields, methods, auxiliary `def this(...)` constructors, `apply`/`update` indexing sugar, and `extends Trait with ...` mixins.",
-      "syntax": "class Counter(private var count: Int = 0):\n\tdef this() = this(0)\n\tdef inc(step: Int = 1): Int =\n\t\tcount += step\n\t\tcount"
+      "summary": "Declares a reference class with primary constructor parameters (`val`/`var` or constructor-scoped), private/public fields, methods, auxiliary `def this(...)` constructors, `apply`/`update` indexing sugar, and `extends Trait with ...` mixins.",
+      "syntax": "class Counter(initial: Int = 0):\n\tprivate var count: Int = initial\n\tdef this() = this(0)\n\tdef inc(step: Int = 1): Int =\n\t\tcount += step\n\t\tcount"
     },
     {
       "topic": "case class",
       "aliases": ["case_class", "caseclass", "copy"],
       "headline": "keyword case class — Immutable Structural Record",
       "summary": "Declares an immutable value record with public fields, structural `==` equality, structural `Map`/`Set` hashing, `toString`, `.copy(field = newVal)`, and pattern-match destructuring.",
-      "syntax": "case class Point(x: Int, y: Int):\n\tdef moved(dx: Int, dy: Int): Point = copy(x = x + dx, y = y + dy)\n\nval p1 = Point(3, 4)\nval p2 = p1.copy(y = 10)"
+      "syntax": "case class Point(x: Int, y: Int):\n\tdef moved(dx: Int, dy: Int): Point = this.copy(x = x + dx, y = y + dy)\n\nval p1 = Point(3, 4)\nval p2 = p1.copy(y = 10)"
     },
     {
       "topic": "trait",
@@ -2059,6 +2084,13 @@ stock bundle app.st -o my_app</code></pre>
       "headline": "keyword trait / extends / with — Polymorphic Mixin Interface",
       "summary": "Declares a generic or concrete interface supporting abstract methods, default method implementations, and inherited fields; mixed into `class`, `case class`, `enum`, or `object` via `extends T1 with T2`.",
       "syntax": "trait Printable:\n\tdef render: String\n\tdef printOut(): Unit = println(render)\n\ncase class Tag(name: String) extends Printable:\n\tdef render: String = s\"<$name>\""
+    },
+    {
+      "topic": "sealed",
+      "aliases": ["sealed trait", "exhaustive"],
+      "headline": "keyword sealed trait — Closed Exhaustive Trait Hierarchy",
+      "summary": "Restricts all direct subtypes (`case class`, `class`, `case object`, `object`, `enum`, or sub-`sealed trait`) to the same source file and enables compile-time `match` exhaustiveness checking over the entire hierarchy.",
+      "syntax": "sealed trait Expr\ncase class Num(n: Int) extends Expr\ncase class Add(l: Expr, r: Expr) extends Expr\ncase object Zero extends Expr\n\ndef eval(e: Expr): Int = e match\n\tcase Num(n)    => n\n\tcase Add(l, r) => eval(l) + eval(r)\n\tcase Zero      => 0"
     },
     {
       "topic": "enum",
@@ -2079,7 +2111,7 @@ stock bundle app.st -o my_app</code></pre>
       "aliases": ["visibility"],
       "headline": "keyword private — Package & Companion Encapsulation",
       "summary": "Restricts top-level declarations to the declaring `package`, and restricts class/object/enum fields or methods to the declaring type and its same-package companion.",
-      "syntax": "private val secretKey = \"dev-only\"\nclass Box(private val token: String)"
+      "syntax": "private val secretKey = \"dev-only\"\n\nclass Box(initToken: String):\n\tprivate val token: String = initToken"
     },
     {
       "topic": "extension",
@@ -2172,9 +2204,9 @@ stock bundle app.st -o my_app</code></pre>
     {
       "name": "printf",
       "is_method": true,
-      "params": "(fmt: String, args: Any...)",
+      "params": "(fmt: String, args: Any*)",
       "return_type": "Unit",
-      "signature": "def printf(fmt: String, args: Any...): Unit",
+      "signature": "def printf(fmt: String, args: Any*): Unit",
       "doc": "Formats and prints values to standard output."
     },
     {
@@ -2244,41 +2276,41 @@ stock bundle app.st -o my_app</code></pre>
     {
       "name": "List",
       "is_method": true,
-      "params": "(elems: T...)",
+      "params": "(elems: T*)",
       "return_type": "List[T]",
-      "signature": "def List[T](elems: T...): List[T]",
+      "signature": "def List[T](elems: T*): List[T]",
       "doc": "Constructs an immutable linked List[T] from elements."
     },
     {
       "name": "Array",
       "is_method": true,
-      "params": "(elems: T...)",
+      "params": "(elems: T*)",
       "return_type": "Array[T]",
-      "signature": "def Array[T](elems: T...): Array[T]",
+      "signature": "def Array[T](elems: T*): Array[T]",
       "doc": "Constructs a contiguous mutable Array[T] from elements."
     },
     {
       "name": "Map",
       "is_method": true,
-      "params": "(entries: (K, V)...)",
+      "params": "(entries: (K, V)*)",
       "return_type": "Map[K, V]",
-      "signature": "def Map[K, V](entries: (K, V)...): Map[K, V]",
+      "signature": "def Map[K, V](entries: (K, V)*): Map[K, V]",
       "doc": "Constructs an immutable structural hash Map[K, V] from key-value pairs (e.g. Map(\"a\" -> 1))."
     },
     {
       "name": "Set",
       "is_method": true,
-      "params": "(elems: T...)",
+      "params": "(elems: T*)",
       "return_type": "Set[T]",
-      "signature": "def Set[T](elems: T...): Set[T]",
+      "signature": "def Set[T](elems: T*): Set[T]",
       "doc": "Constructs an immutable structural hash Set[T] from elements."
     },
     {
       "name": "Iterator",
       "is_method": true,
-      "params": "(elems: T...)",
+      "params": "(elems: T*)",
       "return_type": "Iterator[T]",
-      "signature": "def Iterator[T](elems: T...): Iterator[T]",
+      "signature": "def Iterator[T](elems: T*): Iterator[T]",
       "doc": "Constructs a lazy streaming Iterator[T] over elements."
     }
   ],
@@ -2309,6 +2341,30 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Int",
           "signature": "def toInt: Int",
           "doc": "Converts numeric value to 64-bit Int."
+        },
+        {
+          "name": "toLong",
+          "is_method": false,
+          "params": "",
+          "return_type": "Long",
+          "signature": "def toLong: Long",
+          "doc": "Converts numeric value to signed 64-bit Long."
+        },
+        {
+          "name": "toByte",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toByte: Int",
+          "doc": "Truncates numeric value to signed 8-bit range (-128..127) as Int."
+        },
+        {
+          "name": "toUInt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toUInt: Int",
+          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
         },
         {
           "name": "toULong",
@@ -2391,6 +2447,30 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Int",
           "signature": "def toInt: Int",
           "doc": "Converts numeric value to 64-bit Int."
+        },
+        {
+          "name": "toLong",
+          "is_method": false,
+          "params": "",
+          "return_type": "Long",
+          "signature": "def toLong: Long",
+          "doc": "Converts numeric value to signed 64-bit Long."
+        },
+        {
+          "name": "toByte",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toByte: Int",
+          "doc": "Truncates numeric value to signed 8-bit range (-128..127) as Int."
+        },
+        {
+          "name": "toUInt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toUInt: Int",
+          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
         },
         {
           "name": "toULong",
@@ -2599,6 +2679,30 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "Converts numeric value to 64-bit Int."
         },
         {
+          "name": "toLong",
+          "is_method": false,
+          "params": "",
+          "return_type": "Long",
+          "signature": "def toLong: Long",
+          "doc": "Converts numeric value to signed 64-bit Long."
+        },
+        {
+          "name": "toByte",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toByte: Int",
+          "doc": "Truncates numeric value to signed 8-bit range (-128..127) as Int."
+        },
+        {
+          "name": "toUInt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toUInt: Int",
+          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
+        },
+        {
           "name": "toULong",
           "is_method": false,
           "params": "",
@@ -2679,6 +2783,30 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Int",
           "signature": "def toInt: Int",
           "doc": "Converts numeric value to 64-bit Int."
+        },
+        {
+          "name": "toLong",
+          "is_method": false,
+          "params": "",
+          "return_type": "Long",
+          "signature": "def toLong: Long",
+          "doc": "Converts numeric value to signed 64-bit Long."
+        },
+        {
+          "name": "toByte",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toByte: Int",
+          "doc": "Truncates numeric value to signed 8-bit range (-128..127) as Int."
+        },
+        {
+          "name": "toUInt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toUInt: Int",
+          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
         },
         {
           "name": "toULong",
@@ -2763,6 +2891,30 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "Converts numeric value to 64-bit Int."
         },
         {
+          "name": "toLong",
+          "is_method": false,
+          "params": "",
+          "return_type": "Long",
+          "signature": "def toLong: Long",
+          "doc": "Converts numeric value to signed 64-bit Long."
+        },
+        {
+          "name": "toByte",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toByte: Int",
+          "doc": "Truncates numeric value to signed 8-bit range (-128..127) as Int."
+        },
+        {
+          "name": "toUInt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toUInt: Int",
+          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
+        },
+        {
           "name": "toULong",
           "is_method": false,
           "params": "",
@@ -2843,6 +2995,30 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Int",
           "signature": "def toInt: Int",
           "doc": "Converts numeric value to 64-bit Int."
+        },
+        {
+          "name": "toLong",
+          "is_method": false,
+          "params": "",
+          "return_type": "Long",
+          "signature": "def toLong: Long",
+          "doc": "Converts numeric value to signed 64-bit Long."
+        },
+        {
+          "name": "toByte",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toByte: Int",
+          "doc": "Truncates numeric value to signed 8-bit range (-128..127) as Int."
+        },
+        {
+          "name": "toUInt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toUInt: Int",
+          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
         },
         {
           "name": "toULong",
@@ -2930,6 +3106,30 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "Converts numeric value to 64-bit Int."
         },
         {
+          "name": "toLong",
+          "is_method": false,
+          "params": "",
+          "return_type": "Long",
+          "signature": "def toLong: Long",
+          "doc": "Converts numeric value to signed 64-bit Long."
+        },
+        {
+          "name": "toByte",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toByte: Int",
+          "doc": "Truncates numeric value to signed 8-bit range (-128..127) as Int."
+        },
+        {
+          "name": "toUInt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toUInt: Int",
+          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
+        },
+        {
           "name": "toULong",
           "is_method": false,
           "params": "",
@@ -3010,6 +3210,30 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Int",
           "signature": "def toInt: Int",
           "doc": "Converts numeric value to 64-bit Int."
+        },
+        {
+          "name": "toLong",
+          "is_method": false,
+          "params": "",
+          "return_type": "Long",
+          "signature": "def toLong: Long",
+          "doc": "Converts numeric value to signed 64-bit Long."
+        },
+        {
+          "name": "toByte",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toByte: Int",
+          "doc": "Truncates numeric value to signed 8-bit range (-128..127) as Int."
+        },
+        {
+          "name": "toUInt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toUInt: Int",
+          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
         },
         {
           "name": "toULong",
@@ -3375,6 +3599,14 @@ stock bundle app.st -o my_app</code></pre>
           "params": "()",
           "return_type": "List[Char]",
           "signature": "def chars(): List[Char]",
+          "doc": "Decodes UTF-8 code points into a List[Char]."
+        },
+        {
+          "name": "toList",
+          "is_method": false,
+          "params": "",
+          "return_type": "List[Char]",
+          "signature": "def toList: List[Char]",
           "doc": "Decodes UTF-8 code points into a List[Char]."
         },
         {
@@ -4678,17 +4910,17 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "printf",
           "is_method": true,
-          "params": "(fmt: String, args: Any...)",
+          "params": "(fmt: String, args: Any*)",
           "return_type": "Unit",
-          "signature": "def printf(fmt: String, args: Any...): Unit",
+          "signature": "def printf(fmt: String, args: Any*): Unit",
           "doc": "Formats values using printf-style specifiers and writes to this stream."
         },
         {
           "name": "format",
           "is_method": true,
-          "params": "(fmt: String, args: Any...)",
+          "params": "(fmt: String, args: Any*)",
           "return_type": "String",
-          "signature": "def format(fmt: String, args: Any...): String",
+          "signature": "def format(fmt: String, args: Any*): String",
           "doc": "Formats values using printf-style specifiers and returns a String."
         },
         {
@@ -4804,17 +5036,17 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "printf",
           "is_method": true,
-          "params": "(fmt: String, args: Any...)",
+          "params": "(fmt: String, args: Any*)",
           "return_type": "Unit",
-          "signature": "def printf(fmt: String, args: Any...): Unit",
+          "signature": "def printf(fmt: String, args: Any*): Unit",
           "doc": "Formats values using printf-style specifiers and writes to this stream."
         },
         {
           "name": "format",
           "is_method": true,
-          "params": "(fmt: String, args: Any...)",
+          "params": "(fmt: String, args: Any*)",
           "return_type": "String",
-          "signature": "def format(fmt: String, args: Any...): String",
+          "signature": "def format(fmt: String, args: Any*): String",
           "doc": "Formats values using printf-style specifiers and returns a String."
         },
         {
@@ -4954,9 +5186,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "printf",
           "is_method": true,
-          "params": "(fmt: String, args: Any...)",
+          "params": "(fmt: String, args: Any*)",
           "return_type": "Unit",
-          "signature": "def printf(fmt: String, args: Any...): Unit",
+          "signature": "def printf(fmt: String, args: Any*): Unit",
           "doc": "Formats and prints values to Console.out."
         },
         {
@@ -5607,9 +5839,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "join",
           "is_method": true,
-          "params": "(parts: String...)",
+          "params": "(parts: String*)",
           "return_type": "String",
-          "signature": "def join(parts: String...): String",
+          "signature": "def join(parts: String*): String",
           "doc": "Joins path segments using normalized separators."
         },
         {
@@ -5717,9 +5949,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any...)",
+          "params": "(elems: Any*)",
           "return_type": "Any",
-          "signature": "def of(elems: T...): Collection[T]",
+          "signature": "def of(elems: T*): Collection[T]",
           "doc": "Creates a collection containing the given elements."
         },
         {
@@ -6108,9 +6340,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any...)",
+          "params": "(elems: Any*)",
           "return_type": "Any",
-          "signature": "def of(elems: T...): Collection[T]",
+          "signature": "def of(elems: T*): Collection[T]",
           "doc": "Creates a collection containing the given elements."
         },
         {
@@ -6499,9 +6731,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any...)",
+          "params": "(elems: Any*)",
           "return_type": "Any",
-          "signature": "def of(elems: T...): Collection[T]",
+          "signature": "def of(elems: T*): Collection[T]",
           "doc": "Creates a collection containing the given elements."
         },
         {
@@ -6939,9 +7171,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any...)",
+          "params": "(elems: Any*)",
           "return_type": "Any",
-          "signature": "def of(elems: T...): Collection[T]",
+          "signature": "def of(elems: T*): Collection[T]",
           "doc": "Creates a collection containing the given elements."
         },
         {
@@ -7146,9 +7378,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any...)",
+          "params": "(elems: Any*)",
           "return_type": "Any",
-          "signature": "def of(elems: T...): Collection[T]",
+          "signature": "def of(elems: T*): Collection[T]",
           "doc": "Creates a collection containing the given elements."
         },
         {
@@ -7289,9 +7521,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any...)",
+          "params": "(elems: Any*)",
           "return_type": "Any",
-          "signature": "def of(elems: T...): Collection[T]",
+          "signature": "def of(elems: T*): Collection[T]",
           "doc": "Creates a collection containing the given elements."
         },
         {
@@ -7456,9 +7688,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any...)",
+          "params": "(elems: Any*)",
           "return_type": "Any",
-          "signature": "def of(elems: T...): Collection[T]",
+          "signature": "def of(elems: T*): Collection[T]",
           "doc": "Creates a collection containing the given elements."
         },
         {
@@ -7664,9 +7896,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any...)",
+          "params": "(elems: Any*)",
           "return_type": "Any",
-          "signature": "def of(elems: T...): Collection[T]",
+          "signature": "def of(elems: T*): Collection[T]",
           "doc": "Creates a collection containing the given elements."
         },
         {
@@ -7823,9 +8055,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: T...)",
+          "params": "(elems: T*)",
           "return_type": "Iterator[T]",
-          "signature": "def of[T](elems: T...): Iterator[T]",
+          "signature": "def of[T](elems: T*): Iterator[T]",
           "doc": "Creates a lazy Iterator[T] over the given elements."
         },
         {
@@ -8588,6 +8820,14 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "Decodes UTF-8 code points into a List[Char]."
         },
         {
+          "name": "toList",
+          "is_method": false,
+          "params": "",
+          "return_type": "List[Char]",
+          "signature": "def toList: List[Char]",
+          "doc": "Decodes UTF-8 code points into a List[Char]."
+        },
+        {
           "name": "bytes",
           "is_method": true,
           "params": "()",
@@ -8792,9 +9032,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "of",
           "is_method": true,
-          "params": "(bytes: Int...)",
+          "params": "(bytes: Int*)",
           "return_type": "Bytes",
-          "signature": "def of(bytes: Int...): Bytes",
+          "signature": "def of(bytes: Int*): Bytes",
           "doc": "Constructs a Bytes buffer from integer byte values (0..255)."
         },
         {
@@ -9145,9 +9385,9 @@ stock bundle app.st -o my_app</code></pre>
           "name": "groups",
           "is_method": false,
           "params": "",
-          "return_type": "List[Option[String]]",
-          "signature": "val groups: List[Option[String]]",
-          "doc": "Captured sub-groups ($1..$N) as Option[String] values."
+          "return_type": "List[String]",
+          "signature": "val groups: List[String]",
+          "doc": "Captured sub-groups ($1..$N) as a List[String]."
         },
         {
           "name": "group",
@@ -9553,6 +9793,30 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Int",
           "signature": "def toInt: Int",
           "doc": "Converts numeric value to 64-bit Int."
+        },
+        {
+          "name": "toLong",
+          "is_method": false,
+          "params": "",
+          "return_type": "Long",
+          "signature": "def toLong: Long",
+          "doc": "Converts numeric value to signed 64-bit Long."
+        },
+        {
+          "name": "toByte",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toByte: Int",
+          "doc": "Truncates numeric value to signed 8-bit range (-128..127) as Int."
+        },
+        {
+          "name": "toUInt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toUInt: Int",
+          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
         },
         {
           "name": "toULong",
@@ -11344,17 +11608,17 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "arr",
           "is_method": true,
-          "params": "(items: Any...)",
+          "params": "(items: Any*)",
           "return_type": "Json",
-          "signature": "def arr(items: Any...): Json",
+          "signature": "def arr(items: Any*): Json",
           "doc": "Variadic JSON array constructor converting arguments to Json."
         },
         {
           "name": "obj",
           "is_method": true,
-          "params": "(entries: (String, Any)...)",
+          "params": "(entries: (String, Any)*)",
           "return_type": "Json",
-          "signature": "def obj(entries: (String, Any)...): Json",
+          "signature": "def obj(entries: (String, Any)*): Json",
           "doc": "Variadic JSON object constructor from \"key\" -> value pairs."
         },
         {
@@ -13315,9 +13579,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "call",
           "is_method": true,
-          "params": "(args: Any...)",
+          "params": "(args: Any*)",
           "return_type": "Result[Any, String]",
-          "signature": "def call(args: Any...): Result[Any, String]",
+          "signature": "def call(args: Any*): Result[Any, String]",
           "doc": "Invokes the bound C function using the host C ABI."
         },
         {
@@ -14117,9 +14381,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: T...)",
+          "params": "(elems: T*)",
           "return_type": "Iterator[T]",
-          "signature": "def of[T](elems: T...): Iterator[T]",
+          "signature": "def of[T](elems: T*): Iterator[T]",
           "doc": "Creates a lazy Iterator[T] over the given elements."
         },
         {
@@ -14468,9 +14732,9 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any...)",
+          "params": "(elems: Any*)",
           "return_type": "Any",
-          "signature": "def of(elems: T...): Collection[T]",
+          "signature": "def of(elems: T*): Collection[T]",
           "doc": "Creates a collection containing the given elements."
         },
         {
@@ -14635,6 +14899,30 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "Converts numeric value to 64-bit Int."
         },
         {
+          "name": "toLong",
+          "is_method": false,
+          "params": "",
+          "return_type": "Long",
+          "signature": "def toLong: Long",
+          "doc": "Converts numeric value to signed 64-bit Long."
+        },
+        {
+          "name": "toByte",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toByte: Int",
+          "doc": "Truncates numeric value to signed 8-bit range (-128..127) as Int."
+        },
+        {
+          "name": "toUInt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toUInt: Int",
+          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
+        },
+        {
           "name": "toULong",
           "is_method": false,
           "params": "",
@@ -14719,6 +15007,30 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Int",
           "signature": "def toInt: Int",
           "doc": "Converts numeric value to 64-bit Int."
+        },
+        {
+          "name": "toLong",
+          "is_method": false,
+          "params": "",
+          "return_type": "Long",
+          "signature": "def toLong: Long",
+          "doc": "Converts numeric value to signed 64-bit Long."
+        },
+        {
+          "name": "toByte",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toByte: Int",
+          "doc": "Truncates numeric value to signed 8-bit range (-128..127) as Int."
+        },
+        {
+          "name": "toUInt",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def toUInt: Int",
+          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
         },
         {
           "name": "toULong",

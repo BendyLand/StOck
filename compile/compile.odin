@@ -3,7 +3,6 @@ package compile
 import "core:fmt"
 import "core:mem"
 import "core:slice"
-import "core:strconv"
 import "core:strings"
 
 import "../ast"
