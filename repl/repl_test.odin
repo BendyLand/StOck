@@ -433,3 +433,273 @@ test_compiler_docs_json_dump_validity_and_completeness :: proc(t: ^testing.T) {
 	symbols, ok_sy := root["symbols"].(json.Array)
 	testing.expect(t, ok_sy && len(symbols) >= 65, "expected complete stdlib symbol directory in JSON")
 }
+
+@(test)
+test_repl_smart_auto_indent_and_continuation :: proc(t: ^testing.T) {
+	// 1. Block openers, quotes before `//` trailing comments, nested `if`/`else`, and `return` auto-dedent
+	l1 := `def classify(x: Int, tag: String = "a // b"): String = // header comment`
+	testing.expect(t, needs_more_input(l1, l1, 1), "expected block opener before trailing comment to continue")
+	testing.expect_value(t, compute_next_line_indent(l1), "    ")
+
+	c2 := fmt.tprintf("%s\n    if x > 0 then", l1)
+	testing.expect_value(t, compute_next_line_indent(c2), "        ")
+
+	c3 := fmt.tprintf("%s\n        return \"pos\"", c2)
+	opts_after_ret := compute_continuation_read_options(c3)
+	testing.expect_value(t, opts_after_ret.initial_indent, "    ")
+
+	// 2. Live `else` auto-dedent (on Space and on Enter, without misfiring on `elsewhere`)
+	if_chunk := "if x > 0 then\n    \"pos\""
+	if_opts := compute_continuation_read_options(if_chunk)
+	testing.expect_value(t, if_opts.initial_indent, "    ")
+	testing.expect(t, if_opts.allow_else_dedent, "expected allow_else_dedent after then-branch body")
+
+	ed: LineEditor
+	init_line_editor(&ed, "")
+	defer destroy_line_editor(&ed)
+
+	// `    else` + Enter -> snaps to `else`
+	editor_prepare_line(&ed, if_opts)
+	for ch in transmute([]u8)string("else") {
+		buf1 := [1]u8{ch}
+		editor_insert_char_with_smart_dedent(&ed, buf1[:])
+	}
+	testing.expect_value(t, editor_line(&ed), "    else")
+	testing.expect(t, editor_apply_enter_smart_dedent(&ed), "expected Enter on '    else' to dedent")
+	testing.expect_value(t, editor_line(&ed), "else")
+
+	// `    elsewhere ` -> must NOT dedent!
+	editor_prepare_line(&ed, if_opts)
+	for ch in transmute([]u8)string("elsewhere ") {
+		buf1 := [1]u8{ch}
+		editor_insert_char_with_smart_dedent(&ed, buf1[:])
+	}
+	testing.expect_value(t, editor_line(&ed), "    elsewhere ")
+
+	// `    else ` -> snaps immediately on Space so `else if ...` lands at outer indent
+	editor_prepare_line(&ed, if_opts)
+	for ch in transmute([]u8)string("else ") {
+		buf1 := [1]u8{ch}
+		editor_insert_char_with_smart_dedent(&ed, buf1[:])
+	}
+	testing.expect_value(t, editor_line(&ed), "else ")
+
+	// 3. Live `case` auto-dedent inside `match` arms
+	match_chunk := "x match\n    case 1 =>\n        println(\"one\")"
+	m_opts := compute_continuation_read_options(match_chunk)
+	testing.expect_value(t, m_opts.initial_indent, "        ")
+	testing.expect(t, m_opts.allow_case_dedent, "expected allow_case_dedent inside case arm body")
+	editor_prepare_line(&ed, m_opts)
+	for ch in transmute([]u8)string("case ") {
+		buf1 := [1]u8{ch}
+		editor_insert_char_with_smart_dedent(&ed, buf1[:])
+	}
+	testing.expect_value(t, editor_line(&ed), "    case ")
+
+	// 4. Multi-line `for` / `yield` auto-dedent
+	for_chunk := "for\n    a <- 1 to 2\n    b <- 1 to 2"
+	testing.expect(t, needs_more_input("for", "for", 1), "expected bare 'for' line to continue")
+	f_opts := compute_continuation_read_options(for_chunk)
+	testing.expect_value(t, f_opts.initial_indent, "    ")
+	testing.expect(t, f_opts.allow_yield_dedent, "expected allow_yield_dedent inside multi-line for clauses")
+	editor_prepare_line(&ed, f_opts)
+	for ch in transmute([]u8)string("yield ") {
+		buf1 := [1]u8{ch}
+		editor_insert_char_with_smart_dedent(&ed, buf1[:])
+	}
+	testing.expect_value(t, editor_line(&ed), "yield ")
+
+	// 5. Multi-line delimiters: closing `)` snaps to opener indent, and `): Int =` indents body to 4 (not 8!)
+	p_chunk := "def add(\n    a: Int,\n    b: Int"
+	p_opts := compute_continuation_read_options(p_chunk)
+	testing.expect_value(t, p_opts.initial_indent, "    ")
+	testing.expect_value(t, p_opts.paren_dedent_cols, 0)
+	editor_prepare_line(&ed, p_opts)
+	rparen := [1]u8{')'}
+	editor_insert_char_with_smart_dedent(&ed, rparen[:])
+	testing.expect_value(t, editor_line(&ed), ")")
+
+	p_closed_opener := "def add(\n    a: Int,\n    b: Int): Int ="
+	testing.expect_value(t, compute_next_line_indent(p_closed_opener), "    ")
+
+	// Top-level multi-line delimiter expression evaluates immediately once closed at col 0
+	list_closed := "val xs = List(\n    1,\n    2\n)"
+	testing.expect(t, !needs_more_input(list_closed, ")", 4), "expected closed top-level List(...) to submit without extra blank line")
+
+	// 6. Trailing dot/operator continuations, tab-style preservation & raw triple-quoted strings
+	testing.expect(t, needs_more_input("List(1, 2, 3).", "List(1, 2, 3).", 1), "expected trailing '.' to continue")
+	testing.expect_value(t, compute_next_line_indent("List(1, 2, 3)."), "    ")
+	testing.expect(t, needs_more_input("10 |>", "10 |>", 1), "expected trailing '|>' to continue")
+	testing.expect(t, needs_more_input("@main", "@main", 1), "expected standalone '@main' annotation to continue")
+
+	tab_chunk := "enum Color:\n\tcase Red"
+	tab_opts := compute_continuation_read_options(tab_chunk)
+	testing.expect_value(t, tab_opts.indent_unit, "\t")
+	testing.expect_value(t, tab_opts.initial_indent, "\t")
+
+	raw_str_chunk := "val s = \"\"\"\nhello"
+	testing.expect(t, needs_more_input(raw_str_chunk, "hello", 2), "expected unclosed triple string to continue")
+	testing.expect_value(t, compute_next_line_indent(raw_str_chunk), "")
+}
+
+@(test)
+test_line_editor_soft_tabs_ghost_paste_and_highlighting :: proc(t: ^testing.T) {
+	ed: LineEditor
+	init_line_editor(&ed, "")
+	defer destroy_line_editor(&ed)
+
+	// 1. Soft-tab Backspace, Tab indent snapping, and Shift+Tab dedent
+	editor_insert_str(&ed, "        ")
+	testing.expect(t, editor_backspace(&ed), "expected soft-tab backspace 8 -> 4")
+	testing.expect_value(t, editor_line(&ed), "    ")
+	testing.expect(t, editor_backspace(&ed), "expected soft-tab backspace 4 -> 0")
+	testing.expect_value(t, editor_line(&ed), "")
+
+	editor_insert_str(&ed, "  ")
+	tab_changed, _ := editor_apply_tab_completion(&ed, false, context.temp_allocator)
+	testing.expect(t, tab_changed, "expected Tab in leading spaces to snap 2 -> 4")
+	testing.expect_value(t, editor_line(&ed), "    ")
+	editor_insert_str(&ed, "    println(x)")
+	testing.expect(t, editor_dedent_line(&ed), "expected Shift+Tab dedent 8 -> 4 preserving suffix")
+	testing.expect_value(t, editor_line(&ed), "    println(x)")
+
+	// 2. Inline history ghost autosuggestions (word-by-word & full accept)
+	editor_add_history(&ed, "val scores = List(72, 88, 95)")
+	editor_reset_line(&ed)
+	editor_insert_str(&ed, "    ")
+	testing.expect_value(t, editor_find_autosuggestion(&ed), "") // no ghost text on pure whitespace!
+
+	editor_reset_line(&ed)
+	editor_insert_str(&ed, "val sco")
+	testing.expect_value(t, editor_find_autosuggestion(&ed), "res = List(72, 88, 95)")
+	testing.expect(t, editor_accept_autosuggestion(&ed, true), "expected word-only ghost accept")
+	testing.expect_value(t, editor_line(&ed), "val scores")
+	testing.expect(t, editor_accept_autosuggestion(&ed, false), "expected full ghost accept")
+	testing.expect_value(t, editor_line(&ed), "val scores = List(72, 88, 95)")
+
+	// 3. Bracketed paste (suppresses staircase double-indent and preserves blank lines in multi-line paste)
+	opts := default_line_read_options(true)
+	opts.initial_indent = "    "
+	editor_prepare_line(&ed, opts)
+	submit1 := editor_ingest_bracketed_paste(&ed, "    val single = 1")
+	testing.expect(t, !submit1, "expected single-line paste without newline not to auto-submit")
+	testing.expect_value(t, editor_line(&ed), "    val single = 1")
+
+	editor_reset_line(&ed)
+	multi_paste := "enum Shape:\r\n\tcase Circle(r: Double)\r\n\r\n\tdef isRound: Boolean = true\r\n"
+	submit2 := editor_ingest_bracketed_paste(&ed, multi_paste)
+	testing.expect(t, submit2, "expected multi-line paste to submit first line and queue rest")
+	testing.expect_value(t, editor_line(&ed), "enum Shape:")
+	p1, ok1 := editor_pop_pending_paste_line(&ed, context.temp_allocator)
+	p2, ok2 := editor_pop_pending_paste_line(&ed, context.temp_allocator)
+	p3, ok3 := editor_pop_pending_paste_line(&ed, context.temp_allocator)
+	_, ok4 := editor_pop_pending_paste_line(&ed, context.temp_allocator)
+	testing.expect(t, ok1 && p1 == "\tcase Circle(r: Double)", "expected queued line 1 with tab intact")
+	testing.expect(t, ok2 && p2 == "", "expected queued blank line preserved")
+	testing.expect(t, ok3 && p3 == "\tdef isRound: Boolean = true", "expected queued line 3")
+	testing.expect(t, !ok4, "expected paste queue empty after trailing newline stripped")
+
+	// 4. Matching bracket finder & syntax highlighting column width invariance
+	sample_line := `val ok = foo("ignore ) here", (1 + 2)) // ) in comment`
+	ma, mb, epos := find_matching_delimiter(sample_line, 37, true) // cursor on outer ')'
+	testing.expect_value(t, ma, 12)
+	testing.expect_value(t, mb, 37)
+	testing.expect_value(t, epos, -1)
+
+	_, _, bad_pos := find_matching_delimiter("1 + 2)", 6, true)
+	testing.expect_value(t, bad_pos, 5)
+
+	hb := strings.builder_make(context.temp_allocator)
+	write_syntax_highlighted_line(&hb, sample_line, ma, mb, epos)
+	highlighted := strings.to_string(hb)
+	testing.expect(t, strings.contains(highlighted, "\x1b["), "expected ANSI color escapes in highlighted output")
+	testing.expect_value(t, display_col_width(highlighted), display_col_width(sample_line))
+}
+
+@(test)
+test_repl_pattern_destructuring_rebind_and_qol_commands :: proc(t: ^testing.T) {
+	tdir, _ := os.temp_dir(context.temp_allocator)
+	saved_st := fmt.tprintf("%s/stock_repl_saved_%d.st", tdir, os.get_pid())
+	reload_st := fmt.tprintf("%s/stock_repl_reload_%d.st", tdir, os.get_pid())
+	defer _ = os.remove(saved_st)
+	defer _ = os.remove(reload_st)
+
+	_ = os.write_entire_file(reload_st, transmute([]u8)string("def versionNum(): Int = 1\n"))
+
+	script := fmt.tprintf(
+`val (a, b) = (10, "stock")
+val (a, b) = (b, a)
+val h :: tail = List(7, 8, 9)
+val x = "hello"
+val x = x.length + 1
+:paste
+case class Pair(left: Int, right: Int):
+	def sum: Int = left + right
+
+object Pair:
+	def unit: Pair = Pair(1, 1)
+
+val p = Pair.unit
+val pSum = p.sum
+:end
+:vars pSum
+:decls Pair
+:fmt Pair
+:fmt def messy(n:Int):Int={{n+1}}
+:time (1 to 100).foldLeft(0, _ + _)
+:save %s
+:undef pSum
+:vars pSum
+:reset
+:load %s
+Pair.unit.sum + x
+:load %s
+versionNum()
+:quit
+`, saved_st, saved_st, reload_st)
+
+	out := run_scripted_repl(script, context.temp_allocator)
+
+	// 1. Pattern destructuring + swap + list cons + type-changing val rebinding
+	testing.expectf(t, strings.contains(out, "a: Int = 10") && strings.contains(out, "b: String = \"stock\""), "expected tuple destructuring bindings, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "a: String = \"stock\"") && strings.contains(out, "b: Int = 10"), "expected swapped destructuring bindings, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "h: Int = 7") && strings.contains(out, "tail: List[Int] = List(8, 9)"), "expected cons destructuring bindings, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "x: String = \"hello\"") && strings.contains(out, "x: Int = 6"), "expected type-changing val x = x.length + 1, got:\n%s", out)
+
+	// 2. `:paste` multi-declaration with blank lines + multi-val persistence
+	testing.expectf(t, strings.contains(out, "defined case class Pair") && strings.contains(out, "defined object Pair"), "expected :paste companion declarations, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "p: Pair = Pair(1, 1)") && strings.contains(out, "pSum: Int = 2"), "expected :paste val bindings to persist, got:\n%s", out)
+
+	// 3. `:vars <filter>` with live values, `:decls <filter>` with clean headers, `:fmt`, `:time`, `:save`, `:undef`
+	testing.expectf(t, strings.contains(out, "val pSum: Int = 2"), "expected :vars pSum to display live value '= 2', got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "case class Pair(left: Int, right: Int)") && !strings.contains(out, "type:Pair"), "expected clean header in :decls Pair, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "def messy(n: Int): Int ="), "expected :fmt to canonically format inline code, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "5050") && strings.contains(out, "Elapsed:"), "expected :time result 5050 and Elapsed line, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "saved session to "), "expected :save confirmation, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "undefined pSum") && strings.contains(out, "(no matching bindings)"), "expected :undef pSum to remove binding, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "Int = 8"), "expected reloaded :save file to evaluate Pair.unit.sum + x == 8, got:\n%s", out)
+	testing.expectf(t, strings.contains(out, "Int = 1"), "expected initial versionNum() == 1, got:\n%s", out)
+
+	// 4. Verify `:reload` (`:r`) picks up file edits on disk + continuation-line local param Tab completion
+	sess: ReplSession
+	init_session(&sess, true)
+	defer destroy_session(&sess)
+	_ = eval_chunk(&sess, fmt.tprintf(":load %s", reload_st))
+	_ = eval_chunk(&sess, "versionNum()")
+	_ = os.write_entire_file(reload_st, transmute([]u8)string("def versionNum(): Int = 99\n"))
+	_ = eval_chunk(&sess, ":r")
+	_ = eval_chunk(&sess, "versionNum()")
+	reload_out := strings.to_string(sess.out_builder)
+	testing.expectf(t, strings.contains(reload_out, "Int = 1") && strings.contains(reload_out, "Int = 99"), "expected :r to reload updated file on disk, got:\n%s", reload_out)
+
+	_ = eval_chunk(&sess, "case class Wallet(balanceCents: Int)")
+	sess.pending_chunk = "def readWallet(wParam: Wallet): Int ="
+	_, dot_cands := compute_repl_completions(session_state_snapshot(&sess), "    wParam.bal", len("    wParam.bal"), context.temp_allocator)
+	testing.expect(t, len(dot_cands) == 1 && dot_cands[0].insert_text == "balanceCents", "expected dot completion on local param inside space-indented pending_chunk")
+	_, scope_cands := compute_repl_completions(session_state_snapshot(&sess), "    wPa", len("    wPa"), context.temp_allocator)
+	found_param := false
+	for c in scope_cands {
+		if c.insert_text == "wParam" do found_param = true
+	}
+	testing.expect(t, found_param, "expected scope completion of local param inside space-indented pending_chunk")
+}

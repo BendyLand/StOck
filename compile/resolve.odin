@@ -1049,6 +1049,17 @@ owner_find_method :: proc(c: ^StCompiler, fs: ^FuncScope, name: string) -> (ast.
 	return ast.StMethodDecl{}, "", false
 }
 
+find_method_and_owner_on_object :: proc(c: ^StCompiler, qobj: string, method_name: string) -> (ast.StMethodDecl, DeclSiteInfo, string, bool) {
+	if obj, ok := c.objects[qobj]; ok {
+		site := c.decl_sites[qobj]
+		for m in obj.Methods {
+			if m.Name == method_name do return m, site, qobj, true
+		}
+		return find_method_in_traits_with_owner(c, site.pkg_id, site.file_imports, obj.Extends, method_name)
+	}
+	return ast.StMethodDecl{}, DeclSiteInfo{}, "", false
+}
+
 find_method_and_owner_on_qtype :: proc(c: ^StCompiler, qtype: string, method_name: string) -> (ast.StMethodDecl, DeclSiteInfo, string, bool) {
 	if cls, ok := c.classes[qtype]; ok {
 		site := c.decl_sites[qtype]

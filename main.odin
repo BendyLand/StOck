@@ -350,18 +350,19 @@ main :: proc() {
 
 	case .Repl:
 		ReplJob :: struct {
-			lib_paths: []string,
-			code:      ^int,
+			lib_paths:     []string,
+			preload_files: []string,
+			code:          ^int,
 		}
 		code := 0
-		vm.run_on_large_stack(ReplJob{lib_paths = cli.lib_paths[:], code = &code}, proc(job: ReplJob) {
+		vm.run_on_large_stack(ReplJob{lib_paths = cli.lib_paths[:], preload_files = cli.targets[:], code = &code}, proc(job: ReplJob) {
 			if len(job.lib_paths) > 0 {
 				compile.set_extra_lib_paths(job.lib_paths)
 			}
 			defer if len(job.lib_paths) > 0 {
 				compile.clear_extra_lib_paths()
 			}
-			job.code^ = repl.run_interactive_repl()
+			job.code^ = repl.run_interactive_repl(job.preload_files)
 		})
 		if code != 0 {
 			os.exit(code)

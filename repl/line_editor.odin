@@ -31,6 +31,8 @@ ReplCompleteProc :: #type proc(
 
 LineReadStatus :: enum {
 	Line,
+	LineForceContinue,
+	PastedLine,
 	Interrupt,
 	Eof,
 }
@@ -39,7 +41,10 @@ KeyAction :: enum {
 	None,
 	Char,
 	Enter,
+	ForceContinueEnter,
 	Tab,
+	BackTab,
+	PasteStart,
 	Backspace,
 	Delete,
 	Left,
@@ -63,30 +68,65 @@ KeyAction :: enum {
 	EofOrDelete,
 }
 
+LineReadOptions :: struct {
+	is_continuation:    bool,
+	disable_auto_edit:  bool,
+	initial_indent:     string,
+	indent_unit:        string,
+	paren_dedent_cols:  int,
+	brack_dedent_cols:  int,
+	brace_dedent_cols:  int,
+	allow_else_dedent:  bool,
+	allow_case_dedent:  bool,
+	allow_yield_dedent: bool,
+}
+
+default_line_read_options :: proc(is_continuation: bool = false) -> LineReadOptions {
+	return LineReadOptions{
+		is_continuation   = is_continuation,
+		indent_unit       = "    ",
+		paren_dedent_cols = -1,
+		brack_dedent_cols = -1,
+		brace_dedent_cols = -1,
+	}
+}
+
 LineEditor :: struct {
-	buf:               [dynamic]u8,
-	cursor:            int,
-	history:           [dynamic]string,
-	history_idx:       int,
-	saved_draft:       string,
-	has_saved_draft:   bool,
-	history_path:      string,
-	last_was_tab:      bool,
-	use_color:         bool,
-	complete_fn:       ReplCompleteProc,
-	complete_ctx:      rawptr,
+	buf:                 [dynamic]u8,
+	cursor:              int,
+	history:             [dynamic]string,
+	history_idx:         int,
+	saved_draft:         string,
+	has_saved_draft:     bool,
+	history_path:        string,
+	last_was_tab:        bool,
+	auto_indented:       bool,
+	cur_opts:            LineReadOptions,
+	pending_paste_lines: [dynamic]string,
+	use_color:           bool,
+	complete_fn:         ReplCompleteProc,
+	complete_ctx:        rawptr,
 }
 
 init_line_editor :: proc(ed: ^LineEditor, history_path: string = "") {
 	ed^ = LineEditor {
-		buf          = make([dynamic]u8, 0, 256),
-		history      = make([dynamic]string, 0, 64),
-		history_idx  = 0,
-		use_color    = term_colors_enabled(),
+		buf                 = make([dynamic]u8, 0, 256),
+		history             = make([dynamic]string, 0, 64),
+		pending_paste_lines = make([dynamic]string, 0, 16),
+		history_idx         = 0,
+		cur_opts            = default_line_read_options(false),
+		use_color           = term_colors_enabled(),
 	}
 	if len(history_path) > 0 {
 		ed.history_path = strings.clone(history_path)
 	}
+}
+
+editor_clear_pending_paste :: proc(ed: ^LineEditor) {
+	for s in ed.pending_paste_lines {
+		delete(s)
+	}
+	clear(&ed.pending_paste_lines)
 }
 
 destroy_line_editor :: proc(ed: ^LineEditor) {
@@ -95,6 +135,8 @@ destroy_line_editor :: proc(ed: ^LineEditor) {
 		delete(h)
 	}
 	delete(ed.history)
+	editor_clear_pending_paste(ed)
+	delete(ed.pending_paste_lines)
 	if ed.has_saved_draft {
 		delete(ed.saved_draft)
 		ed.saved_draft = ""
@@ -251,7 +293,67 @@ editor_reset_line :: proc(ed: ^LineEditor) {
 	ed.cursor = 0
 	ed.history_idx = len(ed.history)
 	ed.last_was_tab = false
+	ed.auto_indented = false
+	ed.cur_opts = default_line_read_options(false)
 	editor_clear_draft(ed)
+}
+
+editor_prepare_line :: proc(ed: ^LineEditor, opts: LineReadOptions) {
+	editor_reset_line(ed)
+	ed.cur_opts = opts
+	if len(ed.cur_opts.indent_unit) == 0 {
+		ed.cur_opts.indent_unit = "    "
+	}
+	if !opts.disable_auto_edit && len(opts.initial_indent) > 0 {
+		editor_insert_str(ed, opts.initial_indent)
+		ed.auto_indented = true
+	}
+}
+
+leading_ws_info :: proc(s: string) -> (cols: int, byte_len: int) {
+	for i := 0; i < len(s); i += 1 {
+		if s[i] == ' ' {
+			cols += 1
+			byte_len += 1
+		} else if s[i] == '\t' {
+			cols += 4
+			byte_len += 1
+		} else {
+			break
+		}
+	}
+	return cols, byte_len
+}
+
+make_ws_indent :: proc(cols: int, indent_unit: string, alloc: mem.Allocator) -> string {
+	if cols <= 0 {
+		return ""
+	}
+	if indent_unit == "\t" {
+		tabs := cols / 4
+		rem := cols % 4
+		b := strings.builder_make(alloc)
+		for _ in 0 ..< tabs {
+			strings.write_byte(&b, '\t')
+		}
+		for _ in 0 ..< rem {
+			strings.write_byte(&b, ' ')
+		}
+		return strings.to_string(b)
+	}
+	return strings.repeat(" ", cols, alloc)
+}
+
+replace_leading_indent_cols :: proc(ed: ^LineEditor, target_cols: int) {
+	_, ws_bytes := leading_ws_info(editor_line(ed))
+	new_ws := make_ws_indent(max(0, target_cols), ed.cur_opts.indent_unit, context.temp_allocator)
+	old_cursor := ed.cursor
+	tail_offset := max(0, old_cursor - ws_bytes)
+	editor_delete_range(ed, 0, ws_bytes)
+	ed.cursor = 0
+	editor_insert_str(ed, new_ws)
+	ed.cursor = min(len(new_ws) + tail_offset, len(ed.buf))
+	ed.auto_indented = false
 }
 
 prev_utf8_boundary :: proc(buf: []u8, pos: int) -> int {
@@ -366,9 +468,100 @@ editor_backspace :: proc(ed: ^LineEditor) -> bool {
 	if ed.cursor <= 0 {
 		return false
 	}
+	// Soft-tab Backspace: when cursor sits inside pure leading spaces, snap back to the previous 4-col stop
+	all_leading_spaces := true
+	for i := 0; i < ed.cursor; i += 1 {
+		if ed.buf[i] != ' ' {
+			all_leading_spaces = false
+			break
+		}
+	}
+	if all_leading_spaces {
+		rem := ed.cursor % 4
+		if rem == 0 {
+			rem = 4
+		}
+		editor_delete_range(ed, ed.cursor - rem, ed.cursor)
+		ed.auto_indented = false
+		return true
+	}
+	if is_only_leading_whitespace(ed.buf[:], ed.cursor) {
+		ed.auto_indented = false
+	}
 	prev := prev_utf8_boundary(ed.buf[:], ed.cursor)
 	editor_delete_range(ed, prev, ed.cursor)
 	return true
+}
+
+// Dedents the current line by one 4-column tab stop (`Shift+Tab`).
+editor_dedent_line :: proc(ed: ^LineEditor) -> bool {
+	if len(ed.buf) == 0 {
+		return false
+	}
+	if ed.buf[0] == '\t' {
+		editor_delete_range(ed, 0, 1)
+		ed.auto_indented = false
+		return true
+	}
+	sp := 0
+	for sp < len(ed.buf) && ed.buf[sp] == ' ' {
+		sp += 1
+	}
+	if sp == 0 {
+		return false
+	}
+	rem := sp % 4
+	if rem == 0 {
+		rem = 4
+	}
+	editor_delete_range(ed, 0, rem)
+	ed.auto_indented = false
+	return true
+}
+
+// Inserts character bytes while applying live auto-dedent for closing delimiters and branch keywords.
+editor_insert_char_with_smart_dedent :: proc(ed: ^LineEditor, data: []u8) {
+	if len(data) == 1 && ed.auto_indented && !ed.cur_opts.disable_auto_edit && ed.cursor == len(ed.buf) {
+		ch := data[0]
+		cur_cols, ws_bytes := leading_ws_info(editor_line(ed))
+		if ws_bytes == len(ed.buf) && (ch == ')' || ch == ']' || ch == '}') {
+			target := -1
+			switch ch {
+			case ')': target = ed.cur_opts.paren_dedent_cols
+			case ']': target = ed.cur_opts.brack_dedent_cols
+			case '}': target = ed.cur_opts.brace_dedent_cols
+			}
+			if target >= 0 && target < cur_cols {
+				replace_leading_indent_cols(ed, target)
+			}
+		} else if ch == ' ' && cur_cols >= 4 && ws_bytes < len(ed.buf) {
+			word := editor_line(ed)[ws_bytes:]
+			if (word == "else" && ed.cur_opts.allow_else_dedent) ||
+			   (word == "case" && ed.cur_opts.allow_case_dedent) ||
+			   (word == "yield" && ed.cur_opts.allow_yield_dedent) {
+				replace_leading_indent_cols(ed, cur_cols - 4)
+			}
+		}
+	}
+	editor_insert_bytes(ed, data)
+}
+
+// Auto-dedents standalone `else` or `yield` lines right when `<Enter>` is pressed.
+editor_apply_enter_smart_dedent :: proc(ed: ^LineEditor) -> bool {
+	if !ed.auto_indented || ed.cur_opts.disable_auto_edit {
+		return false
+	}
+	cur_cols, ws_bytes := leading_ws_info(editor_line(ed))
+	if cur_cols < 4 || ws_bytes >= len(ed.buf) {
+		return false
+	}
+	word := strings.trim_right(editor_line(ed)[ws_bytes:], " \t")
+	if (word == "else" && ed.cur_opts.allow_else_dedent) ||
+	   (word == "yield" && ed.cur_opts.allow_yield_dedent) {
+		replace_leading_indent_cols(ed, cur_cols - 4)
+		return true
+	}
+	return false
 }
 
 editor_delete_char :: proc(ed: ^LineEditor) -> bool {
@@ -590,8 +783,15 @@ editor_apply_tab_completion :: proc(
 	changed: bool,
 	menu: []ReplCompletionCandidate,
 ) {
-	if allow_leading_indent && is_only_leading_whitespace(ed.buf[:], ed.cursor) {
-		editor_insert_str(ed, "    ")
+	if (allow_leading_indent || ed.cursor > 0) && is_only_leading_whitespace(ed.buf[:], ed.cursor) {
+		if ed.cur_opts.indent_unit == "\t" {
+			editor_insert_str(ed, "\t")
+		} else {
+			cols, _ := leading_ws_info(string(ed.buf[:ed.cursor]))
+			step := 4 - (cols % 4)
+			editor_insert_str(ed, strings.repeat(" ", step, context.temp_allocator))
+		}
+		ed.auto_indented = false
 		ed.last_was_tab = false
 		return true, nil
 	}
@@ -632,7 +832,143 @@ editor_apply_tab_completion :: proc(
 }
 
 // ============================================================================
-// ANSI Terminal Rendering & VT100 Keystroke Reader
+// Inline History Ghost Autosuggestions & Bracketed Paste Ingestion
+// ============================================================================
+
+editor_find_autosuggestion :: proc(ed: ^LineEditor) -> string {
+	if len(ed.buf) == 0 || ed.cursor != len(ed.buf) || ed.cur_opts.disable_auto_edit {
+		return ""
+	}
+	line := editor_line(ed)
+	if len(strings.trim_space(line)) == 0 {
+		return ""
+	}
+	for i := len(ed.history) - 1; i >= 0; i -= 1 {
+		h := ed.history[i]
+		if len(h) > len(line) && strings.has_prefix(h, line) {
+			return h[len(line):]
+		}
+	}
+	return ""
+}
+
+editor_accept_autosuggestion :: proc(ed: ^LineEditor, word_only: bool = false) -> bool {
+	ghost := editor_find_autosuggestion(ed)
+	if len(ghost) == 0 {
+		return false
+	}
+	if !word_only {
+		editor_insert_str(ed, ghost)
+		ed.auto_indented = false
+		return true
+	}
+	n := len(ghost)
+	i := 0
+	for i < n && !is_word_byte(ghost[i]) {
+		i += 1
+	}
+	for i < n && is_word_byte(ghost[i]) {
+		i += 1
+	}
+	if i == 0 {
+		i = n
+	}
+	editor_insert_str(ed, ghost[:i])
+	ed.auto_indented = false
+	return true
+}
+
+editor_ingest_bracketed_paste :: proc(ed: ^LineEditor, raw_pasted: string) -> (submit_line_now: bool) {
+	if len(raw_pasted) == 0 {
+		return false
+	}
+	b := strings.builder_make(context.temp_allocator)
+	for i := 0; i < len(raw_pasted); i += 1 {
+		ch := raw_pasted[i]
+		if ch == '\r' {
+			if i + 1 < len(raw_pasted) && raw_pasted[i + 1] == '\n' {
+				i += 1
+			}
+			strings.write_byte(&b, '\n')
+		} else {
+			strings.write_byte(&b, ch)
+		}
+	}
+	norm := strings.to_string(b)
+
+	if !strings.contains_rune(norm, '\n') {
+		if ed.auto_indented && is_only_leading_whitespace(ed.buf[:], len(ed.buf)) &&
+		   len(norm) > 0 && (norm[0] == ' ' || norm[0] == '\t') {
+			editor_delete_range(ed, 0, len(ed.buf))
+		}
+		ed.auto_indented = false
+		editor_insert_str(ed, norm)
+		return false
+	}
+
+	parts := strings.split(norm, "\n", context.temp_allocator)
+	// Strip a single trailing newline terminator (`"a\nb\n"` -> `["a", "b"]`, while `"a\nb\n\n"` -> `["a", "b", ""]`)
+	if len(parts) > 1 && len(parts[len(parts) - 1]) == 0 {
+		parts = parts[:len(parts) - 1]
+	}
+	if len(parts) == 1 {
+		if ed.auto_indented && is_only_leading_whitespace(ed.buf[:], len(ed.buf)) &&
+		   len(parts[0]) > 0 && (parts[0][0] == ' ' || parts[0][0] == '\t') {
+			editor_delete_range(ed, 0, len(ed.buf))
+		}
+		ed.auto_indented = false
+		editor_insert_str(ed, parts[0])
+		return true
+	}
+
+	if ed.auto_indented && is_only_leading_whitespace(ed.buf[:], len(ed.buf)) {
+		has_own_indent := (len(parts[0]) > 0 && (parts[0][0] == ' ' || parts[0][0] == '\t'))
+		if !has_own_indent {
+			for p in parts[1:] {
+				if len(p) > 0 && p[0] == '\t' {
+					has_own_indent = true
+					break
+				}
+			}
+		}
+		if has_own_indent && len(parts[0]) > 0 && (parts[0][0] == ' ' || parts[0][0] == '\t') {
+			editor_delete_range(ed, 0, len(ed.buf))
+		}
+	}
+	ed.auto_indented = false
+
+	tail := ""
+	if ed.cursor < len(ed.buf) {
+		tail = strings.clone(string(ed.buf[ed.cursor:]), context.temp_allocator)
+		editor_delete_range(ed, ed.cursor, len(ed.buf))
+	}
+	editor_insert_str(ed, parts[0])
+
+	for mid in parts[1 : len(parts) - 1] {
+		append(&ed.pending_paste_lines, strings.clone(mid))
+	}
+	last_line := parts[len(parts) - 1]
+	if len(tail) > 0 {
+		append(&ed.pending_paste_lines, fmt.aprintf("%s%s", last_line, tail))
+	} else {
+		append(&ed.pending_paste_lines, strings.clone(last_line))
+	}
+	return true
+}
+
+editor_pop_pending_paste_line :: proc(ed: ^LineEditor, alloc: mem.Allocator) -> (string, bool) {
+	if len(ed.pending_paste_lines) == 0 {
+		return "", false
+	}
+	front := ed.pending_paste_lines[0]
+	ordered_remove(&ed.pending_paste_lines, 0)
+	out := strings.clone(front, alloc)
+	delete(front)
+	return out, true
+}
+
+// ============================================================================
+// ANSI Terminal Rendering, Live Syntax Highlighting & VT100 Keystroke Reader
 // ============================================================================
 
 display_col_width :: proc(s: string) -> int {
@@ -662,23 +998,415 @@ display_col_width :: proc(s: string) -> int {
 	return cols
 }
 
-redraw_prompt_line :: proc(ed: ^LineEditor, prompt: string) {
+is_highlight_keyword :: proc(w: string) -> bool {
+	switch w {
+	case "def", "val", "var", "class", "case", "trait", "object", "enum", "type", "extension",
+	     "import", "using", "package", "private", "override", "extends", "with",
+	     "match", "if", "then", "else", "for", "yield", "while", "do",
+	     "return", "break", "continue", "defer", "comptime", "new":
+		return true
+	}
+	return false
+}
+
+is_highlight_bool_or_nil :: proc(w: string) -> bool {
+	return w == "true" || w == "false" || w == "Nil" || w == "null" || w == "this"
+}
+
+matching_open_for_close :: proc(ch: u8) -> u8 {
+	switch ch {
+	case ')': return '('
+	case ']': return '['
+	case '}': return '{'
+	}
+	return 0
+}
+
+matching_close_for_open :: proc(ch: u8) -> u8 {
+	switch ch {
+	case '(': return ')'
+	case '[': return ']'
+	case '{': return '}'
+	}
+	return 0
+}
+
+// Locates matching `()`, `[]`, `{}` pair around `cursor` (skipping strings and comments).
+find_matching_delimiter :: proc(
+	line: string,
+	cursor: int,
+	highlight_unmatched_close: bool,
+) -> (
+	match_a: int,
+	match_b: int,
+	err_pos: int,
+) {
+	if len(line) == 0 {
+		return -1, -1, -1
+	}
+	code_mask := make([]bool, len(line), context.temp_allocator)
+	in_str := false
+	in_chr := false
+	for i := 0; i < len(line); i += 1 {
+		c := line[i]
+		if in_str {
+			if c == '\\' && i + 1 < len(line) {
+				i += 1
+				continue
+			}
+			if c == '"' do in_str = false
+			continue
+		}
+		if in_chr {
+			if c == '\\' && i + 1 < len(line) {
+				i += 1
+				continue
+			}
+			if c == '\'' do in_chr = false
+			continue
+		}
+		if c == '/' && i + 1 < len(line) && line[i + 1] == '/' {
+			break
+		}
+		if c == '"' {
+			in_str = true
+			continue
+		}
+		if c == '\'' {
+			in_chr = true
+			continue
+		}
+		code_mask[i] = true
+	}
+
+	focus := -1
+	if cursor < len(line) && code_mask[cursor] {
+		ch := line[cursor]
+		if matching_close_for_open(ch) != 0 || matching_open_for_close(ch) != 0 {
+			focus = cursor
+		}
+	}
+	if focus < 0 && cursor > 0 && cursor - 1 < len(line) && code_mask[cursor - 1] {
+		ch := line[cursor - 1]
+		if matching_close_for_open(ch) != 0 || matching_open_for_close(ch) != 0 {
+			focus = cursor - 1
+		}
+	}
+	if focus < 0 {
+		return -1, -1, -1
+	}
+
+	fch := line[focus]
+	if target_close := matching_close_for_open(fch); target_close != 0 {
+		depth := 0
+		for j := focus; j < len(line); j += 1 {
+			if !code_mask[j] do continue
+			if line[j] == fch {
+				depth += 1
+			} else if line[j] == target_close {
+				depth -= 1
+				if depth == 0 {
+					return focus, j, -1
+				}
+			}
+		}
+		return -1, -1, -1
+	}
+
+	if target_open := matching_open_for_close(fch); target_open != 0 {
+		depth := 0
+		for j := focus; j >= 0; j -= 1 {
+			if !code_mask[j] do continue
+			if line[j] == fch {
+				depth += 1
+			} else if line[j] == target_open {
+				depth -= 1
+				if depth == 0 {
+					return j, focus, -1
+				}
+			}
+		}
+		if highlight_unmatched_close {
+			return -1, -1, focus
+		}
+	}
+	return -1, -1, -1
+}
+
+write_expanded_byte :: proc(b: ^strings.Builder, ch: u8) {
+	if ch == '\t' {
+		strings.write_string(b, "    ")
+	} else {
+		strings.write_byte(b, ch)
+	}
+}
+
+write_expanded_slice :: proc(b: ^strings.Builder, s: string) {
+	for i := 0; i < len(s); i += 1 {
+		write_expanded_byte(b, s[i])
+	}
+}
+
+write_syntax_highlighted_line :: proc(
+	b: ^strings.Builder,
+	line: string,
+	match_a: int,
+	match_b: int,
+	err_pos: int,
+) {
+	n := len(line)
+	if n == 0 {
+		return
+	}
+
+	// REPL `:meta` command at start of line
+	ws := 0
+	for ws < n && (line[ws] == ' ' || line[ws] == '\t') {
+		write_expanded_byte(b, line[ws])
+		ws += 1
+	}
+	if ws < n && line[ws] == ':' && (ws + 1 >= n || line[ws + 1] != ':') {
+		cmd_end := ws + 1
+		for cmd_end < n && line[cmd_end] != ' ' && line[cmd_end] != '\t' {
+			cmd_end += 1
+		}
+		strings.write_string(b, "\x1b[1;36m")
+		write_expanded_slice(b, line[ws:cmd_end])
+		strings.write_string(b, "\x1b[0m")
+		write_syntax_highlighted_code_span(b, line, cmd_end, n, match_a, match_b, err_pos)
+		return
+	}
+	write_syntax_highlighted_code_span(b, line, ws, n, match_a, match_b, err_pos)
+}
+
+write_syntax_highlighted_code_span :: proc(
+	b: ^strings.Builder,
+	line: string,
+	start_idx: int,
+	n: int,
+	match_a: int,
+	match_b: int,
+	err_pos: int,
+) {
+	i := start_idx
+	for i < n {
+		if i == err_pos {
+			strings.write_string(b, "\x1b[1;31m")
+			write_expanded_byte(b, line[i])
+			strings.write_string(b, "\x1b[0m")
+			i += 1
+			continue
+		}
+		if i == match_a || i == match_b {
+			strings.write_string(b, "\x1b[1;4;33m")
+			write_expanded_byte(b, line[i])
+			strings.write_string(b, "\x1b[0m")
+			i += 1
+			continue
+		}
+
+		c := line[i]
+
+		// Line comment `//...`
+		if c == '/' && i + 1 < n && line[i + 1] == '/' {
+			strings.write_string(b, "\x1b[2m")
+			write_expanded_slice(b, line[i:n])
+			strings.write_string(b, "\x1b[0m")
+			break
+		}
+		// Block comment `/*...*/`
+		if c == '/' && i + 1 < n && line[i + 1] == '*' {
+			j := i + 2
+			for j < n {
+				if line[j] == '*' && j + 1 < n && line[j + 1] == '/' {
+					j += 2
+					break
+				}
+				j += 1
+			}
+			strings.write_string(b, "\x1b[2m")
+			write_expanded_slice(b, line[i:j])
+			strings.write_string(b, "\x1b[0m")
+			i = j
+			continue
+		}
+
+		// Interpolated `s"..."` or regular `"..."` / `"""..."""` string literal
+		is_s_str := c == 's' && i + 1 < n && line[i + 1] == '"'
+		if c == '"' || is_s_str {
+			j := i
+			if is_s_str do j += 1
+			is_triple := j + 2 < n && line[j + 1] == '"' && line[j + 2] == '"'
+			j += 3 if is_triple else 1
+			for j < n {
+				if is_triple {
+					if j + 2 < n && line[j] == '"' && line[j + 1] == '"' && line[j + 2] == '"' {
+						j += 3
+						break
+					}
+					j += 1
+				} else {
+					if line[j] == '\\' && j + 1 < n {
+						j += 2
+						continue
+					}
+					if line[j] == '"' {
+						j += 1
+						break
+					}
+					j += 1
+				}
+			}
+			strings.write_string(b, "\x1b[32m")
+			write_expanded_slice(b, line[i:j])
+			strings.write_string(b, "\x1b[0m")
+			i = j
+			continue
+		}
+
+		// Character literal `'a'`
+		if c == '\'' {
+			j := i + 1
+			for j < n {
+				if line[j] == '\\' && j + 1 < n {
+					j += 2
+					continue
+				}
+				if line[j] == '\'' {
+					j += 1
+					break
+				}
+				j += 1
+			}
+			strings.write_string(b, "\x1b[32m")
+			write_expanded_slice(b, line[i:j])
+			strings.write_string(b, "\x1b[0m")
+			i = j
+			continue
+		}
+
+		// `@annotation`
+		if c == '@' && i + 1 < n && ((line[i + 1] >= 'a' && line[i + 1] <= 'z') || (line[i + 1] >= 'A' && line[i + 1] <= 'Z') || line[i + 1] == '_') {
+			j := i + 1
+			for j < n && is_word_byte(line[j]) && line[j] < 0x80 {
+				j += 1
+			}
+			strings.write_string(b, "\x1b[1;35m")
+			write_expanded_slice(b, line[i:j])
+			strings.write_string(b, "\x1b[0m")
+			i = j
+			continue
+		}
+
+		// Numeric literal
+		if c >= '0' && c <= '9' {
+			j := i + 1
+			for j < n && ((line[j] >= '0' && line[j] <= '9') || (line[j] >= 'a' && line[j] <= 'z') || (line[j] >= 'A' && line[j] <= 'Z') || line[j] == '_' || (line[j] == '.' && j + 1 < n && line[j + 1] >= '0' && line[j + 1] <= '9')) {
+				j += 1
+			}
+			strings.write_string(b, "\x1b[33m")
+			write_expanded_slice(b, line[i:j])
+			strings.write_string(b, "\x1b[0m")
+			i = j
+			continue
+		}
+
+		// Identifier / keyword / type name
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+			j := i + 1
+			for j < n && ((line[j] >= 'a' && line[j] <= 'z') || (line[j] >= 'A' && line[j] <= 'Z') || (line[j] >= '0' && line[j] <= '9') || line[j] == '_') {
+				j += 1
+			}
+			word := line[i:j]
+			if is_highlight_keyword(word) {
+				strings.write_string(b, "\x1b[1;35m")
+				write_expanded_slice(b, word)
+				strings.write_string(b, "\x1b[0m")
+			} else if is_highlight_bool_or_nil(word) {
+				strings.write_string(b, "\x1b[33m")
+				write_expanded_slice(b, word)
+				strings.write_string(b, "\x1b[0m")
+			} else if c >= 'A' && c <= 'Z' {
+				strings.write_string(b, "\x1b[36m")
+				write_expanded_slice(b, word)
+				strings.write_string(b, "\x1b[0m")
+			} else {
+				write_expanded_slice(b, word)
+			}
+			i = j
+			continue
+		}
+
+		write_expanded_byte(b, c)
+		i += 1
+	}
+}
+
+clamp_ghost_to_columns :: proc(ghost: string, max_cols: int, alloc: mem.Allocator) -> (string, int) {
+	if max_cols <= 0 || len(ghost) == 0 {
+		return "", 0
+	}
+	b := strings.builder_make(alloc)
+	cols := 0
+	i := 0
+	for i < len(ghost) {
+		if ghost[i] == '\n' || ghost[i] == '\r' {
+			break
+		}
+		if ghost[i] == '\t' {
+			if cols + 4 > max_cols {
+				break
+			}
+			strings.write_string(&b, "    ")
+			cols += 4
+			i += 1
+			continue
+		}
+		_, w := utf8.decode_rune_in_string(ghost[i:])
+		step := max(w, 1)
+		if cols + 1 > max_cols {
+			break
+		}
+		strings.write_string(&b, ghost[i : i + step])
+		cols += 1
+		i += step
+	}
+	return strings.to_string(b), cols
+}
+
+redraw_prompt_line :: proc(ed: ^LineEditor, prompt: string, show_ghost: bool = true) {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, "\r\x1b[K")
 	strings.write_string(&b, prompt)
 	line := editor_line(ed)
-	for i := 0; i < len(line); i += 1 {
-		if line[i] == '\t' {
-			strings.write_string(&b, "    ")
-		} else {
-			strings.write_byte(&b, line[i])
+
+	if ed.use_color && !ed.cur_opts.disable_auto_edit {
+		ma, mb, epos := find_matching_delimiter(line, ed.cursor, !ed.cur_opts.is_continuation)
+		write_syntax_highlighted_line(&b, line, ma, mb, epos)
+	} else {
+		write_expanded_slice(&b, line)
+	}
+
+	back_cols := 0
+	if ed.use_color && show_ghost && ed.cursor == len(ed.buf) {
+		ghost := editor_find_autosuggestion(ed)
+		if len(ghost) > 0 {
+			avail := term_get_columns() - 1 - display_col_width(prompt) - display_col_width(line)
+			gtext, gcols := clamp_ghost_to_columns(ghost, avail, context.temp_allocator)
+			if gcols > 0 {
+				strings.write_string(&b, "\x1b[2m")
+				strings.write_string(&b, gtext)
+				strings.write_string(&b, "\x1b[0m")
+				back_cols += gcols
+			}
 		}
 	}
+
 	if ed.cursor < len(ed.buf) {
-		tail_cols := display_col_width(line[ed.cursor:])
-		if tail_cols > 0 {
-			fmt.sbprintf(&b, "\x1b[%dD", tail_cols)
-		}
+		back_cols += display_col_width(line[ed.cursor:])
+	}
+	if back_cols > 0 {
+		fmt.sbprintf(&b, "\x1b[%dD", back_cols)
 	}
 	fmt.print(strings.to_string(b))
 }
@@ -814,6 +1542,8 @@ read_key_event :: proc(utf8_out: ^[4]u8) -> (action: KeyAction, utf8_len: int, o
 			case "B": return .Down, 0, true
 			case "C": return .Right, 0, true
 			case "D": return .Left, 0, true
+			case "Z": return .BackTab, 0, true
+			case "200~": return .PasteStart, 0, true
 			case "H", "1~", "7~": return .Home, 0, true
 			case "F", "4~", "8~": return .End, 0, true
 			case "3~": return .Delete, 0, true
@@ -839,6 +1569,7 @@ read_key_event :: proc(utf8_out: ^[4]u8) -> (action: KeyAction, utf8_len: int, o
 		} else {
 			// Alt+<key>
 			switch b1 {
+			case 10, 13:   return .ForceContinueEnter, 0, true
 			case 'b', 'B': return .WordLeft, 0, true
 			case 'f', 'F': return .WordRight, 0, true
 			case 'd', 'D': return .DeleteWordForward, 0, true
@@ -940,15 +1671,15 @@ run_interactive_reverse_search :: proc(ed: ^LineEditor, orig_prompt: string) -> 
 				}
 			}
 			render_search(ed, string(query[:]), matched_text, matched_idx >= 0)
-		case .Enter:
+		case .Enter, .ForceContinueEnter:
 			editor_set_line(ed, matched_text)
-			redraw_prompt_line(ed, orig_prompt)
+			redraw_prompt_line(ed, orig_prompt, false)
 			return true, false
 		case .Interrupt:
 			editor_set_line(ed, orig_line)
 			redraw_prompt_line(ed, orig_prompt)
 			return false, true
-		case .Left, .Right, .Home, .End, .Tab, .None, .Up, .Down, .PrefixUp, .PrefixDown,
+		case .Left, .Right, .Home, .End, .Tab, .BackTab, .PasteStart, .None, .Up, .Down, .PrefixUp, .PrefixDown,
 		     .WordLeft, .WordRight, .Delete, .DeleteWordBack, .DeleteWordForward,
 		     .KillToStart, .KillToEnd, .Transpose, .ClearScreen, .EofOrDelete:
 			editor_set_line(ed, matched_text)
@@ -956,6 +1687,24 @@ run_interactive_reverse_search :: proc(ed: ^LineEditor, orig_prompt: string) -> 
 			return false, false
 		}
 	}
+}
+
+read_bracketed_paste_payload :: proc(alloc: mem.Allocator) -> string {
+	buf := make([dynamic]u8, 0, 256, alloc)
+	for {
+		bx, ok := read_raw_byte()
+		if !ok {
+			break
+		}
+		append(&buf, bx)
+		n := len(buf)
+		if n >= 6 &&
+		   buf[n - 6] == 0x1b && buf[n - 5] == '[' &&
+		   buf[n - 4] == '2' && buf[n - 3] == '0' && buf[n - 2] == '1' && buf[n - 1] == '~' {
+			return string(buf[:n - 6])
+		}
+	}
+	return string(buf[:])
 }
 
 // Cooked-stdin fallback reader when `stdin` is piped or not a TTY.
@@ -981,21 +1730,44 @@ read_cooked_stdin_line :: proc(ed: ^LineEditor) -> (string, LineReadStatus) {
 	return editor_line(ed), .Line
 }
 
-// Reads one line interactively (enabling raw mode only during prompt editing so user code runs in normal cooked mode).
-editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool) -> (line: string, status: LineReadStatus) {
-	editor_reset_line(ed)
+// Reads one line interactively (enabling raw mode & bracketed paste only during prompt editing so user code runs in normal cooked mode).
+editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool, opts_override: Maybe(LineReadOptions) = nil) -> (line: string, status: LineReadStatus) {
+	opts := opts_override.? or_else default_line_read_options(is_continuation)
+
+	if queued, has_queued := editor_pop_pending_paste_line(ed, context.temp_allocator); has_queued {
+		editor_reset_line(ed)
+		ed.cur_opts = opts
+		editor_set_line(ed, queued)
+		if term_stdout_is_tty() {
+			redraw_prompt_line(ed, prompt, false)
+			fmt.print("\r\n")
+		}
+		return editor_line(ed), .PastedLine
+	}
 
 	if !term_stdin_is_tty() {
+		editor_reset_line(ed)
 		fmt.print(prompt)
 		return read_cooked_stdin_line(ed)
 	}
 
+	editor_prepare_line(ed, opts)
+
 	raw_state: TermRawState
 	if !term_enable_raw(&raw_state) {
+		editor_reset_line(ed)
 		fmt.print(prompt)
 		return read_cooked_stdin_line(ed)
 	}
 	defer term_disable_raw(&raw_state)
+
+	bp_active := term_stdout_is_tty()
+	if bp_active {
+		fmt.print("\x1b[?2004h")
+	}
+	defer if bp_active {
+		fmt.print("\x1b[?2004l")
+	}
 
 	redraw_prompt_line(ed, prompt)
 
@@ -1007,6 +1779,7 @@ editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool)
 				fmt.print("\r\n")
 				return "", .Eof
 			}
+			redraw_prompt_line(ed, prompt, false)
 			fmt.print("\r\n")
 			return editor_line(ed), .Line
 		}
@@ -1019,19 +1792,39 @@ editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool)
 		case .None:
 			continue
 		case .Char:
-			editor_insert_bytes(ed, char_buf[:ulen])
+			editor_insert_char_with_smart_dedent(ed, char_buf[:ulen])
+			redraw_prompt_line(ed, prompt)
+		case .PasteStart:
+			payload := read_bracketed_paste_payload(context.temp_allocator)
+			submit_now := editor_ingest_bracketed_paste(ed, payload)
+			if submit_now {
+				ed.cursor = len(ed.buf)
+				redraw_prompt_line(ed, prompt, false)
+				fmt.print("\r\n")
+				return editor_line(ed), .PastedLine
+			}
 			redraw_prompt_line(ed, prompt)
 		case .Enter:
+			_ = editor_apply_enter_smart_dedent(ed)
 			ed.cursor = len(ed.buf)
-			redraw_prompt_line(ed, prompt)
+			redraw_prompt_line(ed, prompt, false)
 			fmt.print("\r\n")
 			return editor_line(ed), .Line
+		case .ForceContinueEnter:
+			_ = editor_apply_enter_smart_dedent(ed)
+			ed.cursor = len(ed.buf)
+			redraw_prompt_line(ed, prompt, false)
+			fmt.print("\r\n")
+			return editor_line(ed), .LineForceContinue
 		case .Interrupt:
 			fmt.print("^C\r\n")
+			editor_clear_pending_paste(ed)
 			editor_reset_line(ed)
 			return "", .Interrupt
 		case .EofOrDelete:
-			if len(ed.buf) == 0 {
+			if len(ed.buf) == 0 || (ed.auto_indented && is_only_leading_whitespace(ed.buf[:], len(ed.buf))) {
+				editor_reset_line(ed)
+				redraw_prompt_line(ed, prompt, false)
 				fmt.print("\r\n")
 				return "", .Eof
 			}
@@ -1051,22 +1844,34 @@ editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool)
 				redraw_prompt_line(ed, prompt)
 			}
 		case .Right:
-			if editor_move_right(ed) {
+			if ed.cursor == len(ed.buf) && editor_accept_autosuggestion(ed, false) {
+				redraw_prompt_line(ed, prompt)
+			} else if editor_move_right(ed) {
 				redraw_prompt_line(ed, prompt)
 			}
 		case .Home:
+			ed.auto_indented = false
 			editor_move_home(ed)
 			redraw_prompt_line(ed, prompt)
 		case .End:
-			editor_move_end(ed)
+			if ed.cursor == len(ed.buf) {
+				_ = editor_accept_autosuggestion(ed, false)
+			} else {
+				editor_move_end(ed)
+			}
 			redraw_prompt_line(ed, prompt)
 		case .WordLeft:
 			editor_move_word_left(ed)
 			redraw_prompt_line(ed, prompt)
 		case .WordRight:
-			editor_move_word_right(ed)
-			redraw_prompt_line(ed, prompt)
+			if ed.cursor == len(ed.buf) && editor_accept_autosuggestion(ed, true) {
+				redraw_prompt_line(ed, prompt)
+			} else {
+				editor_move_word_right(ed)
+				redraw_prompt_line(ed, prompt)
+			}
 		case .DeleteWordBack:
+			ed.auto_indented = false
 			if editor_delete_word_back(ed) {
 				redraw_prompt_line(ed, prompt)
 			}
@@ -1075,6 +1880,7 @@ editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool)
 				redraw_prompt_line(ed, prompt)
 			}
 		case .KillToStart:
+			ed.auto_indented = false
 			editor_kill_to_start(ed)
 			redraw_prompt_line(ed, prompt)
 		case .KillToEnd:
@@ -1088,30 +1894,38 @@ editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool)
 			redraw_prompt_line(ed, prompt)
 		case .Up:
 			if editor_history_prev(ed) {
+				ed.auto_indented = false
 				redraw_prompt_line(ed, prompt)
 			}
 		case .Down:
 			if editor_history_next(ed) {
+				ed.auto_indented = false
 				redraw_prompt_line(ed, prompt)
 			}
 		case .PrefixUp:
 			if editor_history_prefix_prev(ed) {
+				ed.auto_indented = false
 				redraw_prompt_line(ed, prompt)
 			}
 		case .PrefixDown:
 			if editor_history_prefix_next(ed) {
+				ed.auto_indented = false
 				redraw_prompt_line(ed, prompt)
 			}
 		case .ReverseSearch:
 			submit_now, _ := run_interactive_reverse_search(ed, prompt)
 			if submit_now {
 				ed.cursor = len(ed.buf)
-				redraw_prompt_line(ed, prompt)
+				redraw_prompt_line(ed, prompt, false)
 				fmt.print("\r\n")
 				return editor_line(ed), .Line
 			}
+		case .BackTab:
+			if editor_dedent_line(ed) {
+				redraw_prompt_line(ed, prompt)
+			}
 		case .Tab:
-			changed, menu := editor_apply_tab_completion(ed, is_continuation, context.temp_allocator)
+			changed, menu := editor_apply_tab_completion(ed, opts.is_continuation, context.temp_allocator)
 			if len(menu) > 1 {
 				print_completion_menu(ed, menu)
 			}

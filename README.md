@@ -109,8 +109,8 @@ Flags (`-e`/`--eval`, `-L`/`--lib`, `--emit`, `-o`/`--output`, `-d`/`--disasm`, 
 ./stock path/to/program.st [args...]
 ./stock -e 'println(Sys.args.map(_.toUpperCase))' hello world
 
-# Launch the interactive REPL (Tab completion, Ctrl+R history, :type, :doc / :docs, :disasm, :load)
-./stock repl [-L path/to/libs]
+# Launch the interactive REPL (auto-indent, live highlighting, Tab completion, Ctrl+R history, :type, :doc, :time, :paste, :load/:save)
+./stock repl [-L path/to/libs] [file.st ...]
 
 # Look up documentation for any language construct, std.* module, built-in type, or method from the terminal
 ./stock docs syntax

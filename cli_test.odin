@@ -397,11 +397,12 @@ test_cli_bundle_eval_repl_and_fmt :: proc(t: ^testing.T) {
 
 	// 3. `stock repl`
 	{
-		cli, err, ok := parse_cli_args([]string{"repl", "-L", "vendor"})
+		cli, err, ok := parse_cli_args([]string{"repl", "-L", "vendor", "examples/app.st"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Repl)
 		expect_slices_eq(t, cli.lib_paths[:], []string{"vendor"}, "lib_paths")
+		expect_slices_eq(t, cli.targets[:], []string{"examples/app.st"}, "repl preload targets")
 	}
 
 	// 4. `stock fmt`

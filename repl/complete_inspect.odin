@@ -31,6 +31,7 @@ ReplVarEntry :: struct {
 	name:     string,
 	type_str: string,
 	is_var:   bool,
+	def_code: string,
 }
 
 ReplStateSnapshot :: struct {
@@ -46,14 +47,48 @@ REPL_META_COMMANDS := [?][2]string{
 	{":doc",     "Show signature and documentation (:doc <symbol|construct|expr>)"},
 	{":docs",    "Alias for :doc (:docs <symbol|construct|expr>)"},
 	{":disasm",  "Disassemble VM bytecode for an expression or function (:disasm <expr>)"},
+	{":fmt",     "Format an expression or inspect a session declaration (:fmt <code|name>)"},
+	{":time",    "Evaluate an expression and report compile & execution timing (:time <expr>)"},
+	{":paste",   "Enter multi-line paste mode (:end or Ctrl+D to evaluate, Ctrl+C to cancel)"},
 	{":load",    "Evaluate a .st file into the current session (:load <path.st>)"},
-	{":vars",    "List active session values, variables, and declarations"},
-	{":decls",   "List active session function and type declarations"},
+	{":reload",  "Reload the most recently :load'ed .st file"},
+	{":save",    "Save active session imports, declarations, and bindings to a .st file (:save <path.st>)"},
+	{":vars",    "List active session values (with live values) and declarations (:vars [filter])"},
+	{":decls",   "List active session function and type declarations (:decls [filter])"},
+	{":undef",   "Remove a variable, declaration, or import from the session (:undef <name>)"},
 	{":imports", "List active session imports"},
 	{":history", "Show recent command history (:history [count])"},
 	{":reset",   "Clear all session definitions, imports, and VM state"},
 	{":clear",   "Alias for :reset"},
 	{":quit",    "Exit the REPL"},
+}
+
+decl_entry_symbol_name :: proc(key: string) -> string {
+	if strings.has_prefix(key, "ext:") {
+		return ""
+	}
+	if colon := strings.index_byte(key, ':'); colon >= 0 && colon + 1 < len(key) {
+		return key[colon + 1:]
+	}
+	return key
+}
+
+decl_entry_header_summary :: proc(d: ReplDeclEntry) -> string {
+	trimmed := strings.trim_space(d.code)
+	if len(trimmed) == 0 {
+		return d.key
+	}
+	nl := strings.index_byte(trimmed, '\n')
+	first := strings.trim_right(trimmed[:nl] if nl >= 0 else trimmed, " \t\r")
+	// Strip trailing `=` or `:` opener when body continues on subsequent lines
+	if nl >= 0 {
+		if strings.has_suffix(first, "=") && !strings.has_suffix(first, "==") {
+			first = strings.trim_right(first[:len(first) - 1], " \t")
+		} else if strings.has_suffix(first, ":") {
+			first = strings.trim_right(first[:len(first) - 1], " \t")
+		}
+	}
+	return first
 }
 
 REPL_KEYWORDS := [?]string{
@@ -107,6 +142,39 @@ build_preamble_text :: proc(
 	}
 	if len(vars) > 0 {
 		strings.write_byte(&b, '\n')
+	}
+	return strings.to_string(b)
+}
+
+normalize_line_leading_ws_to_tabs :: proc(line: string, alloc: mem.Allocator) -> (norm_line: string, delta_bytes: int) {
+	ws := 0
+	cols := 0
+	for ws < len(line) && (line[ws] == ' ' || line[ws] == '\t') {
+		cols += 4 if line[ws] == '\t' else 1
+		ws += 1
+	}
+	if ws == 0 {
+		return line, 0
+	}
+	tabs := (cols + 3) / 4 if cols > 0 else 0
+	b := strings.builder_make(alloc)
+	for _ in 0 ..< tabs {
+		strings.write_byte(&b, '\t')
+	}
+	strings.write_string(&b, line[ws:])
+	res := strings.to_string(b)
+	return res, tabs - ws
+}
+
+normalize_chunk_leading_ws_to_tabs :: proc(chunk: string, alloc: mem.Allocator) -> string {
+	lines := strings.split_lines(chunk, alloc)
+	b := strings.builder_make(alloc)
+	for l, idx in lines {
+		if idx > 0 {
+			strings.write_byte(&b, '\n')
+		}
+		nl, _ := normalize_line_leading_ws_to_tabs(l, alloc)
+		strings.write_string(&b, nl)
 	}
 	return strings.to_string(b)
 }
@@ -549,8 +617,27 @@ compute_repl_completions :: proc(
 			arg_offset += 1
 		}
 		switch cmd_word {
-		case ":load", ":l":
+		case ":load", ":l", ":save":
 			return complete_load_filepath(line, arg_offset, cur, alloc)
+		case ":undef", ":del", ":vars", ":decls":
+			q := line[arg_offset:cur]
+			out := make([dynamic]ReplCompletionCandidate, 0, len(state.vars) + len(state.decls), alloc)
+			seen_u := make(map[string]bool, allocator = context.temp_allocator)
+			if cmd_word != ":decls" {
+				for i := len(state.vars) - 1; i >= 0; i -= 1 {
+					v := state.vars[i]
+					kw := "var" if v.is_var else "val"
+					add_cand_unique(&out, &seen_u, v.name, v.name, fmt.tprintf("%s %s: %s", kw, v.name, v.type_str), q, alloc)
+				}
+			}
+			for d in state.decls {
+				sym := decl_entry_symbol_name(d.key)
+				if len(sym) > 0 {
+					add_cand_unique(&out, &seen_u, sym, sym, decl_entry_header_summary(d), q, alloc)
+				}
+			}
+			sort_repl_candidates(out[:], q)
+			return arg_offset, out[:]
 		case ":doc", ":docs", ":d":
 			sub_arg := line[arg_offset:cur]
 			sub_trim := strings.trim_left_space(sub_arg)
@@ -586,7 +673,7 @@ compute_repl_completions :: proc(
 				return arg_offset + sub_rep, merged[:]
 			}
 			return arg_offset + sub_rep, sub_cands
-		case ":type", ":t", ":disasm", ":bc":
+		case ":type", ":t", ":disasm", ":bc", ":time", ":fmt", ":format":
 			sub_rep, sub_cands := compute_repl_completions(
 				ReplStateSnapshot{imports = state.imports, decls = state.decls, vars = state.vars},
 				line[arg_offset:cur],
@@ -628,19 +715,27 @@ compute_repl_completions :: proc(
 	if id_start > 0 && line_prefix[id_start - 1] == '.' {
 		sb := strings.builder_make(tmp_alloc)
 		strings.write_string(&sb, preamble)
-		strings.write_string(&sb, "def __repl_comp_fn(): Unit = {\n")
+		dot_end_byte := 0
 		if len(state.pending_chunk) > 0 {
-			strings.write_string(&sb, "\t")
-			strings.write_string(&sb, state.pending_chunk)
+			norm_pending := normalize_chunk_leading_ws_to_tabs(state.pending_chunk, tmp_alloc)
+			norm_lp, ws_delta := normalize_line_leading_ws_to_tabs(line_prefix, tmp_alloc)
+			strings.write_string(&sb, norm_pending)
 			strings.write_byte(&sb, '\n')
+			dot_end_byte = strings.builder_len(sb) + id_start + ws_delta
+			strings.write_string(&sb, norm_lp)
+			if len(ident_prefix) == 0 {
+				strings.write_string(&sb, "__repl_cursor__")
+			}
+			strings.write_byte(&sb, '\n')
+		} else {
+			strings.write_string(&sb, "def __repl_comp_fn(): Unit = {\n\t")
+			dot_end_byte = strings.builder_len(sb) + id_start
+			strings.write_string(&sb, line_prefix)
+			if len(ident_prefix) == 0 {
+				strings.write_string(&sb, "__repl_cursor__")
+			}
+			strings.write_string(&sb, "\n}\n")
 		}
-		strings.write_byte(&sb, '\t')
-		dot_end_byte := strings.builder_len(sb) + id_start
-		strings.write_string(&sb, line_prefix)
-		if len(ident_prefix) == 0 {
-			strings.write_string(&sb, "__repl_cursor__")
-		}
-		strings.write_string(&sb, "\n}\n")
 
 		snap, ifile := run_snapshot_on_virtual_source(strings.to_string(sb), tmp_alloc)
 		out := make([dynamic]ReplCompletionCandidate, 0, 32, alloc)
@@ -693,14 +788,19 @@ compute_repl_completions :: proc(
 	if len(state.decls) > 0 || len(state.imports) > 0 || len(state.pending_chunk) > 0 {
 		sb := strings.builder_make(tmp_alloc)
 		strings.write_string(&sb, preamble)
+		probe_byte := 0
 		if len(state.pending_chunk) > 0 {
-			strings.write_string(&sb, "def __repl_scope_fn(): Unit = {\n\t")
-			strings.write_string(&sb, state.pending_chunk)
-			strings.write_string(&sb, "\n\t()\n}\n")
+			norm_pending := normalize_chunk_leading_ws_to_tabs(state.pending_chunk, tmp_alloc)
+			norm_before_id, _ := normalize_line_leading_ws_to_tabs(line_prefix[:id_start], tmp_alloc)
+			strings.write_string(&sb, norm_pending)
+			strings.write_byte(&sb, '\n')
+			strings.write_string(&sb, norm_before_id)
+			probe_byte = strings.builder_len(sb) + 1
+			strings.write_string(&sb, "__repl_scope_anchor__\n")
 		} else {
 			strings.write_string(&sb, "val __repl_scope_anchor = 0\n")
+			probe_byte = strings.builder_len(sb) - 4
 		}
-		probe_byte := strings.builder_len(sb) - 4
 		snap, ifile := run_snapshot_on_virtual_source(strings.to_string(sb), tmp_alloc)
 		if snap != nil && ifile != nil {
 			for idx := len(ifile.scope_vars) - 1; idx >= 0; idx -= 1 {

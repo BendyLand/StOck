@@ -1471,9 +1471,9 @@ walk_method_decl :: proc(ctx: ^IndexWalkCtx, m: ast.StMethodDecl) {
 	}
 
 	body_start := m.NameSpan.end
-	if m.Body != nil {
-		if bs, ok := ast.node_full_span(m.Body); ok && bs.start > 0 {
-			body_start = bs.start
+	for p in m.Params {
+		if p.Span.end > body_start {
+			body_start = p.Span.end
 		}
 	}
 

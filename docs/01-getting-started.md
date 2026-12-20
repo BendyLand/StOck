@@ -61,20 +61,20 @@ chmod +x script.st
 
 ### Quick One-Liners (`-e`), Interactive `repl` & Auto-Formatting (`fmt`)
 
-You don't even need a file to try an expression—use `-e` (`--eval`) or open the persistent multi-turn REPL (`stock repl [-L <lib>]`):
+You don't even need a file to try an expression—use `-e` (`--eval`) or open the persistent multi-turn REPL (`stock repl [-L <lib>] [file.st ...]`):
 
 ```sh
 # Run an inline snippet from the shell
 ./stock -e 'println((1 to 5).map(n => n * n))'
 
-# Launch the interactive REPL
+# Launch the interactive REPL (optionally preloading one or more .st files)
 ./stock repl
 ```
 
-Inside `stock repl`, bindings (`val`/`var`, `res0`..`resN`), functions, types, extensions, and `import`s persist across turns, with automatic `...` continuation prompts for multi-line indented blocks and pasted snippets:
+Inside `stock repl`, bindings (`val`/`var`, destructuring `val (a, b) = ...`, `res0`..`resN`), functions, types, extensions, and `import`s persist across turns, with smart auto-indentation/dedentation, live syntax & bracket highlighting, and bracketed paste support:
 
-- **Editing & History:** Context-aware `Tab` completion (dot members, in-scope symbols, `std.*` imports, `:commands`, and `:load` paths), persistent `~/.stock_history` (`Up`/`Down`, prefix-filtered `Alt+P`/`Alt+N`), and incremental `Ctrl+R` reverse search.
-- **REPL Meta-Commands:** `:type <expr>` (`:t`), `:doc` / `:docs <construct|sym|std.<mod>|"pkg"|Type.member|expr>` (`:d` — inspects language constructs, symbols, members, `:doc std`, `std.*` import overviews, and imported packages), `:disasm <expr|fn>` (`:bc`), `:load <file.st>` (`:l`), `:vars` / `:decls`, `:imports`, `:history [N]`, `:reset` (`:clear`), `:help` (`:h`), and `:quit` (`:q`).
+- **Editing & History:** Smart scope auto-indent/auto-dedent (`Shift+Tab` / soft-tab `Backspace`), live ANSI syntax & matching-delimiter highlighting, inline history ghost autosuggestions (`Right` / `End` / `Alt+F`), context-aware `Tab` completion, persistent `~/.stock_history` (`Up`/`Down`, `Alt+P`/`Alt+N`), and `Ctrl+R` reverse search.
+- **REPL Meta-Commands:** `:type <expr>` (`:t`), `:doc` / `:docs <construct|sym|std.<mod>|"pkg"|Type.member|expr>` (`:d`), `:disasm <expr|fn>` (`:bc`), `:fmt <code|name>`, `:time <expr>`, `:paste` (`:p`), `:load <file.st>` (`:l`), `:reload` (`:r`), `:save <file.st>`, `:vars [filter]`, `:decls [filter]`, `:undef <name>` (`:del`), `:imports`, `:history [N]`, `:reset` (`:clear`), `:help` (`:h`), and `:quit` (`:q`).
 
 You can also query the same documentation directly from your terminal without opening the REPL via `stock docs`:
 

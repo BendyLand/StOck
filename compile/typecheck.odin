@@ -1381,15 +1381,38 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 		}
 		ot := infer_concrete_expr_type(c, fs, e.Object, emit_diagnostics)
 		owner_q := ""
+		is_static_obj := false
 		if id, is_id := e.Object^.(ast.StIdent); is_id && !is_shadowed(c, fs, id.Name) {
 			if qobj, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
 				owner_q = qobj
+				is_static_obj = true
 			}
 		}
 		if owner_q == "" {
 			owner_q = infer_static_type_qkey(c, fs, ot, e.Object)
 		}
 		if owner_q != "" {
+			if is_static_obj {
+				if obj, ok := c.objects[owner_q]; ok {
+					site := c.decl_sites[owner_q]
+					for f in obj.Fields {
+						if f.Name == e.Member && f.Type != nil {
+							return qualify_def_site_type(c, site, f.Type)
+						}
+					}
+					if tf, tsite, t_owner_q, ok_tf := find_field_in_traits_with_owner(c, site.pkg_id, site.file_imports, obj.Extends, e.Member); ok_tf && tf.Type != nil {
+						tb := extract_owner_type_bindings_for_target(c, fs, owner_q, ot, t_owner_q)
+						return substitute_type_params(qualify_def_site_type(c, tsite, tf.Type), tb, c.arena)
+					}
+				}
+				if md, msite, decl_owner_q, ok_m := find_method_and_owner_on_object(c, owner_q, e.Member); ok_m && !md.HasParens {
+					if eff_ret := infer_method_effective_return_type(c, md, msite, "", owner_q, ""); eff_ret != nil {
+						q_ret := qualify_def_site_type(c, msite, eff_ret)
+						ob := extract_owner_type_bindings_for_target(c, fs, owner_q, nil, decl_owner_q)
+						return substitute_type_params(q_ret, ob, c.arena)
+					}
+				}
+			}
 			if cls, ok := c.classes[owner_q]; ok {
 				site := c.decl_sites[owner_q]
 				bindings := extract_owner_type_bindings_for_target(c, fs, owner_q, ot, owner_q)
@@ -1813,7 +1836,7 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 						}
 					}
 					if qobj, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
-						if md, msite, decl_owner_q, ok_m := find_method_and_owner_on_qtype(c, qobj, mem_c.Member); ok_m {
+						if md, msite, decl_owner_q, ok_m := find_method_and_owner_on_object(c, qobj, mem_c.Member); ok_m {
 							if eff_ret := infer_method_effective_return_type(c, md, msite, "", qobj, ""); eff_ret != nil {
 								ret_q := instantiate_callable_return_type(c, fs, md.TypeParams, md.Params, eff_ret, msite, e.Args, e.ArgNames, e.TypeArgs, false)
 								ob := extract_owner_type_bindings_for_target(c, fs, qobj, nil, decl_owner_q)

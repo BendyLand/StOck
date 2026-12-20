@@ -111,7 +111,7 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "  -d, --disasm             Print constant pool and disassembled VM instructions")
 		fmt.fprintln(w, "  -h, --help               Show this help message")
 	case .Repl:
-		fmt.fprintln(w, "Usage: stock repl [-L <dir|file.star>]")
+		fmt.fprintln(w, "Usage: stock repl [-L <dir|file.star>] [file.st ...]")
 		fmt.fprintln(w, "")
 		fmt.fprintln(w, "Options:")
 		fmt.fprintln(w, "  -L, --lib <dir|file.star> Add precompiled .star library or search directory")
@@ -142,7 +142,7 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "Usage: stock [options] <filepath.st | filepath.star | pkg_dir> [args...]")
 		fmt.fprintln(w, "       stock run [--disasm] [-L <lib>] [filepath.st | filepath.star | pkg_dir] [--] [args...]")
 		fmt.fprintln(w, "       stock -e '<code>' [args...]")
-		fmt.fprintln(w, "       stock repl [-L <lib>]")
+		fmt.fprintln(w, "       stock repl [-L <lib>] [file.st ...]")
 		fmt.fprintln(w, "       stock docs [-L <lib>] [--no-color] <construct | symbol | std.<module>>")
 		fmt.fprintln(w, "       stock docs --json")
 		fmt.fprintln(w, "       stock fmt [-w | --write] [--check] [--spaces[=<N>]] <file_or_dir...>")
@@ -572,8 +572,10 @@ parse_cli_args :: proc(
 				val, emsg, vok := consume_flag_value(raw_args, &i, a, "-L", "--lib", "-L", err_alloc)
 				if !vok do return cli, emsg, false
 				append(&cli.lib_paths, val)
+			} else if len(a) > 1 && a[0] == '-' {
+				return cli, fmt.aprintf("Unknown 'stock repl' option '%s'", a, allocator = err_alloc), false
 			} else {
-				return cli, fmt.aprintf("Unknown 'stock repl' argument '%s'", a, allocator = err_alloc), false
+				append(&cli.targets, a)
 			}
 			i += 1
 		}
