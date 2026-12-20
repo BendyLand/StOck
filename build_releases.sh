@@ -71,8 +71,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Minimal shim satisfying MSVC/Odin float-used symbol when linking COFF objects via MinGW CRT.
-printf 'int _fltused = 0;\n' > "$TMP_DIR/win_fltused.c"
+# Minimal shim satisfying MSVC/Odin symbols (_fltused and x64 __chkstk -> MinGW ___chkstk_ms)
+# when linking Odin COFF objects via zig cc's MinGW CRT.
+cat << 'EOF' > "$TMP_DIR/win_fltused.c"
+int _fltused = 0;
+#if defined(__x86_64__)
+extern void ___chkstk_ms(void);
+__attribute__((naked)) void __chkstk(void) {
+	__asm__ volatile("jmp ___chkstk_ms");
+}
+#endif
+EOF
 
 BUILT=()
 SKIPPED=()
@@ -129,7 +138,7 @@ build_one() {
 				-o "$out_path"
 			;;
 		macos)
-			"$ZIG_BIN" cc -target "$zig_target" -Wl,-x \
+			"$ZIG_BIN" cc -target "$zig_target" -s \
 				"$obj_path" \
 				-lSystem \
 				-o "$out_path"
