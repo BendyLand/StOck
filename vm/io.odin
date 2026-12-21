@@ -458,6 +458,35 @@ write_padded_field :: proc(
 	}
 }
 
+@(private = "file")
+group_decimal_thousands :: proc(core: string, allocator: mem.Allocator) -> string {
+	if len(core) == 0 || core[0] < '0' || core[0] > '9' {
+		return core
+	}
+	int_end := strings.index_byte(core, '.')
+	if int_end < 0 {
+		int_end = len(core)
+	}
+	if int_end <= 3 {
+		return core
+	}
+	commas := (int_end - 1) / 3
+	b := strings.builder_make(0, len(core) + commas, allocator)
+	first_group := int_end % 3
+	if first_group == 0 {
+		first_group = 3
+	}
+	strings.write_string(&b, core[:first_group])
+	for pos := first_group; pos < int_end; pos += 3 {
+		strings.write_byte(&b, ',')
+		strings.write_string(&b, core[pos : pos + 3])
+	}
+	if int_end < len(core) {
+		strings.write_string(&b, core[int_end:])
+	}
+	return strings.to_string(b)
+}
+
 format_printf :: proc(
 	vm: ^VM,
 	fmt_str: string,
@@ -493,12 +522,14 @@ format_printf :: proc(
 		force_plus := false
 		space_sign := false
 		zero_pad := false
+		group_thousands := false
 		for i < len(fmt_str) {
 			switch fmt_str[i] {
 			case '-': left_align = true; i += 1; continue
 			case '+': force_plus = true; i += 1; continue
 			case ' ': space_sign = true; i += 1; continue
 			case '0': zero_pad = true; i += 1; continue
+			case ',': group_thousands = true; i += 1; continue
 			}
 			break
 		}
@@ -546,6 +577,9 @@ format_printf :: proc(
 			}
 			prefix := "-" if neg else ("+" if force_plus else (" " if space_sign else ""))
 			core := format_uint_base(uv, 10, false, allocator)
+			if group_thousands {
+				core = group_decimal_thousands(core, allocator)
+			}
 			write_padded_field(&out, prefix, core, width, left_align, zero_pad)
 		case 'x', 'X':
 			uv := transmute(u64)coerce_printf_int(arg)
@@ -565,6 +599,9 @@ format_printf :: proc(
 			sgn, core := format_fixed_float(fv, p, allocator)
 			if sgn == "" {
 				sgn = "+" if force_plus else (" " if space_sign else "")
+			}
+			if group_thousands {
+				core = group_decimal_thousands(core, allocator)
 			}
 			write_padded_field(&out, sgn, core, width, left_align, zero_pad)
 		case 'c':

@@ -102,7 +102,7 @@ Start with the [interactive browser docs](https://bendyland.github.io/StOck/) or
 
 ## CLI Cheat Sheet
 
-Flags (`-e`/`--eval`, `-L`/`--lib`, `--emit`, `-o`/`--output`, `-d`/`--disasm`, `-i`/`--info`, `-m`/`--merge`, `-s`/`--star`, `-q`/`--quiet`, `-f`/`--filter`) can appear before or after the target path (anything after `--` is forwarded verbatim to your StOck program):
+When running a script or package directly (`stock [options] <target> [args...]`), host flags precede `<target>` and every argument after `<target>` is forwarded directly to your StOck program—behaving identically to a bundled native binary (for subcommands and `--emit` / `--merge` / `--info` / `bundle`, options can appear before or after the target):
 
 ```sh
 # Run a .st file, stock.toml project directory, or -e one-liner
@@ -233,7 +233,7 @@ For contributors or anyone curious about how StOck works internally:
 ```text
 .
 ├── main.odin          # CLI entrypoint & self-bundled native executable runner
-├── cli.odin           # Position-independent CLI option parser & usage help
+├── cli.odin           # CLI option parser, subcommand dispatch & usage help
 ├── build_releases.sh  # Cross-platform release builder (Linux, macOS & Windows on x86_64 & ARM64)
 ├── tokens/            # Lexer, indentation layout tracker & string interpolation
 ├── ast/               # Front-end (.st) and IR AST node definitions
@@ -250,7 +250,7 @@ For contributors or anyone curious about how StOck works internally:
 ├── lsp/               # Native JSON-RPC 2.0 Language Server (diagnostics, hover, rename, symbols, fmt)
 ├── editors/           # First-party Tree-sitter grammar & Helix editor queries
 ├── examples/          # Example programs, multi-file packages, error showcases, logscope.st & shipctl.st
-├── tests/             # Odin unit suites (63 tests across 7 packages) & 24 StOck (.st / .star) suites (120 @test cases)
+├── tests/             # Odin unit suites (65 tests across 7 packages) & 24 StOck (.st / .star) suites (120 @test cases)
 └── docs/              # Beginner Markdown guides & offline HTML docs (docs/index.html)
 ```
 

@@ -87,6 +87,8 @@ collect_free_mentions :: proc(
 		for el in e.Elems {
 			collect_free_mentions(el, bound, out, arena, out_nodes)
 		}
+	case ast.StTypeAscription:
+		collect_free_mentions(e.Expr, bound, out, arena, out_nodes)
 	case ast.StRange:
 		collect_free_mentions(e.Start, bound, out, arena, out_nodes)
 		collect_free_mentions(e.End, bound, out, arena, out_nodes)
@@ -201,6 +203,8 @@ scan_captured_vars_in_expr :: proc(expr: ^ast.StExpr, captured: ^map[string]bool
 		for el in e.Elems {
 			scan_captured_vars_in_expr(el, captured, arena)
 		}
+	case ast.StTypeAscription:
+		scan_captured_vars_in_expr(e.Expr, captured, arena)
 	case ast.StRange:
 		scan_captured_vars_in_expr(e.Start, captured, arena)
 		scan_captured_vars_in_expr(e.End, captured, arena)

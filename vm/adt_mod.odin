@@ -183,7 +183,7 @@ handle_result_invoke_method :: proc(
 
 	if arity == 1 {
 		switch method_name {
-		case "getOrElse":
+		case "getOrElse", "unwrapOr":
 			push(vm, payload if is_ok else args[0])
 			return false
 		case "unwrapOrElse":
@@ -207,7 +207,7 @@ handle_result_invoke_method :: proc(
 				return false
 			}
 			return start_single_hoc(vm, .ResMapErr, args[0], payload, types.Data{}, allocator)
-		case "flatMap":
+		case "flatMap", "andThen":
 			if !is_ok {
 				push(vm, receiver)
 				return false

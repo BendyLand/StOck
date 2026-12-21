@@ -49,7 +49,7 @@ println(firstSquares) // List(1, 9, 25, 49)
 
 ### Mutable Builders: `ArrayBuffer`, `MutableMap`, `MutableSet`
 
-When accumulating items in a loop, use `ArrayBuffer` (then call `.toList` if you want an immutable result at the end):
+When accumulating items in a loop, use `ArrayBuffer`. In-place mutators (`.append`, `.push`, `.pop`, `.insert`, `.removeAt`, `.clear`) modify the buffer directly, while non-mutating combinators (`.map`, `.filter`, `.distinct`, `.sorted`) preserve the collection type and return a new `ArrayBuffer` (call `.toList` whenever you want an immutable `List` at the end):
 
 ```st
 val buf = ArrayBuffer.empty[String]
@@ -105,7 +105,7 @@ parsePort("8080") match
 ```
 
 Handy shortcuts on both `Option` and `Result`:
-- **`expr?` early-return operator** — unwraps `Some(v)` / `Ok(v)` or immediately unwinds active `defer`s and returns `None` / `Err(e)` from the enclosing function!
+- **`expr?` early-return operator** — unwraps `Some(v)` / `Ok(v)` or immediately unwinds active `defer`s and returns `None` / `Err(e)` from the nearest enclosing `def` or `=>` lambda! *(Inside `xs.map(x => parse(x)?)`, `?` returns from the lambda itself; use a `for` loop when you want `?` to exit the outer `def`.)*
 - **Monadic `for ... yield`** — chains multiple `Option`s or `Result`s cleanly without nested `match` blocks:
 
 ```st

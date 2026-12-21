@@ -1505,8 +1505,10 @@ token_kind_active_keyword :: proc(k: TokenKind) -> (string, bool) {
 	case .KwContinue:  return "continue", true
 	case .KwDefer:     return "defer", true
 	case .KwExtension: return "extension", true
+	case .KeywordLet:  return "let", true
+	case .KeywordElif: return "elif", true
+	case .KeywordEnd:  return "end", true
 	case .Ident, .IntLit, .FloatLit, .StringLit, .CharLit, .Newline, .Indent, .Dedent,
-	     .KeywordLet, .KeywordElif, .KeywordEnd,
 	     .LParen, .RParen, .LBracket, .RBracket, .LBrace, .RBrace,
 	     .Colon, .ColonColon, .Comma, .Dot, .Semicolon, .At, .Question,
 	     .FatArrow, .LeftArrow, .RightArrow, .Subtype, .CustomOp,

@@ -241,3 +241,29 @@ println(ok)
 """,
 		"3:1: Unexpected character '#'"
 	)
+
+	expectCompileFailure(
+		exe, tmpDir, "unknown_stdlib_module_method.st",
+		"""@main def run(): Unit =
+	println(Time.nowMillis())
+""",
+		"unknown method 'nowMillis' on 'Time'"
+	)
+
+	expectCompileFailure(
+		exe, tmpDir, "unknown_builtin_type_method.st",
+		"""@main def run(): Unit =
+	val spec = Cli.spec("ledger").bogusOption("x")
+	println(spec)
+""",
+		"unknown method 'bogusOption' on 'CliSpec'"
+	)
+
+	expectCompileFailure(
+		exe, tmpDir, "invalid_parenthesized_ascription.st",
+		"""def takeInt(n: Int): Int = n
+@main def run(): Unit =
+	println(takeInt(("not-an-int": Int)))
+""",
+		"Type error in type ascription: expected 'Int', got 'String'"
+	)

@@ -136,7 +136,7 @@ println(s"env=${compute(6)}")
 	assertEq(starRun.exitCode, 0)
 	assertEq(starRun.stdout.trim, "env=42")
 
-@test("CLI flags (--emit, -o/--output, --disasm) work in any position and reject unknown flags")
+@test("CLI build flags (--emit, -o/--output) work trailing --emit while direct run forwards post-target flags")
 def testPositionIndependentCliFlags(): Unit =
 	val exe = resolveStockExe()
 	val tmpDir = assertOk(Fs.createTempDir("stock-cli-flex-"))
@@ -152,21 +152,26 @@ def testPositionIndependentCliFlags(): Unit =
 """
 	assertOk(Fs.writeString(srcPath, src))
 
-	// `--emit` and `-o` AFTER the source file
-	val emitAfter = assertOk(Process.run(List(exe, srcPath, "--emit", "-o", starA)))
+	// `--emit` before target with `-o` AFTER the source file
+	val emitAfter = assertOk(Process.run(List(exe, "--emit", srcPath, "-o", starA)))
 	assertEq(emitAfter.exitCode, 0, s"emitAfter stderr: ${emitAfter.stderr}")
 	assertTrue(Fs.isFile(starA))
 
-	// `--output=<path>` (implying `--emit`) AFTER the source file
-	val emitEq = assertOk(Process.run(List(exe, srcPath, s"--output=$starB")))
+	// `--output=<path>` (implying `--emit`) before the source file
+	val emitEq = assertOk(Process.run(List(exe, s"--output=$starB", srcPath)))
 	assertEq(emitEq.exitCode, 0, s"emitEq stderr: ${emitEq.stderr}")
 	assertTrue(Fs.isFile(starB))
 
-	// `--disasm` AFTER the target and interleaved with program arguments
-	val disasmAfter = assertOk(Process.run(List(exe, starA, "first", "--disasm", "second")))
-	assertEq(disasmAfter.exitCode, 0, s"disasmAfter stderr: ${disasmAfter.stderr}")
-	assertTrue(disasmAfter.stdout.contains("=== Constant Pool"), disasmAfter.stdout)
-	assertTrue(disasmAfter.stdout.contains("flex=[first,second]"), disasmAfter.stdout)
+	// `--disasm` BEFORE target disassembles, while `-d`, `-h`, `-o`, `--disasm` AFTER target forward into `Sys.args`!
+	val disasmBefore = assertOk(Process.run(List(exe, "--disasm", starA, "add", "42.10", "-d", "-2d", "-h")))
+	assertEq(disasmBefore.exitCode, 0, s"disasmBefore stderr: ${disasmBefore.stderr}")
+	assertTrue(disasmBefore.stdout.contains("=== Constant Pool"), disasmBefore.stdout)
+	assertTrue(disasmBefore.stdout.contains("flex=[add,42.10,-d,-2d,-h]"), disasmBefore.stdout)
+
+	val directForward = assertOk(Process.run(List(exe, starA, "first", "--disasm", "-o", "out.json", "second")))
+	assertEq(directForward.exitCode, 0, s"directForward stderr: ${directForward.stderr}")
+	assertFalse(directForward.stdout.contains("=== Constant Pool"), directForward.stdout)
+	assertTrue(directForward.stdout.contains("flex=[first,--disasm,-o,out.json,second]"), directForward.stdout)
 
 	// Unknown flag before target fails cleanly instead of acting as a filename
 	val badFlag = assertOk(Process.run(List(exe, "--unknown-flag", srcPath)))

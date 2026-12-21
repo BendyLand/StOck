@@ -301,7 +301,8 @@ alloc_process_result_struct :: proc(
 	s.inline[4] = {"stdoutBytes", make_bytes_from_slice(vm, stdout_raw)}
 	s.inline[5] = {"stderrBytes", make_bytes_from_slice(vm, stderr_raw)}
 	s.inline[6] = {"success", types.data(exit_code == 0, nil)}
-	s.count = 7
+	s.inline[7] = {"ok", types.data(exit_code == 0, nil)}
+	s.count = 8
 
 	id := alloc_heap_obj(vm, s)
 	return types.data(types.ref(id), nil)

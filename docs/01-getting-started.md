@@ -119,11 +119,11 @@ Try running it with arguments:
 # Hello, Bob!
 ```
 
-> **Passing flags to your script:** If your script accepts its own `--flags` that might look like `stock` CLI flags, place `--` before your script's arguments:
+> **Passing flags to your script:** `stock` stops parsing its own flags as soon as it encounters your target file or package path—so flags like `-d`, `-h`, or `-o` after the target are forwarded straight to `@main` (behaving identically to a `stock bundle` executable):
 > ```sh
-> ./stock greet.st -- --verbose Alice
+> ./stock greet.st --verbose Alice
 > ```
-> *(When you compile a standalone native executable with `stock bundle greet.st -o greet`, `./greet --verbose Alice` forwards every flag directly to `@main`—no `--` needed!)*
+> *(Host options like `--disasm` or `-L <lib>` simply precede the target, e.g. `./stock -L libs/ greet.st --verbose Alice`.)*
 
 ---
 
@@ -140,7 +140,7 @@ You only need one command (`stock <file.st>`) to get going. Later on, these buil
 | Format `.st` source files (stdout or `-w` in place) | `stock fmt [-w] src/` |
 | Run `@test` unit tests | `stock test` |
 | Bundle a standalone native executable | `stock bundle app.st -o my_app` |
-| Compile to a portable `.star` archive | `stock app.st -o app.star` |
+| Compile to a portable `.star` archive | `stock --emit app.st -o app.star` |
 | Inspect or combine `.star` archives | `stock --info app.star` / `stock --merge a.star b.star -o all.star` |
 | Start the Language Server for editors | `stock lsp` |
 | See all CLI flags | `stock --help` |

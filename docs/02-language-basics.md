@@ -84,7 +84,7 @@ val host = "localhost"
 val snippet = s"""{"host": "$host", "path": "C:\temp"}"""
 ```
 
-Comments use `//` for single lines and `/* ... */` for block comments (which can be nested!). If you ever need an identifier that matches a reserved keyword (like `type` or `match`), wrap it in backticks: `` val `type` = "user" ``.
+Comments use `//` for single lines and `/* ... */` for block comments (which can be nested!). Note that `String.length` returns the $O(1)$ UTF-8 byte length (so `"é".length == 2`), while `.runeCount` counts decoded Unicode scalar values (`"é".runeCount == 1`). If you ever need an identifier that matches a reserved keyword (such as `type`, `match`, or optional block-terminator `end`—run `stock docs keywords` to see all 39), wrap it in backticks: `` val `end` = 100 ``.
 
 ---
 

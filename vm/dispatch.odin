@@ -1151,6 +1151,11 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 					return jumped_ae
 				}
 			}
+			if x.type_name == "RegexMatch" {
+				if jumped_rm, handled_rm := handle_regex_match_invoke(vm, receiver, x, method_name, arity, allocator); handled_rm {
+					return jumped_rm
+				}
+			}
 			if arity == 0 {
 				if pc_addr, has_p := lookup_method_pc(vm, x.type_name, ".$get$", method_name); has_p {
 					push_call_frame(vm, vm.pc + 1)
@@ -1363,6 +1368,16 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 
 		case ^heap.FfiHandle:
 			return handle_ffi_handle_invoke(vm, receiver, x, method_name, arity, allocator)
+
+		case ^heap.Closure:
+			if arity == 0 && method_name == "toString" {
+				_ = pop(vm, allocator)
+				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
+				return false
+			}
+			if method_name == "apply" {
+				return dispatch_call_value(vm, arity, allocator)
+			}
 		}
 	}
 
@@ -1414,11 +1429,13 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			}
 			push(vm, types.data(rune(s[idx]), nil))
 			return false
-		} else if method_name == "substring" && arity == 2 {
+		} else if (method_name == "substring" || method_name == "slice") && (arity == 1 || arity == 2) {
 			start_idx := int(utils.to_int(args[0].value))
-			end_idx := int(utils.to_int(args[1].value))
+			end_idx := int(utils.to_int(args[1].value)) if arity == 2 else len(s)
 			if start_idx < 0 || end_idx < start_idx || end_idx > len(s) {
-				fmt.eprintfln("String.substring out of bounds: [%d:%d]", start_idx, end_idx)
+				emsg := fmt.aprintf("String.%s out of bounds: [%d:%d] (length %d)", method_name, start_idx, end_idx, len(s), allocator = allocator)
+				if comptime_abort(vm, emsg) do return false
+				fmt.eprintln(emsg)
 				vm_fatal_exit(vm)
 			}
 			push(vm, types.Data{kind = string, value = s[start_idx:end_idx]})

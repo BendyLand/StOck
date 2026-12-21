@@ -19,6 +19,7 @@ Parser :: struct {
 	panic_line:         int,
 	disallow_colon_arg: bool,
 	in_call_arg:        bool,
+	in_paren_group:     bool,
 }
 
 tok_span :: proc(t: tok.Token) -> ast.ByteSpan {
@@ -1242,6 +1243,9 @@ rewrite_placeholders_in_expr :: proc(p: ^Parser, expr: ^ast.StExpr, params: ^[dy
 			elems[idx] = rewrite_placeholders_in_expr(p, el, params)
 		}
 		return ast.box_st_expr(ast.StTupleExpr{Elems = elems}, p.arena)
+	case ast.StTypeAscription:
+		inner := rewrite_placeholders_in_expr(p, e.Expr, params)
+		return ast.box_st_expr(ast.StTypeAscription{Expr = inner, Type = e.Type}, p.arena)
 	case ast.StMember:
 		obj := rewrite_placeholders_in_expr(p, e.Object, params)
 		return ast.box_st_expr(ast.StMember{Object = obj, Member = e.Member, MemberSpan = e.MemberSpan}, p.arena)
@@ -2062,10 +2066,13 @@ parse_st_pow :: proc(p: ^Parser) -> ^ast.StExpr {
 parse_call_arguments :: proc(p: ^Parser, callee: ^ast.StExpr, targs: []^ast.StType) -> ^ast.StExpr {
 	saved_no_colon := p.disallow_colon_arg
 	saved_in_arg := p.in_call_arg
+	saved_in_paren := p.in_paren_group
 	p.disallow_colon_arg = false
+	p.in_paren_group = false
 	defer {
 		p.disallow_colon_arg = saved_no_colon
 		p.in_call_arg = saved_in_arg
+		p.in_paren_group = saved_in_paren
 	}
 
 	args := make([dynamic]^ast.StExpr, 0, p.arena)
@@ -2333,33 +2340,48 @@ parse_st_primary :: proc(p: ^Parser) -> ^ast.StExpr {
 	case .LBrace:
 		saved_no_colon := p.disallow_colon_arg
 		saved_in_arg := p.in_call_arg
+		saved_in_paren := p.in_paren_group
 		p.disallow_colon_arg = false
 		p.in_call_arg = false
+		p.in_paren_group = false
 		defer {
 			p.disallow_colon_arg = saved_no_colon
 			p.in_call_arg = saved_in_arg
+			p.in_paren_group = saved_in_paren
 		}
 		return parse_stmt_block_until(p, .RBrace, "Expected '}' to close block expression")
 	case .LParen:
 		saved_no_colon := p.disallow_colon_arg
 		saved_in_arg := p.in_call_arg
+		saved_in_paren := p.in_paren_group
 		p.disallow_colon_arg = false
 		p.in_call_arg = false
+		p.in_paren_group = true
 		defer {
 			p.disallow_colon_arg = saved_no_colon
 			p.in_call_arg = saved_in_arg
+			p.in_paren_group = saved_in_paren
 		}
 		if match(p, .RParen) {
 			return ast.box_st_expr(ast.StBlock{Stmts = nil}, p.arena)
 		}
 		saved_ph := p.placeholder_seen
 		first := parse_st_expr(p)
+		if match(p, .Colon) {
+			p.in_paren_group = false
+			ascribed_expr := wrap_placeholder_lambda(p, first, saved_ph)
+			ascribed_type := parse_type(p)
+			consume(p, .RParen, "Expected ')' after type ascription")
+			return ast.box_st_expr(ast.StTypeAscription{Expr = ascribed_expr, Type = ascribed_type}, p.arena)
+		}
 		if match(p, .Comma) {
 			elems := make([dynamic]^ast.StExpr, 0, p.arena)
-			append(&elems, first)
+			append(&elems, wrap_placeholder_lambda(p, first, saved_ph))
 			if !check(p, .RParen) {
 				for !is_at_end(p) && !check(p, .RParen) {
-					append(&elems, parse_st_expr(p))
+					el_ph := p.placeholder_seen
+					el_expr := parse_st_expr(p)
+					append(&elems, wrap_placeholder_lambda(p, el_expr, el_ph))
 					if !match(p, .Comma) || p.panic_mode do break
 				}
 			}
@@ -2429,6 +2451,9 @@ is_colon_arg_ahead :: proc(p: ^Parser) -> bool {
 	next := peek_offset(p, 1)
 	if next.kind == .Indent {
 		return true
+	}
+	if p.in_paren_group {
+		return false
 	}
 	if next.kind == .Ident && peek_offset(p, 2).kind == .FatArrow {
 		return true

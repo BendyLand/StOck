@@ -1045,6 +1045,25 @@ render_language_constructs_index :: proc(use_color: bool, alloc: mem.Allocator) 
 		strings.write_string(&b, title)
 	}
 	strings.write_string(&b, "\n  Core declarations, expressions, control-flow constructs, and operators available in StOck.")
+	active_kws := tok.collect_active_keywords(context.temp_allocator)
+	if len(active_kws) > 0 {
+		write_doc_section_header(&b, fmt.tprintf("Reserved Lexer Keywords (%d — wrap in backticks like `end` to use as an identifier):", len(active_kws)), use_color)
+		strings.write_string(&b, "\n    ")
+		line_cols := 4
+		for kw, idx in active_kws {
+			if idx > 0 {
+				if line_cols + 2 + len(kw) > 84 {
+					strings.write_string(&b, ",\n    ")
+					line_cols = 4
+				} else {
+					strings.write_string(&b, ", ")
+					line_cols += 2
+				}
+			}
+			strings.write_string(&b, kw)
+			line_cols += len(kw)
+		}
+	}
 	write_doc_section_header(&b, "Available Construct Topics:", use_color)
 
 	max_topic := 0
@@ -1496,7 +1515,7 @@ format_repl_doc_query :: proc(
 	}
 	if !is_explicit_import && !is_stdlib_sym_shadowed(state, q) {
 		q_low := strings.to_lower(q, context.temp_allocator)
-		if q_low == "syntax" || q_low == "keywords" || q_low == "constructs" || q_low == "language" {
+		if q_low == "syntax" || q_low == "constructs" || q_low == "language" {
 			return render_language_constructs_index(use_color, alloc), true
 		}
 	}

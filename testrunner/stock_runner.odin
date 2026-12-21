@@ -70,8 +70,13 @@ resolve_stock_test_targets :: proc(raw_targets: []string, alloc: mem.Allocator) 
 	files := make([dynamic]string, 0, alloc)
 	effective := raw_targets
 	default_dir := [1]string{"tests/stock"}
+	fallback_dir := [1]string{"."}
 	if len(effective) == 0 {
-		effective = default_dir[:]
+		if os.is_dir("tests/stock") {
+			effective = default_dir[:]
+		} else {
+			effective = fallback_dir[:]
+		}
 	}
 
 	for t in effective {
@@ -87,6 +92,73 @@ resolve_stock_test_targets :: proc(raw_targets: []string, alloc: mem.Allocator) 
 	return files[:]
 }
 
+@(private = "file")
+append_unique_lib_path :: proc(paths: ^[dynamic]string, cand: string, alloc: mem.Allocator) {
+	if len(cand) == 0 do return
+	cleaned := utils.path_clean(cand, alloc)
+	if len(cleaned) == 0 do return
+	for existing in paths^ {
+		if utils.path_clean(existing, alloc) == cleaned {
+			return
+		}
+	}
+	append(paths, cleaned)
+}
+
+@(private = "file")
+build_suite_lib_paths :: proc(suite_path: string, base_libs: []string, raw_targets: []string, alloc: mem.Allocator) -> []string {
+	out := make([dynamic]string, 0, len(base_libs) + 6, alloc)
+	for lp in base_libs {
+		append_unique_lib_path(&out, lp, alloc)
+	}
+
+	suite_dir := utils.path_dir(utils.path_clean(suite_path, alloc), alloc)
+	cur := suite_dir
+	tests_parent := ""
+	manifest_root := ""
+	for step := 0; step < 32 && len(cur) > 0; step += 1 {
+		if manifest_root == "" && os.exists(utils.path_join(cur, "stock.toml", alloc)) {
+			manifest_root = cur
+		}
+		base := utils.path_base(cur, alloc)
+		if base == "tests" || base == "test" {
+			tests_parent = utils.path_dir(cur, alloc)
+		}
+		parent := utils.path_dir(cur, alloc)
+		if parent == cur || parent == "" {
+			break
+		}
+		cur = parent
+	}
+
+	if manifest_root != "" {
+		append_unique_lib_path(&out, manifest_root, alloc)
+		src_dir := utils.path_join(manifest_root, "src", alloc)
+		if os.is_dir(src_dir) {
+			append_unique_lib_path(&out, src_dir, alloc)
+		}
+	}
+	if tests_parent != "" {
+		append_unique_lib_path(&out, tests_parent, alloc)
+		src_dir := utils.path_join(tests_parent, "src", alloc)
+		if os.is_dir(src_dir) {
+			append_unique_lib_path(&out, src_dir, alloc)
+		}
+	}
+	for rt in raw_targets {
+		rt_clean := utils.path_clean(rt, alloc)
+		if os.is_dir(rt_clean) {
+			rt_base := utils.path_base(rt_clean, alloc)
+			if rt_base == "tests" || rt_base == "test" {
+				append_unique_lib_path(&out, utils.path_dir(rt_clean, alloc), alloc)
+			} else {
+				append_unique_lib_path(&out, rt_clean, alloc)
+			}
+		}
+	}
+	return out[:]
+}
+
 run_single_suite_file :: proc(
 	suite_path: string,
 	opts: StockTestOptions,
@@ -98,6 +170,18 @@ run_single_suite_file :: proc(
 	defer {
 		ast.free_node_positions()
 		utils.destroy_arena(arena)
+	}
+
+	suite_libs := build_suite_lib_paths(suite_path, opts.lib_paths, opts.targets, alloc)
+	if len(suite_libs) > 0 {
+		compile.set_extra_lib_paths(suite_libs)
+	}
+	defer {
+		if len(opts.lib_paths) > 0 {
+			compile.set_extra_lib_paths(opts.lib_paths)
+		} else {
+			compile.clear_extra_lib_paths()
+		}
 	}
 
 	target_to_load := suite_path

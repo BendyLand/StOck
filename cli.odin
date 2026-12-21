@@ -153,7 +153,7 @@ print_usage :: proc(to_stdout: bool = false, topic: CliHelpTopic = .General) {
 		fmt.fprintln(w, "       stock test [--star] [--quiet] [--filter <substr>] [-L <lib>] [file_or_dir...]")
 		fmt.fprintln(w, "       stock lsp [--stdio]")
 		fmt.fprintln(w, "")
-		fmt.fprintln(w, "Options (accepted before or after target file):")
+		fmt.fprintln(w, "Options (must precede <target> when running; accepted anywhere for subcommands/--emit):")
 		fmt.fprintln(w, "  -e, --eval '<code>'      Evaluate inline StOck code and forward trailing [args...]")
 		fmt.fprintln(w, "      --bundle             Produce a zero-dependency standalone native executable")
 		fmt.fprintln(w, "      --emit               Compile .st source/package to a .star bytecode archive")
@@ -399,6 +399,12 @@ parse_cli_args :: proc(
 				continue
 			}
 			saw_positional_before_subcmd = true
+			// Direct execution (`stock [host_opts] <target> [prog_args...]`) stops parsing
+			// host flags as soon as `<target>` is encountered, forwarding all trailing tokens
+			// verbatim into `Sys.args` (just like `stock -e`, `python`, `node`, and `#!` runners).
+			if !saw_emit && !saw_bundle && !saw_merge && !saw_info && !saw_internal_test {
+				break
+			}
 		}
 		p1 += 1
 	}
@@ -763,11 +769,7 @@ parse_cli_args :: proc(
 					i += 1
 					continue
 				}
-				if !after_dd && (a == "--disasm" || a == "-d") {
-					cli.disasm = true
-				} else {
-					append(&cli.prog_args, a)
-				}
+				append(&cli.prog_args, a)
 			}
 			i += 1
 		}
@@ -1126,6 +1128,9 @@ parse_cli_args :: proc(
 		a := raw_args[i]
 		if !after_dd && a == "--" {
 			after_dd = true
+			if len(cli.targets) == 0 && detected_subcmd == "run" && os.exists("stock.toml") {
+				append(&cli.targets, ".")
+			}
 			i += 1
 			continue
 		}
@@ -1191,15 +1196,9 @@ parse_cli_args :: proc(
 				append(&cli.targets, a)
 			}
 		} else {
-			// After `<target>` (and before `--`): allow `--disasm` / `-d` in any position,
-			// while forwarding all program arguments and program-specific flags to `@main(args)`.
-			if a == "--disasm" || a == "-d" {
-				cli.disasm = true
-			} else if detected_subcmd == "run" && (a == "--emit" || is_output_flag(a)) {
-				return cli, "Cannot use '--emit' or '-o' with 'stock run' (use 'stock --emit ...')", false
-			} else {
-				append(&cli.prog_args, a)
-			}
+			// After `<target>` in Run mode: forward every trailing argument (including
+			// `-d`, `--disasm`, `-h`, `--help`, `-o`, `-2d`, etc.) verbatim into `Sys.args`.
+			append(&cli.prog_args, a)
 		}
 		i += 1
 	}

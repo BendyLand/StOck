@@ -81,10 +81,12 @@ Run your tests from the terminal:
 # Discover and run all *_test.st files
 stock test
 
-# Run a single test file or filter by name
+# Run a single test file, package directory, or filter by name
 stock test math_test.st
 stock test --filter clamp
 ```
+
+`stock test` automatically includes same-package sibling `.st` files and adds the enclosing project root to the package search path—so test files inside your package directory or a `tests/` subdirectory can reference same-package declarations or `import mypkg.*` directly without `../` relative paths.
 
 Common assertions in `std.test`:
 - `assertEq(actual, expected)` / `assertNe(actual, unexpected)`
@@ -107,7 +109,7 @@ stock bundle main.st -o my_app
 stock bundle main.st --target-bin dist/stock-linux-arm64 -o dist/my_app-arm64
 
 # 2. Compile an application or reusable library package into a .star archive
-stock main.st -o app.star
+stock --emit main.st -o app.star
 stock --emit mylib/ -o dist/mylib.star
 
 # 3. Import a precompiled .star library via -L (or stock.toml / STOCK_LIB_PATH / ~/.stock/lib)

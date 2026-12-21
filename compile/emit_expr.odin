@@ -734,6 +734,11 @@ emit_st_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) {
 		}
 		st_emit(c, .Push, types.data(i64(len(e.Elems)), nil))
 		st_emit(c, .MakeVariant, types.data("$Tuple", c.arena))
+	case ast.StTypeAscription:
+		check_type_assignable(c, fs, e.Type, e.Expr, "type ascription")
+		fs.tco.in_tail_pos = at_tail
+		emit_st_expr(c, fs, e.Expr)
+		fs.tco.in_tail_pos = false
 	case ast.StRange:
 		emit_range_as_list(c, fs, e)
 	case ast.StIdent:
@@ -1465,13 +1470,23 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 			st_emit(c, .Push, types.data(nil, nil))
 			return
 		}
-		// Unqualified `Enum.Case` or pure `Object.valField`
+		// Unqualified `Enum.Case` or pure `Object.valField` or stdlib module member
 		if !is_shadowed(c, fs, id.Name) {
 			if qenum, emap, is_enum := resolve_pkg_enum(c, fs, id.Name); is_enum {
-				if ec, has_case := emap[m.Member]; has_case && len(ec.Params) == 0 {
-					vtag := fmt.aprintf("%s#%s", qenum, m.Member, allocator = c.arena)
-					st_emit(c, .Push, types.data(i64(0), nil))
-					st_emit(c, .MakeVariant, types.data(vtag, c.arena))
+				if ec, has_case := emap[m.Member]; has_case {
+					if len(ec.Params) == 0 {
+						vtag := fmt.aprintf("%s#%s", qenum, m.Member, allocator = c.arena)
+						st_emit(c, .Push, types.data(i64(0), nil))
+						st_emit(c, .MakeVariant, types.data(vtag, c.arena))
+						return
+					}
+					compile_error(fs.filepath, "Compile error: enum case '%s.%s' requires %d argument(s)", id.Name, m.Member, len(ec.Params))
+					st_emit(c, .Push, types.data(nil, nil))
+					return
+				}
+				if _, has_comp_obj := resolve_pkg_object(c, fs, id.Name); !has_comp_obj {
+					report_unknown_enum_case(c, fs, qenum, id.Name, m.Member)
+					st_emit(c, .Push, types.data(nil, nil))
 					return
 				}
 			}
@@ -1480,6 +1495,27 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 				fkey := fmt.aprintf("%s.%s", qobj, m.Member, allocator = c.arena)
 				if cidx, is_ct := c.comptime_obj_fields[fkey]; is_ct {
 					st_emit(c, .PushConst, types.data(i64(cidx), nil))
+					return
+				}
+			} else if _, is_cls := resolve_pkg_class(c, fs, id.Name); !is_cls {
+				if id.Name == "Option" {
+					if m.Member == "None" {
+						st_emit(c, .Push, types.data(i64(0), nil))
+						st_emit(c, .MakeVariant, types.data("Option#None", c.arena))
+						return
+					}
+					compile_error(fs.filepath, "Compile error: unknown member '%s' on 'Option' (expected 'Some(...)' or 'None')", m.Member)
+					st_emit(c, .Push, types.data(nil, nil))
+					return
+				}
+				if id.Name == "Result" {
+					compile_error(fs.filepath, "Compile error: unknown member '%s' on 'Result' (expected 'Ok(...)' or 'Err(...)')", m.Member)
+					st_emit(c, .Push, types.data(nil, nil))
+					return
+				}
+				if owner_btag, is_obh := resolve_stdlib_module_handle(fs, id.Name); is_obh && !is_known_stdlib_member(owner_btag, m.Member) {
+					report_unknown_stdlib_module_member(fs, id.Name, owner_btag, m.Member, false)
+					st_emit(c, .Push, types.data(nil, nil))
 					return
 				}
 			}
@@ -1493,10 +1529,21 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 				qsub := pkg_qual(target_pkg, inner_mem.Member, c.arena)
 				if emap, is_enum := c.enums[qsub]; is_enum {
 					check_pkg_visibility(c, fs, target_pkg, qsub, inner_mem.Member)
-					if ec, has_case := emap[m.Member]; has_case && len(ec.Params) == 0 {
-						vtag := fmt.aprintf("%s#%s", qsub, m.Member, allocator = c.arena)
-						st_emit(c, .Push, types.data(i64(0), nil))
-						st_emit(c, .MakeVariant, types.data(vtag, c.arena))
+					if ec, has_case := emap[m.Member]; has_case {
+						if len(ec.Params) == 0 {
+							vtag := fmt.aprintf("%s#%s", qsub, m.Member, allocator = c.arena)
+							st_emit(c, .Push, types.data(i64(0), nil))
+							st_emit(c, .MakeVariant, types.data(vtag, c.arena))
+							return
+						}
+						compile_error(fs.filepath, "Compile error: enum case '%s.%s.%s' requires %d argument(s)", pkg_id_node.Name, inner_mem.Member, m.Member, len(ec.Params))
+						st_emit(c, .Push, types.data(nil, nil))
+						return
+					}
+					if _, has_comp_obj := c.objects[qsub]; !has_comp_obj {
+						disp := fmt.aprintf("%s.%s", pkg_id_node.Name, inner_mem.Member, allocator = c.arena)
+						report_unknown_enum_case(c, fs, qsub, disp, m.Member)
+						st_emit(c, .Push, types.data(nil, nil))
 						return
 					}
 				}
@@ -1513,9 +1560,14 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 		}
 	}
 
-	rec_qtype := infer_static_type_qkey(c, fs, nil, m.Object)
-	if rec_qtype == "" {
-		rec_qtype = infer_static_type_qkey(c, fs, infer_concrete_expr_type(c, fs, m.Object), m.Object)
+	inferred_recv_t := infer_concrete_expr_type(c, fs, m.Object)
+	static_qobj, is_static_obj := is_static_object_expr(c, fs, m.Object)
+	rec_qtype := static_qobj
+	if !is_static_obj {
+		rec_qtype = infer_static_type_qkey(c, fs, nil, m.Object)
+		if rec_qtype == "" {
+			rec_qtype = infer_static_type_qkey(c, fs, inferred_recv_t, m.Object)
+		}
 	}
 	if rec_qtype != "" {
 		check_member_visibility(c, fs, rec_qtype, m.Member)
@@ -1523,21 +1575,30 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 	// Check parenless extension property (`extension (n: Int) def doubled: Int = n * 2`)
 	if !is_stdlib_handle_expr(c, fs, m.Object) {
 		has_own_member := false
-		if rec_qtype != "" {
-			if _, ok_s := lookup_static_struct_field_slot(c, rec_qtype, m.Member); ok_s {
-				has_own_member = true
-			} else if _, _, ok_m := find_method_on_qtype(c, rec_qtype, m.Member); ok_m {
-				has_own_member = true
-			} else if cls, is_cls := c.classes[rec_qtype]; is_cls {
-				for p in cls.Params do if p.Name == m.Member do has_own_member = true
-				for f in cls.Fields do if f.Name == m.Member do has_own_member = true
-			} else if obj, is_obj := c.objects[rec_qtype]; is_obj {
-				for f in obj.Fields do if f.Name == m.Member do has_own_member = true
-			}
+		if is_static_obj {
+			has_own_member = object_has_readable_member(c, static_qobj, m.Member)
+		} else if rec_qtype != "" {
+			has_own_member = qtype_has_readable_member(c, rec_qtype, m.Member)
 		}
 		if !has_own_member {
 			if ext, ok_ext := find_extension_for_expr(c, fs, m.Object, m.Member); ok_ext && !ext.method.HasParens && len(ext.method.Params) == 0 {
 				emit_extension_call(c, fs, ext, m.Object, nil, nil, nil)
+				return
+			}
+		}
+		if is_static_obj && !has_own_member {
+			report_unknown_object_member(c, fs, static_qobj, m.Member, false)
+			st_emit(c, .Push, types.data(nil, nil))
+			return
+		}
+		if rec_qtype != "" && !has_own_member {
+			report_unknown_qtype_member(c, fs, rec_qtype, m.Member, false)
+			st_emit(c, .Push, types.data(nil, nil))
+			return
+		}
+		if rec_qtype == "" && inferred_recv_t != nil {
+			if !check_known_builtin_receiver_member(c, fs, inferred_recv_t, m.Member, false) {
+				st_emit(c, .Push, types.data(nil, nil))
 				return
 			}
 		}
@@ -1549,7 +1610,7 @@ emit_member_read :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMember) {
 			is_self_ctor = false
 		}
 	}
-	if rec_qtype != "" && !is_self_ctor {
+	if rec_qtype != "" && !is_static_obj && !is_self_ctor {
 		if fslot, ok_s := lookup_static_struct_field_slot(c, rec_qtype, m.Member); ok_s {
 			st_emit(c, .GetMember, types.data(i64(fslot), nil))
 			return
@@ -1813,7 +1874,7 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall, at_tail: boo
 			}
 			obj_key := fmt.aprintf("object$%s", qowner, allocator = c.arena)
 			st_emit(c, .Load, types.data(obj_key, c.arena))
-			if md, site, ok_m := find_method_on_qtype(c, qowner, orig_m); ok_m {
+			if md, site, _, ok_m := find_method_and_owner_on_object(c, qowner, orig_m); ok_m {
 				emit_resolved_args(c, fs, call, md.Params, site, orig_m, owner_object = qowner)
 				spec := fmt.aprintf("%s:%d", orig_m, len(md.Params), allocator = c.arena)
 				st_emit(c, .InvokeMethod, types.data(spec, c.arena))
@@ -1828,7 +1889,7 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall, at_tail: boo
 		}
 		// Companion `object.apply(...)` if defined and matching!
 		if qobj, is_obj := resolve_pkg_object(c, fs, name); is_obj {
-			if md, site, has_apply := find_method_on_qtype(c, qobj, "apply"); has_apply && can_match_params(md.Params, call.Args, call.ArgNames, call.ArgSpreads) {
+			if md, site, _, has_apply := find_method_and_owner_on_object(c, qobj, "apply"); has_apply && can_match_params(md.Params, call.Args, call.ArgNames, call.ArgSpreads) {
 				if fs.tco.kind == .Member && fs.enclosing_object == qobj && fs.tco.method_name == "apply" {
 					if try_emit_self_tail_call(c, fs, call, at_tail, false, nil, "", qobj, "") {
 						return
@@ -2188,7 +2249,7 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall, at_tail: boo
 				q := pkg_qual(target_pkg, mem_callee.Member, c.arena)
 				check_pkg_visibility(c, fs, target_pkg, q, mem_callee.Member)
 				if _, is_obj := c.objects[q]; is_obj {
-					if md, site, has_apply := find_method_on_qtype(c, q, "apply"); has_apply && can_match_params(md.Params, call.Args, call.ArgNames, call.ArgSpreads) {
+					if md, site, _, has_apply := find_method_and_owner_on_object(c, q, "apply"); has_apply && can_match_params(md.Params, call.Args, call.ArgNames, call.ArgSpreads) {
 						if fs.tco.kind == .Member && fs.enclosing_object == q && fs.tco.method_name == "apply" {
 							if try_emit_self_tail_call(c, fs, call, at_tail, false, nil, "", q, "") {
 								return
@@ -2263,23 +2324,54 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall, at_tail: boo
 						st_emit(c, .MakeVariant, types.data(vtag, c.arena))
 						return
 					}
+					if _, has_comp_obj := resolve_pkg_object(c, fs, id.Name); !has_comp_obj {
+						report_unknown_enum_case(c, fs, qenum, id.Name, mem_callee.Member)
+						for arg in call.Args {
+							emit_st_expr(c, fs, arg)
+							st_emit(c, .Pop, nil)
+						}
+						st_emit(c, .Push, types.data(nil, nil))
+						return
+					}
 				}
-				if id.Name == "Option" && mem_callee.Member == "Some" && len(call.Args) == 1 {
-					emit_st_expr(c, fs, call.Args[0])
-					st_emit(c, .Push, types.data(i64(1), nil))
-					st_emit(c, .MakeVariant, types.data("Option#Some", c.arena))
-					return
+				if id.Name == "Option" {
+					if mem_callee.Member == "Some" && len(call.Args) == 1 {
+						emit_st_expr(c, fs, call.Args[0])
+						st_emit(c, .Push, types.data(i64(1), nil))
+						st_emit(c, .MakeVariant, types.data("Option#Some", c.arena))
+						return
+					}
+					if _, has_comp_obj := resolve_pkg_object(c, fs, "Option"); !has_comp_obj {
+						compile_error(fs.filepath, "Compile error: unknown method '%s' on 'Option' (expected 'Option.Some(value)' or 'Option.None')", mem_callee.Member)
+						for arg in call.Args {
+							emit_st_expr(c, fs, arg)
+							st_emit(c, .Pop, nil)
+						}
+						st_emit(c, .Push, types.data(nil, nil))
+						return
+					}
 				}
-				if id.Name == "Result" && (mem_callee.Member == "Ok" || mem_callee.Member == "Err") && len(call.Args) == 1 {
-					emit_st_expr(c, fs, call.Args[0])
-					st_emit(c, .Push, types.data(i64(1), nil))
-					vtag := fmt.aprintf("Result#%s", mem_callee.Member, allocator = c.arena)
-					st_emit(c, .MakeVariant, types.data(vtag, c.arena))
-					return
+				if id.Name == "Result" {
+					if (mem_callee.Member == "Ok" || mem_callee.Member == "Err") && len(call.Args) == 1 {
+						emit_st_expr(c, fs, call.Args[0])
+						st_emit(c, .Push, types.data(i64(1), nil))
+						vtag := fmt.aprintf("Result#%s", mem_callee.Member, allocator = c.arena)
+						st_emit(c, .MakeVariant, types.data(vtag, c.arena))
+						return
+					}
+					if _, has_comp_obj := resolve_pkg_object(c, fs, "Result"); !has_comp_obj {
+						compile_error(fs.filepath, "Compile error: unknown method '%s' on 'Result' (expected 'Result.Ok(value)' or 'Result.Err(err)')", mem_callee.Member)
+						for arg in call.Args {
+							emit_st_expr(c, fs, arg)
+							st_emit(c, .Pop, nil)
+						}
+						st_emit(c, .Push, types.data(nil, nil))
+						return
+					}
 				}
 				if qobj, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
 					check_member_visibility(c, fs, qobj, mem_callee.Member)
-					if md, site, ok_m := find_method_on_qtype(c, qobj, mem_callee.Member); ok_m {
+					if md, site, _, ok_m := find_method_and_owner_on_object(c, qobj, mem_callee.Member); ok_m {
 						if fs.tco.kind == .Member && fs.enclosing_object == qobj && mem_callee.Member == fs.tco.method_name {
 							if try_emit_self_tail_call(c, fs, call, at_tail, false, nil, "", qobj, "") {
 								return
@@ -2292,37 +2384,45 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall, at_tail: boo
 						st_emit(c, .InvokeMethod, types.data(spec, c.arena))
 						return
 					}
-				}
-				if owner_btag, is_obh := resolve_stdlib_module_handle(fs, id.Name); is_obh && !is_known_stdlib_member(owner_btag, mem_callee.Member) {
-					if cinfo, has_cinfo := lookup_stdlib_type_creation(mem_callee.Member); has_cinfo {
-						#partial switch cinfo.kind {
-						case .Direct_Ctor:
-							compile_error_with_note(
-								fs.filepath,
-								fmt.tprintf("help: call '%s(...)' directly — %s", mem_callee.Member, cinfo.how_to_create),
-								"Compile error: '%s' is a top-level type/constructor, not a method on '%s'",
-								mem_callee.Member, id.Name,
-							)
-							for arg in call.Args {
-								emit_st_expr(c, fs, arg)
-								st_emit(c, .Pop, nil)
+				} else if _, is_cls := resolve_pkg_class(c, fs, id.Name); !is_cls {
+					if owner_btag, is_obh := resolve_stdlib_module_handle(fs, id.Name); is_obh && !is_known_stdlib_member(owner_btag, mem_callee.Member) {
+						if cinfo, has_cinfo := lookup_stdlib_type_creation(mem_callee.Member); has_cinfo {
+							#partial switch cinfo.kind {
+							case .Direct_Ctor:
+								compile_error_with_note(
+									fs.filepath,
+									fmt.tprintf("help: call '%s(...)' directly — %s", mem_callee.Member, cinfo.how_to_create),
+									"Compile error: '%s' is a top-level type/constructor, not a method on '%s'",
+									mem_callee.Member, id.Name,
+								)
+								for arg in call.Args {
+									emit_st_expr(c, fs, arg)
+									st_emit(c, .Pop, nil)
+								}
+								st_emit(c, .Push, types.data(nil, nil))
+								return
+							case .Factory_Method, .Enum_Variants:
+								compile_error_with_note(
+									fs.filepath,
+									fmt.tprintf("help: create '%s' via %s", mem_callee.Member, cinfo.how_to_create),
+									"Compile error: '%s' is a type, not a method on '%s'",
+									mem_callee.Member, id.Name,
+								)
+								for arg in call.Args {
+									emit_st_expr(c, fs, arg)
+									st_emit(c, .Pop, nil)
+								}
+								st_emit(c, .Push, types.data(nil, nil))
+								return
 							}
-							st_emit(c, .Push, types.data(nil, nil))
-							return
-						case .Factory_Method, .Enum_Variants:
-							compile_error_with_note(
-								fs.filepath,
-								fmt.tprintf("help: create '%s' via %s", mem_callee.Member, cinfo.how_to_create),
-								"Compile error: '%s' is a type, not a method on '%s'",
-								mem_callee.Member, id.Name,
-							)
-							for arg in call.Args {
-								emit_st_expr(c, fs, arg)
-								st_emit(c, .Pop, nil)
-							}
-							st_emit(c, .Push, types.data(nil, nil))
-							return
 						}
+						report_unknown_stdlib_module_member(fs, id.Name, owner_btag, mem_callee.Member, true)
+						for arg in call.Args {
+							emit_st_expr(c, fs, arg)
+							st_emit(c, .Pop, nil)
+						}
+						st_emit(c, .Push, types.data(nil, nil))
+						return
 					}
 				}
 			}
@@ -2343,11 +2443,21 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall, at_tail: boo
 							st_emit(c, .MakeVariant, types.data(vtag, c.arena))
 							return
 						}
+						if _, has_comp_obj := c.objects[qsub]; !has_comp_obj {
+							disp := fmt.aprintf("%s.%s", pkg_node.Name, inner_mem.Member, allocator = c.arena)
+							report_unknown_enum_case(c, fs, qsub, disp, mem_callee.Member)
+							for arg in call.Args {
+								emit_st_expr(c, fs, arg)
+								st_emit(c, .Pop, nil)
+							}
+							st_emit(c, .Push, types.data(nil, nil))
+							return
+						}
 					}
 					if _, is_obj := c.objects[qsub]; is_obj {
 						check_pkg_visibility(c, fs, target_pkg, qsub, inner_mem.Member)
 						check_member_visibility(c, fs, qsub, mem_callee.Member)
-						if md, site, ok_m := find_method_on_qtype(c, qsub, mem_callee.Member); ok_m {
+						if md, site, _, ok_m := find_method_and_owner_on_object(c, qsub, mem_callee.Member); ok_m {
 							if fs.tco.kind == .Member && fs.enclosing_object == qsub && mem_callee.Member == fs.tco.method_name {
 								if try_emit_self_tail_call(c, fs, call, at_tail, false, nil, "", qsub, "") {
 									return
@@ -2409,9 +2519,14 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall, at_tail: boo
 				}
 			}
 		}
-		rec_qtype := infer_static_type_qkey(c, fs, nil, mem_callee.Object)
-		if rec_qtype == "" {
-			rec_qtype = infer_static_type_qkey(c, fs, infer_concrete_expr_type(c, fs, mem_callee.Object, false), mem_callee.Object)
+		inferred_recv_t := infer_concrete_expr_type(c, fs, mem_callee.Object, false)
+		static_qobj, is_static_obj := is_static_object_expr(c, fs, mem_callee.Object)
+		rec_qtype := ""
+		if !is_static_obj {
+			rec_qtype = infer_static_type_qkey(c, fs, nil, mem_callee.Object)
+			if rec_qtype == "" {
+				rec_qtype = infer_static_type_qkey(c, fs, inferred_recv_t, mem_callee.Object)
+			}
 		}
 		if rec_qtype != "" {
 			check_member_visibility(c, fs, rec_qtype, mem_callee.Member)
@@ -2470,6 +2585,38 @@ emit_call :: proc(c: ^StCompiler, fs: ^FuncScope, call: ast.StCall, at_tail: boo
 		}
 		if try_emit_http_named_call(c, fs, mem_callee, call) {
 			return
+		}
+		if !is_stdlib_handle_expr(c, fs, mem_callee.Object) {
+			if is_static_obj {
+				if !object_has_callable_member(c, static_qobj, mem_callee.Member) {
+					report_unknown_object_member(c, fs, static_qobj, mem_callee.Member, true)
+					for arg in call.Args {
+						emit_st_expr(c, fs, arg)
+						st_emit(c, .Pop, nil)
+					}
+					st_emit(c, .Push, types.data(nil, nil))
+					return
+				}
+			} else if rec_qtype != "" {
+				if !qtype_has_callable_member(c, rec_qtype, mem_callee.Member) {
+					report_unknown_qtype_member(c, fs, rec_qtype, mem_callee.Member, true)
+					for arg in call.Args {
+						emit_st_expr(c, fs, arg)
+						st_emit(c, .Pop, nil)
+					}
+					st_emit(c, .Push, types.data(nil, nil))
+					return
+				}
+			} else if inferred_recv_t != nil {
+				if !check_known_builtin_receiver_member(c, fs, inferred_recv_t, mem_callee.Member, true) {
+					for arg in call.Args {
+						emit_st_expr(c, fs, arg)
+						st_emit(c, .Pop, nil)
+					}
+					st_emit(c, .Push, types.data(nil, nil))
+					return
+				}
+			}
 		}
 		emit_st_expr(c, fs, mem_callee.Object)
 		for arg in call.Args {
@@ -3885,6 +4032,337 @@ emit_match :: proc(c: ^StCompiler, fs: ^FuncScope, m: ast.StMatch, discard_resul
 // ============================================================================
 // Extension Calls & Generalized Monadic `for` Comprehensions
 // ============================================================================
+
+// ============================================================================
+// Static Member & Method Existence Verification on Known Receivers
+// ============================================================================
+
+@(private = "file")
+is_static_object_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) -> (string, bool) {
+	if expr == nil do return "", false
+	if id, is_id := expr^.(ast.StIdent); is_id && !is_shadowed(c, fs, id.Name) {
+		if qobj, is_obj := resolve_pkg_object(c, fs, id.Name); is_obj {
+			return qobj, true
+		}
+	}
+	if mem, is_mem := expr^.(ast.StMember); is_mem {
+		if pid, is_pid := mem.Object^.(ast.StIdent); is_pid {
+			if target_pkg, is_pkg := resolve_import_alias(c, fs, pid.Name); is_pkg {
+				q := pkg_qual(target_pkg, mem.Member, c.arena)
+				if _, is_obj := c.objects[q]; is_obj {
+					return q, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+@(private = "file")
+object_has_any_field :: proc(c: ^StCompiler, qobj: string, name: string) -> bool {
+	if obj, is_obj := c.objects[qobj]; is_obj {
+		for f in obj.Fields do if f.Name == name do return true
+		site := c.decl_sites[qobj]
+		if _, _, _, ok_t := find_field_in_traits_with_owner(c, site.pkg_id, site.file_imports, obj.Extends, name); ok_t {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+object_has_readable_member :: proc(c: ^StCompiler, qobj: string, name: string) -> bool {
+	if name == "toString" do return true
+	if object_has_any_field(c, qobj, name) do return true
+	if md, _, _, ok_m := find_method_and_owner_on_object(c, qobj, name); ok_m && !md.HasParens {
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+object_has_callable_member :: proc(c: ^StCompiler, qobj: string, name: string) -> bool {
+	if name == "toString" do return true
+	if _, _, _, ok_m := find_method_and_owner_on_object(c, qobj, name); ok_m do return true
+	if object_has_any_field(c, qobj, name) do return true
+	return false
+}
+
+@(private = "file")
+short_qtype_display :: proc(raw: string) -> string {
+	s := raw
+	if sep := strings.last_index(s, "::"); sep >= 0 {
+		s = s[sep + 2:]
+	}
+	return s
+}
+
+@(private = "file")
+report_unknown_object_member :: proc(c: ^StCompiler, fs: ^FuncScope, qobj: string, member: string, is_call: bool) {
+	disp := short_qtype_display(qobj)
+	if !is_call {
+		if md, _, _, ok_m := find_method_and_owner_on_object(c, qobj, member); ok_m && md.HasParens {
+			compile_error(fs.filepath, "Compile error: method '%s' on object '%s' is declared with parentheses; call it as '.%s(...)'", member, disp, member)
+			return
+		}
+	}
+	cands := make([dynamic]string, 0, c.arena)
+	append(&cands, "toString")
+	if obj, is_obj := c.objects[qobj]; is_obj {
+		for f in obj.Fields do append(&cands, f.Name)
+		for m in obj.Methods do append(&cands, m.Name)
+		site := c.decl_sites[qobj]
+		tkeys := make([dynamic]string, 0, c.arena)
+		collect_all_traits_rec(c, site.pkg_id, site.file_imports, obj.Extends, &tkeys, site.filepath)
+		for tq in tkeys {
+			rt := c.traits[tq]
+			for f in rt.decl.Fields do append(&cands, f.Name)
+			for m in rt.decl.Methods do append(&cands, m.Name)
+		}
+	}
+	kind_word := "method" if is_call else "member"
+	if sug, has_sug := best_fuzzy_suggestion(member, cands[:]); has_sug {
+		compile_error(fs.filepath, "Compile error: unknown %s '%s' on object '%s'; did you mean '%s'?", kind_word, member, disp, sug)
+	} else {
+		compile_error(fs.filepath, "Compile error: unknown %s '%s' on object '%s'", kind_word, member, disp)
+	}
+}
+
+@(private = "file")
+qtype_has_any_field :: proc(c: ^StCompiler, qtype: string, name: string) -> bool {
+	if cls, is_cls := c.classes[qtype]; is_cls {
+		for p in cls.Params do if p.Name == name do return true
+		for f in cls.Fields do if f.Name == name do return true
+		site := c.decl_sites[qtype]
+		if _, _, _, ok_t := find_field_in_traits_with_owner(c, site.pkg_id, site.file_imports, cls.Extends, name); ok_t {
+			return true
+		}
+	}
+	if obj, is_obj := c.objects[qtype]; is_obj {
+		for f in obj.Fields do if f.Name == name do return true
+		site := c.decl_sites[qtype]
+		if _, _, _, ok_t := find_field_in_traits_with_owner(c, site.pkg_id, site.file_imports, obj.Extends, name); ok_t {
+			return true
+		}
+	}
+	if en, is_en := c.enum_decls[qtype]; is_en {
+		for f in en.Fields do if f.Name == name do return true
+		site := c.decl_sites[qtype]
+		if _, _, _, ok_t := find_field_in_traits_with_owner(c, site.pkg_id, site.file_imports, en.Extends, name); ok_t {
+			return true
+		}
+	}
+	if rt, is_tr := c.traits[qtype]; is_tr {
+		for f in rt.decl.Fields do if f.Name == name do return true
+		if _, _, _, ok_t := find_field_in_traits_with_owner(c, rt.site.pkg_id, rt.site.file_imports, rt.decl.Extends, name); ok_t {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+qtype_has_readable_member :: proc(c: ^StCompiler, qtype: string, name: string) -> bool {
+	if name == "toString" do return true
+	if _, ok_s := lookup_static_struct_field_slot(c, qtype, name); ok_s do return true
+	if qtype_has_any_field(c, qtype, name) do return true
+	if md, _, ok_m := find_method_on_qtype(c, qtype, name); ok_m && !md.HasParens {
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+qtype_has_callable_member :: proc(c: ^StCompiler, qtype: string, name: string) -> bool {
+	if name == "toString" do return true
+	if _, _, ok_m := find_method_on_qtype(c, qtype, name); ok_m do return true
+	if qtype_has_any_field(c, qtype, name) do return true
+	return false
+}
+
+@(private = "file")
+collect_qtype_member_names :: proc(c: ^StCompiler, qtype: string) -> []string {
+	out := make([dynamic]string, 0, c.arena)
+	append(&out, "toString")
+	if cls, is_cls := c.classes[qtype]; is_cls {
+		if cls.IsCase do append(&out, "copy")
+		for p in cls.Params do append(&out, p.Name)
+		for f in cls.Fields do append(&out, f.Name)
+		for m in cls.Methods do append(&out, m.Name)
+		site := c.decl_sites[qtype]
+		tkeys := make([dynamic]string, 0, c.arena)
+		collect_all_traits_rec(c, site.pkg_id, site.file_imports, cls.Extends, &tkeys, site.filepath)
+		for tq in tkeys {
+			rt := c.traits[tq]
+			for f in rt.decl.Fields do append(&out, f.Name)
+			for m in rt.decl.Methods do append(&out, m.Name)
+		}
+	}
+	if obj, is_obj := c.objects[qtype]; is_obj {
+		for f in obj.Fields do append(&out, f.Name)
+		for m in obj.Methods do append(&out, m.Name)
+		site := c.decl_sites[qtype]
+		tkeys := make([dynamic]string, 0, c.arena)
+		collect_all_traits_rec(c, site.pkg_id, site.file_imports, obj.Extends, &tkeys, site.filepath)
+		for tq in tkeys {
+			rt := c.traits[tq]
+			for f in rt.decl.Fields do append(&out, f.Name)
+			for m in rt.decl.Methods do append(&out, m.Name)
+		}
+	}
+	if en, is_en := c.enum_decls[qtype]; is_en {
+		for f in en.Fields do append(&out, f.Name)
+		for m in en.Methods do append(&out, m.Name)
+		site := c.decl_sites[qtype]
+		tkeys := make([dynamic]string, 0, c.arena)
+		collect_all_traits_rec(c, site.pkg_id, site.file_imports, en.Extends, &tkeys, site.filepath)
+		for tq in tkeys {
+			rt := c.traits[tq]
+			for f in rt.decl.Fields do append(&out, f.Name)
+			for m in rt.decl.Methods do append(&out, m.Name)
+		}
+	}
+	if rt, is_tr := c.traits[qtype]; is_tr {
+		for f in rt.decl.Fields do append(&out, f.Name)
+		for m in rt.decl.Methods do append(&out, m.Name)
+		tkeys := make([dynamic]string, 0, c.arena)
+		collect_all_traits_rec(c, rt.site.pkg_id, rt.site.file_imports, rt.decl.Extends, &tkeys, rt.site.filepath)
+		for tq in tkeys {
+			prt := c.traits[tq]
+			for f in prt.decl.Fields do append(&out, f.Name)
+			for m in prt.decl.Methods do append(&out, m.Name)
+		}
+	}
+	return out[:]
+}
+
+@(private = "file")
+report_unknown_enum_case :: proc(c: ^StCompiler, fs: ^FuncScope, qenum: string, display_name: string, member: string) {
+	cands := make([dynamic]string, 0, c.arena)
+	if emap, ok := c.enums[qenum]; ok {
+		for k in emap do append(&cands, k)
+	}
+	if sug, has_sug := best_fuzzy_suggestion(member, cands[:]); has_sug {
+		compile_error(fs.filepath, "Compile error: unknown case '%s' on enum '%s'; did you mean '%s'?", member, display_name, sug)
+	} else {
+		compile_error(fs.filepath, "Compile error: unknown case '%s' on enum '%s'", member, display_name)
+	}
+}
+
+@(private = "file")
+report_unknown_qtype_member :: proc(c: ^StCompiler, fs: ^FuncScope, qtype: string, member: string, is_call: bool) {
+	disp := short_qtype_display(qtype)
+	if !is_call {
+		if md, _, ok_m := find_method_on_qtype(c, qtype, member); ok_m && md.HasParens {
+			compile_error(fs.filepath, "Compile error: method '%s' on '%s' is declared with parentheses; call it as '.%s(...)'", member, disp, member)
+			return
+		}
+	}
+	kind_word := "method" if is_call else "member"
+	cands := collect_qtype_member_names(c, qtype)
+	if sug, has_sug := best_fuzzy_suggestion(member, cands); has_sug {
+		compile_error(fs.filepath, "Compile error: unknown %s '%s' on '%s'; did you mean '%s'?", kind_word, member, disp, sug)
+	} else {
+		compile_error(fs.filepath, "Compile error: unknown %s '%s' on '%s'", kind_word, member, disp)
+	}
+}
+
+@(private = "file")
+report_unknown_stdlib_module_member :: proc(fs: ^FuncScope, mod_display: string, owner_btag: string, member: string, is_call: bool) {
+	canon_mod := owner_btag
+	if hash := strings.index_byte(owner_btag, '#'); hash > 0 {
+		prefix := owner_btag[:hash]
+		canon_mod = owner_btag[hash + 1:] if prefix == "IO" else prefix
+	}
+	cands := make([dynamic]string, 0, context.temp_allocator)
+	for m in get_stdlib_module_members(canon_mod) {
+		append(&cands, m.name)
+	}
+	kind_word := "method" if is_call else "member"
+	if sug, has_sug := best_fuzzy_suggestion(member, cands[:]); has_sug {
+		compile_error(fs.filepath, "Compile error: unknown %s '%s' on '%s'; did you mean '%s'?", kind_word, member, mod_display, sug)
+	} else {
+		compile_error(fs.filepath, "Compile error: unknown %s '%s' on '%s'", kind_word, member, mod_display)
+	}
+}
+
+@(private = "file")
+check_known_builtin_receiver_member :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	recv_t: ^ast.StType,
+	member: string,
+	is_call: bool,
+) -> bool {
+	resolved := resolve_type_alias(c, fs.pkg_id, fs.file_imports, recv_t)
+	if resolved == nil do return true
+
+	switch x in resolved^ {
+	case ast.StTupleType:
+		if member == "toString" || member == "size" || member == "length" {
+			return true
+		}
+		if !is_call && len(member) >= 2 && member[0] == '_' {
+			idx := 0
+			valid := true
+			for i := 1; i < len(member); i += 1 {
+				if member[i] < '0' || member[i] > '9' {
+					valid = false
+					break
+				}
+				idx = idx * 10 + int(member[i] - '0')
+			}
+			if valid {
+				if idx >= 1 && idx <= len(x.ElemTypes) {
+					return true
+				}
+				compile_error(
+					fs.filepath,
+					"Compile error: tuple field '%s' out of bounds on %d-tuple '%s' (valid fields: _1.._%d)",
+					member, len(x.ElemTypes), format_st_type(resolved, c.arena), len(x.ElemTypes),
+				)
+				return false
+			}
+		}
+		kind_word := "method" if is_call else "member"
+		compile_error(fs.filepath, "Compile error: unknown %s '%s' on tuple type '%s'", kind_word, member, format_st_type(resolved, c.arena))
+		return false
+
+	case ast.StFuncType:
+		if member == "toString" || (is_call && member == "apply") {
+			return true
+		}
+		kind_word := "method" if is_call else "member"
+		compile_error(fs.filepath, "Compile error: unknown %s '%s' on function type '%s'", kind_word, member, format_st_type(resolved, c.arena))
+		return false
+
+	case ast.StNamedType:
+		if x.Name == "Any" || x.Name == "Nothing" || x.Name == "Null" || x.Name == "$error" || is_active_type_param(fs, x.Name) {
+			return true
+		}
+		head := canonicalize_type_head(c, fs, x.Name)
+		known_mem, is_builtin := is_known_builtin_instance_member(head, member)
+		if !is_builtin || known_mem {
+			return true
+		}
+		cands := make([dynamic]string, 0, context.temp_allocator)
+		for m in get_stdlib_extra_instance_members(head) {
+			append(&cands, m.name)
+		}
+		for m in get_stdlib_instance_members(head) {
+			append(&cands, m.name)
+		}
+		disp := format_st_type(resolved, c.arena)
+		kind_word := "method" if is_call else "member"
+		if sug, has_sug := best_fuzzy_suggestion(member, cands[:]); has_sug {
+			compile_error(fs.filepath, "Compile error: unknown %s '%s' on '%s'; did you mean '%s'?", kind_word, member, disp, sug)
+		} else {
+			compile_error(fs.filepath, "Compile error: unknown %s '%s' on '%s'", kind_word, member, disp)
+		}
+		return false
+	}
+	return true
+}
 
 is_stdlib_handle_expr :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) -> bool {
 	if expr == nil do return false

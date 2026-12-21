@@ -33,6 +33,8 @@ has_external_mutation :: proc(expr: ^ast.StExpr, local_bound: map[string]bool, a
 			if has_external_mutation(el, local_bound, arena) do return true
 		}
 		return false
+	case ast.StTypeAscription:
+		return has_external_mutation(e.Expr, local_bound, arena)
 	case ast.StAssign:
 		#partial switch t in e.Target^ {
 		case ast.StIdent:
@@ -145,6 +147,8 @@ uses_mutable_pkg_var :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) 
 		for el in e.Elems {
 			if uses_mutable_pkg_var(c, fs, el) do return true
 		}
+	case ast.StTypeAscription:
+		return uses_mutable_pkg_var(c, fs, e.Expr)
 	case ast.StAssign:
 		return uses_mutable_pkg_var(c, fs, e.Target) || uses_mutable_pkg_var(c, fs, e.Value)
 	case ast.StMember:
@@ -232,6 +236,8 @@ has_nonlocal_exit :: proc(expr: ^ast.StExpr, in_loop: bool = false) -> bool {
 		for el in e.Elems {
 			if has_nonlocal_exit(el, in_loop) do return true
 		}
+	case ast.StTypeAscription:
+		return has_nonlocal_exit(e.Expr, in_loop)
 	case ast.StAssign:
 		return has_nonlocal_exit(e.Target, in_loop) || has_nonlocal_exit(e.Value, in_loop)
 	case ast.StMember:

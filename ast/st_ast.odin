@@ -289,6 +289,7 @@ StExpr :: union {
 	StNilLit,
 	StNullLit,
 	StTupleExpr,
+	StTypeAscription,
 	StRange,
 	StIdent,
 	StUnary,
@@ -337,6 +338,11 @@ StNullLit :: struct {}
 
 StTupleExpr :: struct {
 	Elems: []^StExpr,
+}
+
+StTypeAscription :: struct {
+	Expr: ^StExpr,
+	Type: ^StType,
 }
 
 StRange :: struct {
@@ -468,6 +474,8 @@ leading_child :: proc(e: StExpr) -> ^StExpr {
 		return v.Cond
 	case StTry:
 		return v.Operand
+	case StTypeAscription:
+		return v.Expr
 	case StTupleExpr:
 		if len(v.Elems) > 0 do return v.Elems[0]
 	}

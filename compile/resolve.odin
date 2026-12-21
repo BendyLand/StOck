@@ -473,6 +473,8 @@ infer_static_type_qkey :: proc(c: ^StCompiler, fs: ^FuncScope, explicit_t: ^ast.
 	}
 	if init_expr != nil {
 		#partial switch e in init_expr^ {
+		case ast.StTypeAscription:
+			return infer_static_type_qkey(c, fs, e.Type, e.Expr)
 		case ast.StIdent:
 			if e.Name == "this" && fs.has_this {
 				if fs.enclosing_class != "" do return fs.enclosing_class

@@ -187,11 +187,18 @@ load_package_graph_from_entry :: proc(entry_path: string, arena: mem.Allocator) 
 
 	if os.is_dir(cleaned) {
 		root_unit.dir_path = cleaned
-		st_files := list_st_files_in_dir(cleaned, arena)
-		if len(st_files) == 0 {
+		all_st_files := list_st_files_in_dir(cleaned, arena)
+		if len(all_st_files) == 0 {
 			loader_error("", 0, 0, "No .st source files found in directory '%s'", cleaned)
 			return nil
 		}
+		non_test_files := make([dynamic]string, 0, len(all_st_files), arena)
+		for fp in all_st_files {
+			if !is_test_source_filename(fp) {
+				append(&non_test_files, fp)
+			}
+		}
+		st_files := non_test_files[:] if len(non_test_files) > 0 else all_st_files
 		pkg_name := ""
 		for fp in st_files {
 			prog := parser.parse_file(fp, arena)
@@ -220,6 +227,66 @@ load_package_graph_from_entry :: proc(entry_path: string, arena: mem.Allocator) 
 			prog    = prog,
 			imports = make_file_imports(arena),
 		})
+
+		entry_is_test := is_test_source_filename(cleaned)
+		if entry_is_test && prog.PackageName != "" && prog.PackageName != "main" {
+			seen_sibs := make(map[string]bool, allocator = arena)
+			seen_sibs[cleaned] = true
+			for sib_fp in find_sibling_package_files(root_unit.dir_path, prog.PackageName, cleaned, arena, true) {
+				sc := path_clean(sib_fp, arena)
+				if !seen_sibs[sc] {
+					seen_sibs[sc] = true
+					sib_prog := parser.parse_file(sib_fp, arena)
+					append(&root_unit.files, LoadedFile{
+						prog    = sib_prog,
+						imports = make_file_imports(arena),
+					})
+				}
+			}
+			// If this test file lives inside a `tests/` or `test/` directory tree (or under `stock.toml`)
+			// and declares `package <pkg>`, also pull in non-test sibling files declaring `package <pkg>`
+			// from the enclosing project/package root (or `<root>/<pkg>` / `<root>/src/<pkg>`).
+			if proj_root, has_root := find_enclosing_test_project_root(root_unit.dir_path, arena); has_root {
+				cand_dirs := [3]string{
+					proj_root,
+					path_join(proj_root, prog.PackageName, arena),
+					path_join(path_join(proj_root, "src", arena), prog.PackageName, arena),
+				}
+				for cdir in cand_dirs {
+					if !os.is_dir(cdir) do continue
+					for sib_fp in find_sibling_package_files(cdir, prog.PackageName, cleaned, arena, true) {
+						sc := path_clean(sib_fp, arena)
+						if !seen_sibs[sc] {
+							seen_sibs[sc] = true
+							sib_prog := parser.parse_file(sib_fp, arena)
+							append(&root_unit.files, LoadedFile{
+								prog    = sib_prog,
+								imports = make_file_imports(arena),
+							})
+						}
+					}
+				}
+			}
+		} else if entry_is_test {
+			// When a `*_test.st` / `test_*.st` file has no explicit `package` header,
+			// automatically include non-test sibling `.st` files if it sits inside a `stock.toml`
+			// package directory (or `tests/` under a `stock.toml` package directory).
+			pkg_dir := root_unit.dir_path
+			if proj_root, has_root := find_enclosing_test_project_root(pkg_dir, arena); has_root && !os.exists(path_join(pkg_dir, "stock.toml", arena)) {
+				pkg_dir = proj_root
+			}
+			if os.exists(path_join(pkg_dir, "stock.toml", arena)) {
+				for sib_fp in find_non_test_st_files_in_dir(pkg_dir, cleaned, arena) {
+					sib_prog := parser.parse_file(sib_fp, arena)
+					if sib_prog.PackageName == "" || sib_prog.PackageName == "main" {
+						append(&root_unit.files, LoadedFile{
+							prog    = sib_prog,
+							imports = make_file_imports(arena),
+						})
+					}
+				}
+			}
+		}
 	}
 
 	loader.by_key[root_unit.canon_key] = root_unit
@@ -410,7 +477,45 @@ peek_file_package_name :: proc(filepath: string, arena: mem.Allocator) -> string
 	return pkg
 }
 
-find_sibling_package_files :: proc(search_dir: string, target_pkg: string, exclude_file: string, arena: mem.Allocator) -> []string {
+@(private = "file")
+find_enclosing_test_project_root :: proc(dir_path: string, arena: mem.Allocator) -> (string, bool) {
+	cur := path_clean(dir_path, arena)
+	tests_parent := ""
+	for step := 0; step < 32 && len(cur) > 0; step += 1 {
+		base := path_base(cur, arena)
+		if base == "tests" || base == "test" {
+			tests_parent = path_dir(cur, arena)
+		}
+		parent := path_dir(cur, arena)
+		if parent == cur || parent == "" {
+			break
+		}
+		cur = parent
+	}
+	if m, has_m := discover_manifest_for_dir(dir_path, arena); has_m && len(m.root_dir) > 0 {
+		return m.root_dir, true
+	}
+	if len(tests_parent) > 0 {
+		return tests_parent, true
+	}
+	return "", false
+}
+
+@(private = "file")
+is_test_source_filename :: proc(filepath_or_name: string) -> bool {
+	name := filepath_or_name
+	if sl := strings.last_index_byte(name, '/'); sl >= 0 {
+		name = name[sl + 1:]
+	}
+	if bsl := strings.last_index_byte(name, '\\'); bsl >= 0 {
+		name = name[bsl + 1:]
+	}
+	return strings.has_suffix(name, "_test.st") ||
+	       (strings.has_prefix(name, "test_") && strings.has_suffix(name, ".st"))
+}
+
+@(private = "file")
+find_non_test_st_files_in_dir :: proc(search_dir: string, exclude_file: string, arena: mem.Allocator) -> []string {
 	if !os.is_dir(search_dir) {
 		return nil
 	}
@@ -419,6 +524,34 @@ find_sibling_package_files :: proc(search_dir: string, target_pkg: string, exclu
 	excl_clean := path_clean(exclude_file, arena)
 	for fp in candidates {
 		if path_clean(fp, arena) == excl_clean {
+			continue
+		}
+		if is_test_source_filename(fp) {
+			continue
+		}
+		append(&matched, fp)
+	}
+	return matched[:]
+}
+
+find_sibling_package_files :: proc(
+	search_dir: string,
+	target_pkg: string,
+	exclude_file: string,
+	arena: mem.Allocator,
+	exclude_tests: bool = false,
+) -> []string {
+	if !os.is_dir(search_dir) {
+		return nil
+	}
+	candidates := list_st_files_in_dir(search_dir, arena)
+	matched := make([dynamic]string, 0, arena)
+	excl_clean := path_clean(exclude_file, arena)
+	for fp in candidates {
+		if path_clean(fp, arena) == excl_clean {
+			continue
+		}
+		if exclude_tests && is_test_source_filename(fp) {
 			continue
 		}
 		if peek_file_package_name(fp, arena) == target_pkg {
@@ -560,6 +693,11 @@ try_resolve_import_location :: proc(
 			}
 			empty_ws_dir = ws_cand
 		}
+		ws_root_sibs := find_sibling_package_files(ws_base, raw, importer_file, arena, true)
+		if len(ws_root_sibs) > 0 {
+			key := fmt.aprintf("%s#pkg:%s", path_clean(ws_base, arena), raw, allocator = arena)
+			return key, .SiblingPackage, ws_root_sibs, true
+		}
 		ws_file := fmt.aprintf("%s.st", ws_cand, allocator = arena)
 		if tok.source_file_exists(ws_file) {
 			return ws_file, .SingleFile, nil, true
@@ -569,17 +707,45 @@ try_resolve_import_location :: proc(
 			return ws_star, .StarArchive, nil, true
 		}
 
-		// 3. Sibling `.st` files in `importer_dir` (or workspace root) declaring `package <raw>`
-		sibs := find_sibling_package_files(importer_dir, raw, importer_file, arena)
+		// 3. Sibling `.st` files in `importer_dir` declaring `package <raw>`
+		sibs := find_sibling_package_files(importer_dir, raw, importer_file, arena, true)
 		if len(sibs) > 0 {
 			key := fmt.aprintf("%s#pkg:%s", path_clean(importer_dir, arena), raw, allocator = arena)
 			return key, .SiblingPackage, sibs, true
 		}
-		if path_clean(importer_dir, arena) != path_clean(ws_base, arena) {
-			ws_sibs := find_sibling_package_files(ws_base, raw, importer_file, arena)
-			if len(ws_sibs) > 0 {
-				key := fmt.aprintf("%s#pkg:%s", path_clean(ws_base, arena), raw, allocator = arena)
-				return key, .SiblingPackage, ws_sibs, true
+		if path_base(importer_dir, arena) == raw {
+			dir_sibs := find_non_test_st_files_in_dir(importer_dir, importer_file, arena)
+			if len(dir_sibs) > 0 {
+				key := fmt.aprintf("%s#dirpkg:%s", path_clean(importer_dir, arena), raw, allocator = arena)
+				return key, .SiblingPackage, dir_sibs, true
+			}
+		}
+		// 3a. When importing from inside a `tests/` or `test/` directory tree, check the enclosing project/package
+		// directory so test suites can `import "sibling"` or `import "mypkg"` without `../` relative paths!
+		if parent_dir, has_test_root := find_enclosing_test_project_root(importer_dir, arena); has_test_root {
+			parent_cand := path_join(parent_dir, raw, arena)
+			if os.is_dir(parent_cand) && dir_has_st_files(parent_cand, arena) {
+				return parent_cand, .Directory, nil, true
+			}
+			parent_sibs := find_sibling_package_files(parent_dir, raw, importer_file, arena, true)
+			if len(parent_sibs) > 0 {
+				key := fmt.aprintf("%s#pkg:%s", path_clean(parent_dir, arena), raw, allocator = arena)
+				return key, .SiblingPackage, parent_sibs, true
+			}
+			parent_file := fmt.aprintf("%s.st", parent_cand, allocator = arena)
+			if tok.source_file_exists(parent_file) {
+				return parent_file, .SingleFile, nil, true
+			}
+			parent_star := fmt.aprintf("%s.star", parent_cand, allocator = arena)
+			if !os.is_dir(parent_star) && os.exists(parent_star) {
+				return parent_star, .StarArchive, nil, true
+			}
+			if path_base(parent_dir, arena) == raw {
+				parent_dir_sibs := find_non_test_st_files_in_dir(parent_dir, importer_file, arena)
+				if len(parent_dir_sibs) > 0 {
+					key := fmt.aprintf("%s#dirpkg:%s", path_clean(parent_dir, arena), raw, allocator = arena)
+					return key, .SiblingPackage, parent_dir_sibs, true
+				}
 			}
 		}
 
@@ -605,9 +771,21 @@ try_resolve_import_location :: proc(
 						return resolved_dir, .SingleFile, nil, true
 					}
 				}
+				lp_sibs := find_sibling_package_files(lp, raw, importer_file, arena, true)
+				if len(lp_sibs) > 0 {
+					key := fmt.aprintf("%s#pkg:%s", path_clean(lp, arena), raw, allocator = arena)
+					return key, .SiblingPackage, lp_sibs, true
+				}
 				lp_st := path_join(lp, fmt.aprintf("%s.st", raw, allocator = arena), arena)
 				if tok.source_file_exists(lp_st) {
 					return lp_st, .SingleFile, nil, true
+				}
+				if path_base(path_clean(lp, arena), arena) == raw {
+					lp_dir_sibs := find_non_test_st_files_in_dir(lp, importer_file, arena)
+					if len(lp_dir_sibs) > 0 {
+						key := fmt.aprintf("%s#dirpkg:%s", path_clean(lp, arena), raw, allocator = arena)
+						return key, .SiblingPackage, lp_dir_sibs, true
+					}
 				}
 				// Fallback: check `.star` archives in `lp` whose declared `package` matches `raw`
 				if fd, oerr := os.open(lp); oerr == nil {
@@ -723,8 +901,8 @@ load_or_get_imported_package :: proc(
 	switch res_kind {
 	case .Directory:
 		unit.dir_path = canon_key
-		st_files := list_st_files_in_dir(canon_key, arena)
-		if len(st_files) == 0 {
+		all_st_files := list_st_files_in_dir(canon_key, arena)
+		if len(all_st_files) == 0 {
 			loader_error_span(
 				importer_file, imp.Line, imp.Col, imp.PathSpan.start, imp_p_len,
 				"",
@@ -732,6 +910,13 @@ load_or_get_imported_package :: proc(
 			)
 			return nil
 		}
+		non_test_files := make([dynamic]string, 0, len(all_st_files), arena)
+		for fp in all_st_files {
+			if !is_test_source_filename(fp) {
+				append(&non_test_files, fp)
+			}
+		}
+		st_files := non_test_files[:] if len(non_test_files) > 0 else all_st_files
 		pkg_name := ""
 		for fp in st_files {
 			prog := parser.parse_file(fp, arena)
@@ -767,14 +952,18 @@ load_or_get_imported_package :: proc(
 
 	case .SiblingPackage:
 		unit.dir_path = path_dir(sib_files[0], arena)
+		pkg_name := ""
 		for fp in sib_files {
 			prog := parser.parse_file(fp, arena)
-			unit.declared_pkg = prog.PackageName
+			if prog.PackageName != "" {
+				pkg_name = prog.PackageName
+			}
 			append(&unit.files, LoadedFile{
 				prog    = prog,
 				imports = make_file_imports(arena),
 			})
 		}
+		unit.declared_pkg = pkg_name if pkg_name != "" else path_base(unit.dir_path, arena)
 
 	case .StarArchive:
 		bc, raw_methods, consts, meta, rerr, rok := inst.try_read_star_file_with_meta(canon_key, arena)

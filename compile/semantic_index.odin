@@ -1087,7 +1087,7 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 				}
 			}
 			if mod_name, is_mod := resolve_ident_as_stdlib_module(c, fs, id.Name); is_mod {
-				if minfo, ok := lookup_stdlib_module_member(mod_name, e.Member); ok && !minfo.is_method {
+				if minfo, ok := lookup_stdlib_module_member(mod_name, e.Member); ok && (!minfo.is_method || minfo.params == "()") {
 					return parse_simple_stdlib_ret_type(minfo.ret_type, nil, c.arena)
 				}
 			}
@@ -1230,6 +1230,9 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 		th := infer_lsp_expr_type(c, fs, ctx, e.ThenBranch)
 		if th != nil do return th
 		return infer_lsp_expr_type(c, fs, ctx, e.ElseBranch)
+
+	case ast.StTypeAscription:
+		return resolve_type_alias(c, fs.pkg_id, fs.file_imports, e.Type)
 
 	case ast.StMatch:
 		for mc in e.Cases {
@@ -1714,6 +1717,10 @@ walk_expr :: proc(ctx: ^IndexWalkCtx, expr: ^ast.StExpr, lambda_param_hints: []^
 		for el in e.Elems {
 			walk_expr(ctx, el)
 		}
+
+	case ast.StTypeAscription:
+		walk_type_refs(ctx, e.Type)
+		walk_expr(ctx, e.Expr)
 
 	case ast.StNewArray:
 		walk_type_refs(ctx, e.ElemType)

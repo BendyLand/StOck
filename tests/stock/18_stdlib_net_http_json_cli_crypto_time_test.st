@@ -370,6 +370,25 @@ def testCliArgumentParser(): Unit = {
   // --help short-circuits missing required positional checks cleanly
   val helpRes = assertOk(rootSpec.parse(List("build", "--help")))
   assertTrue(assertSome(helpRes.subArgs).helpRequested)
+
+  // Subcommand aliases (.alias / .aliases) resolve to canonical name and reject unknown subcommands
+  val addSub = Cli.spec("add", "Add entry").alias("a", "new").positional("amount", "Amount")
+  val listSub = Cli.spec("list", "List entries").aliases(List("ls"))
+  val ledgerSpec = Cli.spec("ledger", "Ledger CLI").subcommand(addSub).subcommand(listSub)
+  assertTrue(ledgerSpec.helpText.contains("add (a, new)"))
+  val viaAlias = assertOk(ledgerSpec.parse(List("a", "42.10")))
+  assertEq(viaAlias.subcommand, Some("add"))
+  assertEq(assertSome(viaAlias.subArgs).positional(0), Some("42.10"))
+  val badCmdErr = assertErr(ledgerSpec.parse(List("typo-cmd")))
+  assertTrue(badCmdErr.contains("Unknown subcommand 'typo-cmd'"))
+
+  // Polymorphic Math.abs/min/max/clamp, String.slice, printf %,d / %,f, and (expr: Type) ascriptions
+  def exactInt(n: Int): Int = n
+  assertEq(exactInt(Math.abs(-4210)), 4210)
+  assertEq(exactInt(Math.clamp(999, 0, 500)), 500)
+  assertEq("hello-world".slice(0, 5), "hello")
+  assertEq(StdOut.format("%,d / %,.2f", 3200, 1728.7), "3,200 / 1,728.70")
+  assertEq((Nil: List[Int]).sum, 0)
 }
 
 @test("Networking and HTTP client over loopback with typed NetError matching")

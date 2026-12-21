@@ -95,6 +95,7 @@ try_start_seq_hoc :: proc(
 		switch method_name {
 		case "map":       op = .SeqMap
 		case "filter":    op = .SeqFilter
+		case "filterNot": op = .SeqFilterNot
 		case "flatMap":   op = .SeqFlatMap
 		case "foreach":   op = .SeqForeach
 		case "reduce":    op = .SeqReduce
@@ -125,7 +126,7 @@ try_start_seq_hoc :: proc(
 		if n == 0 {
 			_, _ = resolve_hoc_callable(vm, args[0], allocator)
 			switch op {
-			case .SeqMap, .SeqFilter, .SeqFlatMap, .SeqTakeWhile, .SeqDropWhile:
+			case .SeqMap, .SeqFilter, .SeqFilterNot, .SeqFlatMap, .SeqTakeWhile, .SeqDropWhile:
 				push(vm, wrap_seq_slice(vm, nil, kind))
 			case .SeqPartition:
 				push(vm, alloc_tuple2(vm, wrap_seq_slice(vm, nil, kind), wrap_seq_slice(vm, nil, kind)))
@@ -171,7 +172,7 @@ try_start_seq_hoc :: proc(
 		#partial switch op {
 		case .SeqMap:
 			hs.out_slice = make([]types.Data, n, allocator)
-		case .SeqFilter, .SeqFlatMap, .SeqTakeWhile:
+		case .SeqFilter, .SeqFilterNot, .SeqFlatMap, .SeqTakeWhile:
 			hs.out_dyn = make([dynamic]types.Data, 0, n, allocator)
 		case .SeqPartition:
 			hs.out_dyn = make([dynamic]types.Data, 0, n, allocator)
@@ -310,8 +311,10 @@ step_hoc_continuation :: proc(vm: ^VM, hoc_idx: int, allocator: mem.Allocator) {
 		vm.pc = resume
 		return
 
-	case .SeqFilter:
-		if utils.to_bool(ret_val.value) {
+	case .SeqFilter, .SeqFilterNot:
+		keep := utils.to_bool(ret_val.value)
+		if st.op == .SeqFilterNot do keep = !keep
+		if keep {
 			append(&st.out_dyn, st.elems[st.idx])
 		}
 		st.idx += 1

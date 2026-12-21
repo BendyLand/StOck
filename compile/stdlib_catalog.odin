@@ -193,31 +193,42 @@ FS_MODULE_MEMBERS := [?]StdMemberInfo{
 }
 
 PATH_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"separator", false, "", "Char", "val separator: Char", "Host OS path separator character ('/' or '\\\\')."},
+	{"separatorStr", false, "", "String", "val separatorStr: String", "Host OS path separator as a 1-character String."},
+	{"listSeparator", false, "", "Char", "val listSeparator: Char", "Host OS PATH-list separator character (':' or ';')."},
 	{"join", true, "(parts: String*)", "String", "def join(parts: String*): String", "Joins path segments using normalized separators."},
-	{"normalize", true, "(path: String)", "String", "def normalize(path: String): String", "Cleans redundant '.' and '..' segments from path."},
-	{"dirname", true, "(path: String)", "String", "def dirname(path: String): String", "Returns the parent directory portion of path."},
-	{"parent", true, "(path: String)", "Option[String]", "def parent(path: String): Option[String]", "Returns Some(parent) directory of path, or None at root."},
-	{"basename", true, "(path: String)", "String", "def basename(path: String): String", "Returns the final filename component of path."},
+	{"normalize", true, "(path: String)", "String", "def normalize(path: String): String", "Cleans redundant '.' and '..' segments from path (alias: clean)."},
+	{"clean", true, "(path: String)", "String", "def clean(path: String): String", "Cleans redundant '.' and '..' segments from path."},
+	{"dir", true, "(path: String)", "String", "def dir(path: String): String", "Returns the parent directory portion of path (alias: parent)."},
+	{"parent", true, "(path: String)", "String", "def parent(path: String): String", "Returns the parent directory portion of path."},
+	{"base", true, "(path: String)", "String", "def base(path: String): String", "Returns the final filename component of path (alias: fileName)."},
+	{"fileName", true, "(path: String)", "String", "def fileName(path: String): String", "Returns the final filename component of path."},
 	{"stem", true, "(path: String)", "String", "def stem(path: String): String", "Returns the filename without its final extension."},
-	{"ext", true, "(path: String)", "String", "def ext(path: String): String", "Returns the file extension (including leading '.') or empty string."},
+	{"ext", true, "(path: String)", "String", "def ext(path: String): String", "Returns the file extension (including leading '.') or empty string (alias: extension)."},
+	{"extension", true, "(path: String)", "String", "def extension(path: String): String", "Returns the file extension (including leading '.') or empty string."},
 	{"withExt", true, "(path: String, ext: String)", "String", "def withExt(path: String, ext: String): String", "Replaces the extension of path with ext."},
-	{"isAbs", true, "(path: String)", "Boolean", "def isAbs(path: String): Boolean", "Returns true if path is absolute."},
-	{"relative", true, "(base: String, target: String)", "String", "def relative(base: String, target: String): String", "Computes a relative path from base to target."},
-	{"matchesGlob", true, "(path: String, pattern: String)", "Boolean", "def matchesGlob(path: String, pattern: String): Boolean", "Tests whether path matches a lexical glob pattern."},
+	{"split", true, "(path: String)", "(String, String)", "def split(path: String): (String, String)", "Splits path into (dir, fileName)."},
+	{"isAbs", true, "(path: String)", "Boolean", "def isAbs(path: String): Boolean", "Returns true if path is absolute (alias: isAbsolute)."},
+	{"isAbsolute", true, "(path: String)", "Boolean", "def isAbsolute(path: String): Boolean", "Returns true if path is absolute."},
+	{"relative", true, "(base: String, target: String)", "Result[String, String]", "def relative(base: String, target: String): Result[String, String]", "Computes a relative path from base to target (alias: rel)."},
+	{"rel", true, "(base: String, target: String)", "Result[String, String]", "def rel(base: String, target: String): Result[String, String]", "Computes a relative path from base to target."},
+	{"match", true, "(pattern: String, path: String)", "Boolean", "def match(pattern: String, path: String): Boolean", "Tests whether path matches lexical glob pattern."},
 }
 
 MATH_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"PI", false, "", "Double", "val PI: Double", "Ratio of a circle's circumference to its diameter (~3.141592653589793)."},
 	{"E", false, "", "Double", "val E: Double", "Euler's number (~2.718281828459045)."},
 	{"TAU", false, "", "Double", "val TAU: Double", "Full circle constant 2 * PI (~6.283185307179586)."},
-	{"abs", true, "(x: Double)", "Double", "def abs(x: Int | Double): Int | Double", "Returns the absolute value of x."},
-	{"min", true, "(a: Double, b: Double)", "Double", "def min(a: T, b: T): T", "Returns the smaller of a and b."},
-	{"max", true, "(a: Double, b: Double)", "Double", "def max(a: T, b: T): T", "Returns the larger of a and b."},
-	{"clamp", true, "(x: Double, lo: Double, hi: Double)", "Double", "def clamp(x: T, lo: T, hi: T): T", "Clamps x to the closed interval [lo, hi]."},
+	{"abs", true, "(x: T)", "T", "def abs[T <: Numeric](x: T): T", "Returns the absolute value of x, preserving Int, Long, or Double."},
+	{"signum", true, "(x: T)", "T", "def signum[T <: Numeric](x: T): T", "Returns the sign of x (-1, 0, or 1), preserving Int, Long, or Double (alias: sign)."},
+	{"min", true, "(a: T, b: T)", "T", "def min[T <: Numeric](a: T, b: T): T", "Returns the smaller of a and b, preserving Int, Long, or Double."},
+	{"max", true, "(a: T, b: T)", "T", "def max[T <: Numeric](a: T, b: T): T", "Returns the larger of a and b, preserving Int, Long, or Double."},
+	{"clamp", true, "(x: T, lo: T, hi: T)", "T", "def clamp[T <: Numeric](x: T, lo: T, hi: T): T", "Clamps x to the closed interval [lo, hi], preserving Int, Long, or Double."},
 	{"sqrt", true, "(x: Double)", "Double", "def sqrt(x: Double): Double", "Returns the principal square root of x."},
 	{"cbrt", true, "(x: Double)", "Double", "def cbrt(x: Double): Double", "Returns the cube root of x."},
 	{"hypot", true, "(x: Double, y: Double)", "Double", "def hypot(x: Double, y: Double): Double", "Returns sqrt(x*x + y*y) without intermediate overflow."},
 	{"pow", true, "(base: Double, exp: Double)", "Double", "def pow(base: Double, exp: Double): Double", "Raises base to the power exp."},
+	{"powInt", true, "(base: Int, exp: Int)", "Int", "def powInt(base: Int, exp: Int): Int", "Raises integer base to non-negative integer power exp."},
 	{"exp", true, "(x: Double)", "Double", "def exp(x: Double): Double", "Returns e raised to the power x."},
 	{"log", true, "(x: Double)", "Double", "def log(x: Double): Double", "Returns the natural logarithm (base e) of x."},
 	{"log2", true, "(x: Double)", "Double", "def log2(x: Double): Double", "Returns the base-2 logarithm of x."},
@@ -275,10 +286,19 @@ PROCESS_MODULE_MEMBERS := [?]StdMemberInfo{
 }
 
 TIME_MODULE_MEMBERS := [?]StdMemberInfo{
-	{"nowMillis", true, "()", "Int", "def nowMillis(): Int", "Returns current Unix epoch time in milliseconds."},
-	{"nowNanos", true, "()", "Int", "def nowNanos(): Int", "Returns a monotonic high-resolution timestamp in nanoseconds."},
-	{"monotonicMillis", true, "()", "Double", "def monotonicMillis(): Double", "Returns a monotonic timestamp in fractional milliseconds."},
+	{"unixMillis", true, "()", "Int", "def unixMillis(): Int", "Returns current Unix epoch time in milliseconds (callable with or without ())."},
+	{"unixSeconds", true, "()", "Int", "def unixSeconds(): Int", "Returns current Unix epoch time in whole seconds (callable with or without ())."},
+	{"unixNanos", true, "()", "Int", "def unixNanos(): Int", "Returns current Unix epoch time in nanoseconds (callable with or without ())."},
+	{"monoMillis", true, "()", "Double", "def monoMillis(): Double", "Returns a monotonic high-resolution timestamp in fractional milliseconds."},
+	{"monoNanos", true, "()", "Int", "def monoNanos(): Int", "Returns a monotonic high-resolution timestamp in nanoseconds."},
+	{"nowUtc", true, "()", "DateTime", "def nowUtc(): DateTime", "Returns the current UTC DateTime."},
+	{"nowLocal", true, "()", "DateTime", "def nowLocal(): DateTime", "Returns the current local-timezone DateTime."},
+	{"fromUnixMillis", true, "(ms: Int, offsetMinutes: Int = 0)", "DateTime", "def fromUnixMillis(ms: Int, offsetMinutes: Int = 0): DateTime", "Constructs a DateTime from Unix epoch milliseconds."},
+	{"fromUnixSeconds", true, "(sec: Int, offsetMinutes: Int = 0)", "DateTime", "def fromUnixSeconds(sec: Int, offsetMinutes: Int = 0): DateTime", "Constructs a DateTime from Unix epoch seconds."},
+	{"parseIso8601", true, "(text: String)", "Result[DateTime, String]", "def parseIso8601(text: String): Result[DateTime, String]", "Parses an ISO-8601 date or timestamp string."},
 	{"sleep", true, "(millisOrDuration: Int | Duration)", "Unit", "def sleep(millisOrDuration: Int | Duration): Unit", "Suspends the current thread for millis milliseconds or a Duration."},
+	{"sleepMs", true, "(millis: Int)", "Unit", "def sleepMs(millis: Int): Unit", "Suspends the current thread for millis milliseconds."},
+	{"sleepNanos", true, "(nanos: Int)", "Unit", "def sleepNanos(nanos: Int): Unit", "Suspends the current thread for nanos nanoseconds."},
 	{"measure", true, "(fn: () => T)", "(T, Double)", "def measure[T](fn: () => T): (T, Double)", "Executes fn() and returns (result, elapsedMillis)."},
 	{"measureDuration", true, "(fn: () => T)", "(T, Duration)", "def measureDuration[T](fn: () => T): (T, Duration)", "Executes fn() and returns (result, elapsedDuration)."},
 }
@@ -325,16 +345,73 @@ BYTES_MODULE_MEMBERS := [?]StdMemberInfo{
 
 STRING_BUILDER_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"apply", true, "(init: String = \"\")", "StringBuilder", "def StringBuilder(init: String = \"\"): StringBuilder", "Constructs a mutable StringBuilder, optionally initialized with init."},
-	{"new", true, "(capacity: Int = 0)", "StringBuilder", "def new(capacity: Int = 0): StringBuilder", "Creates a new empty mutable StringBuilder."},
-	{"fromString", true, "(init: String)", "StringBuilder", "def fromString(init: String): StringBuilder", "Creates a StringBuilder initialized with init."},
+	{"of", true, "(init: String = \"\")", "StringBuilder", "def of(init: String = \"\"): StringBuilder", "Creates a StringBuilder optionally initialized with init."},
+	{"empty", true, "()", "StringBuilder", "def empty(): StringBuilder", "Creates an empty mutable StringBuilder."},
+	{"new", true, "(capacity: Int = 0)", "StringBuilder", "def new(capacity: Int = 0): StringBuilder", "Creates a new empty mutable StringBuilder with preallocated byte capacity."},
+	{"withCapacity", true, "(capacity: Int)", "StringBuilder", "def withCapacity(capacity: Int): StringBuilder", "Creates an empty StringBuilder with preallocated byte capacity."},
 }
 
-COLLECTION_FACTORY_MEMBERS := [?]StdMemberInfo{
-	{"empty", true, "()", "Any", "def empty(): Collection", "Creates an empty collection instance."},
-	{"of", true, "(elems: Any*)", "Any", "def of(elems: T*): Collection[T]", "Creates a collection containing the given elements."},
-	{"fromSeq", true, "(seq: Seq[Any])", "Any", "def fromSeq(seq: Seq[T]): Collection[T]", "Constructs a collection from an existing sequence of elements or pairs."},
-	{"fill", true, "(n: Int, elem: T)", "List[T]", "def fill[T](n: Int, elem: T): Collection[T]", "Creates a collection of length n filled with elem."},
-	{"range", true, "(start: Int, endExclusive: Int, step: Int = 1)", "List[Int]", "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]", "Creates an integer sequence from start up to endExclusive."},
+LIST_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"empty", true, "()", "List[T]", "def empty[T](): List[T]", "Creates an empty immutable List[T]."},
+	{"of", true, "(elems: T*)", "List[T]", "def of[T](elems: T*): List[T]", "Creates a List[T] containing the given elements."},
+	{"fromSeq", true, "(seq: Seq[T])", "List[T]", "def fromSeq[T](seq: Seq[T]): List[T]", "Constructs a List[T] from an existing sequence."},
+	{"fill", true, "(n: Int, elem: T)", "List[T]", "def fill[T](n: Int, elem: T): List[T]", "Creates a List[T] of length n filled with elem."},
+	{"range", true, "(start: Int, endExclusive: Int)", "List[Int]", "def range(start: Int, endExclusive: Int): List[Int]", "Creates a List[Int] from start up to endExclusive."},
+}
+
+ARRAY_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"empty", true, "()", "Array[T]", "def empty[T](): Array[T]", "Creates an empty Array[T]."},
+	{"of", true, "(elems: T*)", "Array[T]", "def of[T](elems: T*): Array[T]", "Creates a contiguous Array[T] containing the given elements."},
+	{"fromSeq", true, "(seq: Seq[T])", "Array[T]", "def fromSeq[T](seq: Seq[T]): Array[T]", "Constructs an Array[T] from an existing sequence."},
+	{"fill", true, "(n: Int, elem: T)", "Array[T]", "def fill[T](n: Int, elem: T): Array[T]", "Creates an Array[T] of length n filled with elem."},
+	{"range", true, "(start: Int, endExclusive: Int)", "Array[Int]", "def range(start: Int, endExclusive: Int): Array[Int]", "Creates an Array[Int] from start up to endExclusive."},
+}
+
+ARRAY_BUFFER_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"empty", true, "()", "ArrayBuffer[T]", "def empty[T](): ArrayBuffer[T]", "Creates an empty growable ArrayBuffer[T]."},
+	{"of", true, "(elems: T*)", "ArrayBuffer[T]", "def of[T](elems: T*): ArrayBuffer[T]", "Creates an ArrayBuffer[T] containing the given elements."},
+	{"fromSeq", true, "(seq: Seq[T])", "ArrayBuffer[T]", "def fromSeq[T](seq: Seq[T]): ArrayBuffer[T]", "Constructs an ArrayBuffer[T] from an existing sequence."},
+	{"fill", true, "(n: Int, elem: T)", "ArrayBuffer[T]", "def fill[T](n: Int, elem: T): ArrayBuffer[T]", "Creates an ArrayBuffer[T] of length n filled with elem."},
+}
+
+DEQUE_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"empty", true, "()", "Deque[T]", "def empty[T](): Deque[T]", "Creates an empty double-ended Deque[T]."},
+	{"of", true, "(elems: T*)", "Deque[T]", "def of[T](elems: T*): Deque[T]", "Creates a Deque[T] containing the given elements."},
+	{"fromSeq", true, "(seq: Seq[T])", "Deque[T]", "def fromSeq[T](seq: Seq[T]): Deque[T]", "Constructs a Deque[T] from an existing sequence."},
+	{"fill", true, "(n: Int, elem: T)", "Deque[T]", "def fill[T](n: Int, elem: T): Deque[T]", "Creates a Deque[T] of length n filled with elem."},
+}
+
+PRIORITY_QUEUE_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"empty", true, "()", "PriorityQueue[T]", "def empty[T](): PriorityQueue[T]", "Creates an empty min-heap PriorityQueue[T]."},
+	{"of", true, "(elems: T*)", "PriorityQueue[T]", "def of[T](elems: T*): PriorityQueue[T]", "Creates a min-heap PriorityQueue[T] containing elems."},
+	{"min", true, "(elems: T*)", "PriorityQueue[T]", "def min[T](elems: T*): PriorityQueue[T]", "Creates a min-heap PriorityQueue[T] (usable with or without arguments)."},
+	{"max", true, "(elems: T*)", "PriorityQueue[T]", "def max[T](elems: T*): PriorityQueue[T]", "Creates a max-heap PriorityQueue[T] (usable with or without arguments)."},
+	{"withComparator", true, "(cmp: (T, T) => Int)", "PriorityQueue[T]", "def withComparator[T](cmp: (T, T) => Int): PriorityQueue[T]", "Creates an empty PriorityQueue[T] ordered by comparator cmp (alias: by)."},
+	{"fromSeq", true, "(seq: Seq[T])", "PriorityQueue[T]", "def fromSeq[T](seq: Seq[T]): PriorityQueue[T]", "Constructs a min-heap PriorityQueue[T] from seq."},
+}
+
+MAP_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"empty", true, "()", "Map[K, V]", "def empty[K, V](): Map[K, V]", "Creates an empty immutable Map[K, V]."},
+	{"of", true, "(entries: (K, V)*)", "Map[K, V]", "def of[K, V](entries: (K, V)*): Map[K, V]", "Creates an immutable Map[K, V] from key-value pairs."},
+	{"fromSeq", true, "(seq: Seq[(K, V)])", "Map[K, V]", "def fromSeq[K, V](seq: Seq[(K, V)]): Map[K, V]", "Constructs an immutable Map[K, V] from a sequence of (key, value) pairs."},
+}
+
+MUTABLE_MAP_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"empty", true, "()", "MutableMap[K, V]", "def empty[K, V](): MutableMap[K, V]", "Creates an empty in-place MutableMap[K, V]."},
+	{"of", true, "(entries: (K, V)*)", "MutableMap[K, V]", "def of[K, V](entries: (K, V)*): MutableMap[K, V]", "Creates a MutableMap[K, V] from key-value pairs."},
+	{"fromSeq", true, "(seq: Seq[(K, V)])", "MutableMap[K, V]", "def fromSeq[K, V](seq: Seq[(K, V)]): MutableMap[K, V]", "Constructs a MutableMap[K, V] from a sequence of (key, value) pairs."},
+}
+
+SET_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"empty", true, "()", "Set[T]", "def empty[T](): Set[T]", "Creates an empty immutable Set[T]."},
+	{"of", true, "(elems: T*)", "Set[T]", "def of[T](elems: T*): Set[T]", "Creates an immutable Set[T] from elements."},
+	{"fromSeq", true, "(seq: Seq[T])", "Set[T]", "def fromSeq[T](seq: Seq[T]): Set[T]", "Constructs an immutable Set[T] from a sequence of elements."},
+}
+
+MUTABLE_SET_MODULE_MEMBERS := [?]StdMemberInfo{
+	{"empty", true, "()", "MutableSet[T]", "def empty[T](): MutableSet[T]", "Creates an empty in-place MutableSet[T]."},
+	{"of", true, "(elems: T*)", "MutableSet[T]", "def of[T](elems: T*): MutableSet[T]", "Creates a MutableSet[T] from elements."},
+	{"fromSeq", true, "(seq: Seq[T])", "MutableSet[T]", "def fromSeq[T](seq: Seq[T]): MutableSet[T]", "Constructs a MutableSet[T] from a sequence of elements."},
 }
 
 ASSERT_MODULE_MEMBERS := [?]StdMemberInfo{
@@ -512,9 +589,11 @@ PRIORITY_QUEUE_INSTANCE_MEMBERS := [?]StdMemberInfo{
 // ============================================================================
 
 STRING_INSTANCE_MEMBERS := [?]StdMemberInfo{
-	{"length", false, "", "Int", "def length: Int", "Returns the UTF-8 byte length of the string."},
-	{"size", false, "", "Int", "def size: Int", "Returns the number of characters in the string."},
-	{"isEmpty", false, "", "Boolean", "def isEmpty: Boolean", "Returns true if the string has length 0."},
+	{"length", false, "", "Int", "def length: Int", "Returns the O(1) UTF-8 byte length of the string (e.g. \"é\".length == 2; use .runeCount for Unicode scalar count)."},
+	{"byteLength", false, "", "Int", "def byteLength: Int", "Returns the O(1) UTF-8 byte length of the string (alias for length)."},
+	{"size", false, "", "Int", "def size: Int", "Returns the O(1) UTF-8 byte length of the string (use .runeCount for Unicode scalar count)."},
+	{"runeCount", false, "", "Int", "def runeCount: Int", "Counts the number of decoded UTF-8 Unicode scalar values (Chars) in the string (e.g. \"é\".runeCount == 1)."},
+	{"isEmpty", false, "", "Boolean", "def isEmpty: Boolean", "Returns true if the string has byte length 0."},
 	{"nonEmpty", false, "", "Boolean", "def nonEmpty: Boolean", "Returns true if the string is not empty."},
 	{"trim", true, "()", "String", "def trim(): String", "Strips leading and trailing ASCII/Unicode whitespace."},
 	{"trimStart", true, "()", "String", "def trimStart(): String", "Strips leading whitespace."},
@@ -532,8 +611,8 @@ STRING_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"charsIter", false, "", "Iterator[Char]", "def charsIter: Iterator[Char]", "Lazily streams UTF-8 Unicode characters from this string."},
 	{"iterator", false, "", "Iterator[Char]", "def iterator: Iterator[Char]", "Returns a lazy character Iterator[Char] over this string."},
 	{"replace", true, "(old: String, newStr: String)", "String", "def replace(old: String, newStr: String): String", "Replaces all occurrences of old with newStr."},
-	{"slice", true, "(start: Int, endExclusive: Int)", "String", "def slice(start: Int, endExclusive: Int): String", "Extracts substring [start, endExclusive)."},
-	{"substring", true, "(start: Int, endExclusive: Int)", "String", "def substring(start: Int, endExclusive: Int): String", "Extracts substring [start, endExclusive)."},
+	{"slice", true, "(start: Int, endExclusive: Int = this.length)", "String", "def slice(start: Int, endExclusive: Int = this.length): String", "Extracts UTF-8 byte range [start, endExclusive) (or [start, length) when endExclusive is omitted)."},
+	{"substring", true, "(start: Int, endExclusive: Int = this.length)", "String", "def substring(start: Int, endExclusive: Int = this.length): String", "Extracts UTF-8 byte range [start, endExclusive) (or [start, length) when endExclusive is omitted)."},
 	{"take", true, "(n: Int)", "String", "def take(n: Int): String", "Returns the first n characters."},
 	{"drop", true, "(n: Int)", "String", "def drop(n: Int): String", "Drops the first n characters and returns the remainder."},
 	{"chars", true, "()", "List[Char]", "def chars(): List[Char]", "Decodes UTF-8 code points into a List[Char]."},
@@ -560,17 +639,17 @@ SEQ_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"headOption", false, "", "Option[T]", "def headOption: Option[T]", "Returns Some(first) or None if empty."},
 	{"last", false, "", "T", "def last: T", "Returns the last element (panics if empty)."},
 	{"lastOption", false, "", "Option[T]", "def lastOption: Option[T]", "Returns Some(last) or None if empty."},
-	{"tail", false, "", "List[T]", "def tail: List[T]", "Returns all elements after the first."},
-	{"take", true, "(n: Int)", "List[T]", "def take(n: Int): List[T]", "Returns up to the first n elements."},
-	{"drop", true, "(n: Int)", "List[T]", "def drop(n: Int): List[T]", "Returns remaining elements after skipping the first n."},
-	{"slice", true, "(from: Int, until: Int)", "List[T]", "def slice(from: Int, until: Int): List[T]", "Extracts elements in index range [from, until)."},
-	{"reverse", false, "", "List[T]", "def reverse: List[T]", "Returns a new sequence with elements in reverse order."},
+	{"tail", false, "", "List[T]", "def tail: List[T]", "Returns a new List[T] containing all elements after the first."},
+	{"take", true, "(n: Int)", "List[T]", "def take(n: Int): List[T]", "Returns up to the first n elements as a List[T]."},
+	{"drop", true, "(n: Int)", "List[T]", "def drop(n: Int): List[T]", "Returns remaining elements after skipping the first n as a List[T]."},
+	{"slice", true, "(from: Int, until: Int)", "List[T]", "def slice(from: Int, until: Int): List[T]", "Extracts elements in index range [from, until) as a List[T]."},
+	{"reverse", false, "", "List[T]", "def reverse: List[T]", "Returns a new List[T] with elements in reverse order."},
 	{"contains", true, "(elem: T)", "Boolean", "def contains(elem: T): Boolean", "Returns true if elem is structurally equal to any element."},
 	{"indexOf", true, "(elem: T)", "Int", "def indexOf(elem: T): Int", "Returns index of first matching element, or -1."},
-	{"map", true, "(fn: T => U)", "List[U]", "def map[U](fn: T => U): List[U]", "Transforms every element using fn."},
-	{"flatMap", true, "(fn: T => Seq[U])", "List[U]", "def flatMap[U](fn: T => Seq[U]): List[U]", "Maps fn over elements and concatenates the resulting sequences."},
-	{"filter", true, "(pred: T => Boolean)", "List[T]", "def filter(pred: T => Boolean): List[T]", "Retains elements satisfying pred."},
-	{"filterNot", true, "(pred: T => Boolean)", "List[T]", "def filterNot(pred: T => Boolean): List[T]", "Retains elements for which pred returns false."},
+	{"map", true, "(fn: T => U)", "List[U]", "def map[U](fn: T => U): List[U]", "Transforms every element using fn into a new List[U]."},
+	{"flatMap", true, "(fn: T => Seq[U])", "List[U]", "def flatMap[U](fn: T => Seq[U]): List[U]", "Maps fn over elements and concatenates the results into a List[U]."},
+	{"filter", true, "(pred: T => Boolean)", "List[T]", "def filter(pred: T => Boolean): List[T]", "Retains elements satisfying pred in a new List[T]."},
+	{"filterNot", true, "(pred: T => Boolean)", "List[T]", "def filterNot(pred: T => Boolean): List[T]", "Retains elements for which pred returns false in a new List[T]."},
 	{"find", true, "(pred: T => Boolean)", "Option[T]", "def find(pred: T => Boolean): Option[T]", "Returns Some(first) element matching pred, or None."},
 	{"exists", true, "(pred: T => Boolean)", "Boolean", "def exists(pred: T => Boolean): Boolean", "Returns true if at least one element satisfies pred."},
 	{"forall", true, "(pred: T => Boolean)", "Boolean", "def forall(pred: T => Boolean): Boolean", "Returns true if every element satisfies pred."},
@@ -579,27 +658,119 @@ SEQ_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"foldRight", true, "(init: U, op: (T, U) => U)", "U", "def foldRight[U](init: U, op: (T, U) => U): U", "Right-associative fold ending with accumulator init."},
 	{"reduce", true, "(op: (T, T) => T)", "T", "def reduce(op: (T, T) => T): T", "Reduces non-empty sequence using binary operator op."},
 	{"foreach", true, "(fn: T => Unit)", "Unit", "def foreach(fn: T => Unit): Unit", "Applies fn to each element for side effects."},
-	{"zip", true, "(other: Seq[U])", "List[(T, U)]", "def zip[U](other: Seq[U]): List[(T, U)]", "Pairs elements with corresponding elements of other."},
-	{"zipWithIndex", false, "", "List[(T, Int)]", "def zipWithIndex: List[(T, Int)]", "Pairs each element with its 0-based index."},
+	{"zip", true, "(other: Seq[U])", "List[(T, U)]", "def zip[U](other: Seq[U]): List[(T, U)]", "Pairs elements with corresponding elements of other into a List[(T, U)]."},
+	{"zipWithIndex", false, "", "List[(T, Int)]", "def zipWithIndex: List[(T, Int)]", "Pairs each element with its 0-based index into a List[(T, Int)]."},
 	{"mkString", true, "(sep: String = \"\")", "String", "def mkString(sep: String = \"\"): String", "Formats all elements separated by sep (or (start, sep, end))."},
-	{"sorted", false, "", "List[T]", "def sorted: List[T]", "Returns elements sorted in natural ascending order."},
-	{"sortBy", true, "(keyFn: T => K)", "List[T]", "def sortBy[K](keyFn: T => K): List[T]", "Sorts elements by comparing keyFn(elem)."},
-	{"sortWith", true, "(lt: (T, T) => Boolean)", "List[T]", "def sortWith(lt: (T, T) => Boolean): List[T]", "Sorts elements using custom strict-less-than comparator lt."},
-	{"distinct", false, "", "List[T]", "def distinct: List[T]", "Removes duplicate elements while preserving first-seen order."},
+	{"sorted", false, "", "List[T]", "def sorted: List[T]", "Returns elements sorted in natural ascending order (or sorted(ord: Ordering[T])) as a List[T]."},
+	{"sortBy", true, "(keyFn: T => K)", "List[T]", "def sortBy[K](keyFn: T => K): List[T]", "Sorts elements by comparing keyFn(elem) into a new List[T]."},
+	{"sortWith", true, "(lt: (T, T) => Boolean)", "List[T]", "def sortWith(lt: (T, T) => Boolean): List[T]", "Sorts elements using custom strict-less-than comparator lt into a new List[T]."},
+	{"distinct", false, "", "List[T]", "def distinct: List[T]", "Removes duplicate elements while preserving first-seen order in a new List[T]."},
 	{"groupBy", true, "(keyFn: T => K)", "Map[K, List[T]]", "def groupBy[K](keyFn: T => K): Map[K, List[T]]", "Groups elements into a Map keyed by keyFn(elem)."},
-	{"partition", true, "(pred: T => Boolean)", "(List[T], List[T])", "def partition(pred: T => Boolean): (List[T], List[T])", "Splits sequence into (matching, nonMatching) lists."},
+	{"partition", true, "(pred: T => Boolean)", "(List[T], List[T])", "def partition(pred: T => Boolean): (List[T], List[T])", "Splits sequence into (matching, nonMatching) List[T] pairs."},
 	{"sum", false, "", "T", "def sum: T", "Sums numeric elements in the sequence."},
 	{"toList", false, "", "List[T]", "def toList: List[T]", "Converts sequence into an immutable List[T]."},
 	{"toArray", false, "", "Array[T]", "def toArray: Array[T]", "Copies sequence into a contiguous Array[T]."},
 	{"iterator", false, "", "Iterator[T]", "def iterator: Iterator[T]", "Returns a lazy O(1)-memory Iterator[T] over this sequence."},
 	{"view", false, "", "Iterator[T]", "def view: Iterator[T]", "Returns a lazy streaming view (Iterator[T]) over this sequence."},
-	{"concat", true, "(other: Seq[T])", "List[T]", "def concat(other: Iterable[T]): Seq[T]", "Concatenates this sequence with other (also available as ++)."},
+	{"concat", true, "(other: Seq[T])", "List[T]", "def concat(other: Iterable[T]): List[T]", "Concatenates this sequence with other into a List[T] (also available as ++)."},
+}
+
+ARRAY_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"length", false, "", "Int", "def length: Int", "Returns the number of elements in the array."},
+	{"size", false, "", "Int", "def size: Int", "Returns the number of elements in the array."},
+	{"isEmpty", false, "", "Boolean", "def isEmpty: Boolean", "Returns true if the array contains 0 elements."},
+	{"nonEmpty", false, "", "Boolean", "def nonEmpty: Boolean", "Returns true if the array contains at least 1 element."},
+	{"head", false, "", "T", "def head: T", "Returns the first element (panics if empty)."},
+	{"headOption", false, "", "Option[T]", "def headOption: Option[T]", "Returns Some(first) or None if empty."},
+	{"last", false, "", "T", "def last: T", "Returns the last element (panics if empty)."},
+	{"lastOption", false, "", "Option[T]", "def lastOption: Option[T]", "Returns Some(last) or None if empty."},
+	{"tail", false, "", "Array[T]", "def tail: Array[T]", "Returns a new Array[T] containing all elements after the first."},
+	{"take", true, "(n: Int)", "Array[T]", "def take(n: Int): Array[T]", "Returns up to the first n elements as a new Array[T]."},
+	{"drop", true, "(n: Int)", "Array[T]", "def drop(n: Int): Array[T]", "Returns remaining elements after skipping the first n as a new Array[T]."},
+	{"slice", true, "(from: Int, until: Int)", "Array[T]", "def slice(from: Int, until: Int): Array[T]", "Extracts elements in index range [from, until) as a new Array[T]."},
+	{"reverse", false, "", "Array[T]", "def reverse: Array[T]", "Returns a new Array[T] with elements in reverse order."},
+	{"contains", true, "(elem: T)", "Boolean", "def contains(elem: T): Boolean", "Returns true if elem is structurally equal to any element."},
+	{"indexOf", true, "(elem: T)", "Int", "def indexOf(elem: T): Int", "Returns index of first matching element, or -1."},
+	{"map", true, "(fn: T => U)", "Array[U]", "def map[U](fn: T => U): Array[U]", "Transforms every element using fn, preserving Array[U]."},
+	{"flatMap", true, "(fn: T => Seq[U])", "Array[U]", "def flatMap[U](fn: T => Seq[U]): Array[U]", "Maps fn over elements and concatenates the results into a new Array[U]."},
+	{"filter", true, "(pred: T => Boolean)", "Array[T]", "def filter(pred: T => Boolean): Array[T]", "Retains elements satisfying pred in a new Array[T]."},
+	{"filterNot", true, "(pred: T => Boolean)", "Array[T]", "def filterNot(pred: T => Boolean): Array[T]", "Retains elements for which pred returns false in a new Array[T]."},
+	{"find", true, "(pred: T => Boolean)", "Option[T]", "def find(pred: T => Boolean): Option[T]", "Returns Some(first) element matching pred, or None."},
+	{"exists", true, "(pred: T => Boolean)", "Boolean", "def exists(pred: T => Boolean): Boolean", "Returns true if at least one element satisfies pred."},
+	{"forall", true, "(pred: T => Boolean)", "Boolean", "def forall(pred: T => Boolean): Boolean", "Returns true if every element satisfies pred."},
+	{"count", true, "(pred: T => Boolean)", "Int", "def count(pred: T => Boolean): Int", "Counts elements satisfying pred."},
+	{"foldLeft", true, "(init: U, op: (U, T) => U)", "U", "def foldLeft[U](init: U, op: (U, T) => U): U", "Left-associative fold starting from accumulator init."},
+	{"foldRight", true, "(init: U, op: (T, U) => U)", "U", "def foldRight[U](init: U, op: (T, U) => U): U", "Right-associative fold ending with accumulator init."},
+	{"reduce", true, "(op: (T, T) => T)", "T", "def reduce(op: (T, T) => T): T", "Reduces non-empty array using binary operator op."},
+	{"foreach", true, "(fn: T => Unit)", "Unit", "def foreach(fn: T => Unit): Unit", "Applies fn to each element for side effects."},
+	{"zip", true, "(other: Seq[U])", "Array[(T, U)]", "def zip[U](other: Seq[U]): Array[(T, U)]", "Pairs elements with corresponding elements of other into an Array[(T, U)]."},
+	{"zipWithIndex", false, "", "Array[(T, Int)]", "def zipWithIndex: Array[(T, Int)]", "Pairs each element with its 0-based index into an Array[(T, Int)]."},
+	{"mkString", true, "(sep: String = \"\")", "String", "def mkString(sep: String = \"\"): String", "Formats all elements separated by sep (or (start, sep, end))."},
+	{"sorted", false, "", "Array[T]", "def sorted: Array[T]", "Returns elements sorted in natural ascending order (or sorted(ord: Ordering[T])) as a new Array[T]."},
+	{"sortBy", true, "(keyFn: T => K)", "Array[T]", "def sortBy[K](keyFn: T => K): Array[T]", "Sorts elements by comparing keyFn(elem) into a new Array[T]."},
+	{"sortWith", true, "(lt: (T, T) => Boolean)", "Array[T]", "def sortWith(lt: (T, T) => Boolean): Array[T]", "Sorts elements using custom strict-less-than comparator lt into a new Array[T]."},
+	{"distinct", false, "", "Array[T]", "def distinct: Array[T]", "Removes duplicate elements while preserving first-seen order in a new Array[T]."},
+	{"groupBy", true, "(keyFn: T => K)", "Map[K, List[T]]", "def groupBy[K](keyFn: T => K): Map[K, List[T]]", "Groups elements into a Map keyed by keyFn(elem)."},
+	{"partition", true, "(pred: T => Boolean)", "(Array[T], Array[T])", "def partition(pred: T => Boolean): (Array[T], Array[T])", "Splits array into (matching, nonMatching) Array[T] pairs."},
+	{"sum", false, "", "T", "def sum: T", "Sums numeric elements in the array."},
+	{"toList", false, "", "List[T]", "def toList: List[T]", "Converts array into an immutable List[T]."},
+	{"toArray", false, "", "Array[T]", "def toArray: Array[T]", "Copies elements into a contiguous Array[T]."},
+	{"iterator", false, "", "Iterator[T]", "def iterator: Iterator[T]", "Returns a lazy O(1)-memory Iterator[T] over this array."},
+	{"view", false, "", "Iterator[T]", "def view: Iterator[T]", "Returns a lazy streaming view (Iterator[T]) over this array."},
+	{"concat", true, "(other: Seq[T])", "Array[T]", "def concat(other: Iterable[T]): Array[T]", "Concatenates this array with other into a new Array[T] (also available as ++)."},
+}
+
+ARRAY_BUFFER_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"length", false, "", "Int", "def length: Int", "Returns the number of elements currently in the ArrayBuffer."},
+	{"size", false, "", "Int", "def size: Int", "Returns the number of elements currently in the ArrayBuffer."},
+	{"isEmpty", false, "", "Boolean", "def isEmpty: Boolean", "Returns true if the ArrayBuffer contains 0 elements."},
+	{"nonEmpty", false, "", "Boolean", "def nonEmpty: Boolean", "Returns true if the ArrayBuffer contains at least 1 element."},
+	{"head", false, "", "T", "def head: T", "Returns the first element (panics if empty)."},
+	{"headOption", false, "", "Option[T]", "def headOption: Option[T]", "Returns Some(first) or None if empty."},
+	{"last", false, "", "T", "def last: T", "Returns the last element (panics if empty)."},
+	{"lastOption", false, "", "Option[T]", "def lastOption: Option[T]", "Returns Some(last) or None if empty."},
+	{"tail", false, "", "ArrayBuffer[T]", "def tail: ArrayBuffer[T]", "Returns a new ArrayBuffer[T] containing all elements after the first."},
+	{"take", true, "(n: Int)", "ArrayBuffer[T]", "def take(n: Int): ArrayBuffer[T]", "Returns up to the first n elements as a new ArrayBuffer[T]."},
+	{"drop", true, "(n: Int)", "ArrayBuffer[T]", "def drop(n: Int): ArrayBuffer[T]", "Returns remaining elements after skipping the first n as a new ArrayBuffer[T]."},
+	{"slice", true, "(from: Int, until: Int)", "ArrayBuffer[T]", "def slice(from: Int, until: Int): ArrayBuffer[T]", "Extracts elements in index range [from, until) as a new ArrayBuffer[T]."},
+	{"reverse", false, "", "ArrayBuffer[T]", "def reverse: ArrayBuffer[T]", "Returns a new ArrayBuffer[T] with elements in reverse order."},
+	{"contains", true, "(elem: T)", "Boolean", "def contains(elem: T): Boolean", "Returns true if elem is structurally equal to any element."},
+	{"indexOf", true, "(elem: T)", "Int", "def indexOf(elem: T): Int", "Returns index of first matching element, or -1."},
+	{"map", true, "(fn: T => U)", "ArrayBuffer[U]", "def map[U](fn: T => U): ArrayBuffer[U]", "Transforms every element using fn into a new ArrayBuffer[U], preserving collection type."},
+	{"flatMap", true, "(fn: T => Seq[U])", "ArrayBuffer[U]", "def flatMap[U](fn: T => Seq[U]): ArrayBuffer[U]", "Maps fn over elements and concatenates the results into a new ArrayBuffer[U]."},
+	{"filter", true, "(pred: T => Boolean)", "ArrayBuffer[T]", "def filter(pred: T => Boolean): ArrayBuffer[T]", "Retains elements satisfying pred in a new ArrayBuffer[T], preserving collection type."},
+	{"filterNot", true, "(pred: T => Boolean)", "ArrayBuffer[T]", "def filterNot(pred: T => Boolean): ArrayBuffer[T]", "Retains elements for which pred returns false in a new ArrayBuffer[T]."},
+	{"find", true, "(pred: T => Boolean)", "Option[T]", "def find(pred: T => Boolean): Option[T]", "Returns Some(first) element matching pred, or None."},
+	{"exists", true, "(pred: T => Boolean)", "Boolean", "def exists(pred: T => Boolean): Boolean", "Returns true if at least one element satisfies pred."},
+	{"forall", true, "(pred: T => Boolean)", "Boolean", "def forall(pred: T => Boolean): Boolean", "Returns true if every element satisfies pred."},
+	{"count", true, "(pred: T => Boolean)", "Int", "def count(pred: T => Boolean): Int", "Counts elements satisfying pred."},
+	{"foldLeft", true, "(init: U, op: (U, T) => U)", "U", "def foldLeft[U](init: U, op: (U, T) => U): U", "Left-associative fold starting from accumulator init."},
+	{"foldRight", true, "(init: U, op: (T, U) => U)", "U", "def foldRight[U](init: U, op: (T, U) => U): U", "Right-associative fold ending with accumulator init."},
+	{"reduce", true, "(op: (T, T) => T)", "T", "def reduce(op: (T, T) => T): T", "Reduces non-empty ArrayBuffer using binary operator op."},
+	{"foreach", true, "(fn: T => Unit)", "Unit", "def foreach(fn: T => Unit): Unit", "Applies fn to each element for side effects."},
+	{"zip", true, "(other: Seq[U])", "ArrayBuffer[(T, U)]", "def zip[U](other: Seq[U]): ArrayBuffer[(T, U)]", "Pairs elements with corresponding elements of other into a new ArrayBuffer[(T, U)]."},
+	{"zipWithIndex", false, "", "ArrayBuffer[(T, Int)]", "def zipWithIndex: ArrayBuffer[(T, Int)]", "Pairs each element with its 0-based index into a new ArrayBuffer[(T, Int)]."},
+	{"mkString", true, "(sep: String = \"\")", "String", "def mkString(sep: String = \"\"): String", "Formats all elements separated by sep (or (start, sep, end))."},
+	{"sorted", false, "", "ArrayBuffer[T]", "def sorted: ArrayBuffer[T]", "Returns elements sorted in natural ascending order (or sorted(ord: Ordering[T])) as a new ArrayBuffer[T]."},
+	{"sortBy", true, "(keyFn: T => K)", "ArrayBuffer[T]", "def sortBy[K](keyFn: T => K): ArrayBuffer[T]", "Sorts elements by comparing keyFn(elem) into a new ArrayBuffer[T]."},
+	{"sortWith", true, "(lt: (T, T) => Boolean)", "ArrayBuffer[T]", "def sortWith(lt: (T, T) => Boolean): ArrayBuffer[T]", "Sorts elements using custom strict-less-than comparator lt into a new ArrayBuffer[T]."},
+	{"distinct", false, "", "ArrayBuffer[T]", "def distinct: ArrayBuffer[T]", "Removes duplicate elements while preserving first-seen order in a new ArrayBuffer[T]."},
+	{"groupBy", true, "(keyFn: T => K)", "Map[K, List[T]]", "def groupBy[K](keyFn: T => K): Map[K, List[T]]", "Groups elements into a Map keyed by keyFn(elem)."},
+	{"partition", true, "(pred: T => Boolean)", "(ArrayBuffer[T], ArrayBuffer[T])", "def partition(pred: T => Boolean): (ArrayBuffer[T], ArrayBuffer[T])", "Splits ArrayBuffer into (matching, nonMatching) ArrayBuffer[T] pairs."},
+	{"sum", false, "", "T", "def sum: T", "Sums numeric elements in the ArrayBuffer."},
+	{"toList", false, "", "List[T]", "def toList: List[T]", "Snapshots this ArrayBuffer into an immutable List[T]."},
+	{"toArray", false, "", "Array[T]", "def toArray: Array[T]", "Copies elements into a contiguous Array[T]."},
+	{"iterator", false, "", "Iterator[T]", "def iterator: Iterator[T]", "Returns a lazy O(1)-memory Iterator[T] over this ArrayBuffer."},
+	{"view", false, "", "Iterator[T]", "def view: Iterator[T]", "Returns a lazy streaming view (Iterator[T]) over this ArrayBuffer."},
+	{"concat", true, "(other: Seq[T])", "ArrayBuffer[T]", "def concat(other: Iterable[T]): ArrayBuffer[T]", "Concatenates this ArrayBuffer with other into a new ArrayBuffer[T] (also available as ++)."},
 }
 
 ARRAY_BUFFER_EXTRA_MEMBERS := [?]StdMemberInfo{
-	{"append", true, "(elem: T)", "Unit", "def append(elem: T): Unit", "Appends elem to the end of the ArrayBuffer."},
+	{"append", true, "(elem: T)", "Unit", "def append(elem: T): Unit", "Appends elem in place (non-mutating combinators like map, filter, distinct, sorted return a new ArrayBuffer[T], preserving collection type)."},
 	{"push", true, "(elem: T)", "Unit", "def push(elem: T): Unit", "Appends elem to the end of the ArrayBuffer."},
-	{"pop", true, "()", "T", "def pop(): T", "Removes and returns the last element."},
+	{"prepend", true, "(elem: T)", "Unit", "def prepend(elem: T): Unit", "Prepends elem to the front of the ArrayBuffer."},
+	{"appendAll", true, "(elems: Seq[T])", "Unit", "def appendAll(elems: Seq[T]): Unit", "Appends all elements from elems in place."},
+	{"pop", true, "()", "Option[T]", "def pop(): Option[T]", "Removes and returns Some(last), or None if empty."},
 	{"insert", true, "(index: Int, elem: T)", "Unit", "def insert(index: Int, elem: T): Unit", "Inserts elem at index, shifting subsequent elements."},
 	{"removeAt", true, "(index: Int)", "T", "def removeAt(index: Int): T", "Removes and returns the element at index."},
 	{"clear", true, "()", "Unit", "def clear(): Unit", "Removes all elements from the ArrayBuffer."},
@@ -813,7 +984,10 @@ PROCESS_RESULT_MEMBERS := [?]StdMemberInfo{
 	{"exitCode", false, "", "Int", "val exitCode: Int", "Process exit status code (0 typically indicates success)."},
 	{"stdout", false, "", "String", "val stdout: String", "Captured standard output text."},
 	{"stderr", false, "", "String", "val stderr: String", "Captured standard error text."},
-	{"ok", false, "", "Boolean", "def ok: Boolean", "True when exitCode == 0."},
+	{"stdoutBytes", false, "", "Bytes", "val stdoutBytes: Bytes", "Captured raw standard output bytes."},
+	{"stderrBytes", false, "", "Bytes", "val stderrBytes: Bytes", "Captured raw standard error bytes."},
+	{"ok", false, "", "Boolean", "val ok: Boolean", "True when exitCode == 0 (alias: success)."},
+	{"success", false, "", "Boolean", "val success: Boolean", "True when exitCode == 0."},
 }
 
 CHILD_PROCESS_MEMBERS := [?]StdMemberInfo{
@@ -832,7 +1006,8 @@ CHILD_PROCESS_MEMBERS := [?]StdMemberInfo{
 }
 
 NUMERIC_INSTANCE_MEMBERS := [?]StdMemberInfo{
-	{"abs", false, "", "Int", "def abs: T", "Absolute value of this number."},
+	{"abs", false, "", "Int", "def abs: T", "Absolute value of this integer, preserving Int, Long, or ULong."},
+	{"signum", false, "", "Int", "def signum: T", "Sign of this integer (-1, 0, or 1), preserving Int, Long, or ULong (alias: sign)."},
 	{"toInt", false, "", "Int", "def toInt: Int", "Converts numeric value to 64-bit Int."},
 	{"toLong", false, "", "Long", "def toLong: Long", "Converts numeric value to signed 64-bit Long."},
 	{"toByte", false, "", "Int", "def toByte: Int", "Truncates numeric value to signed 8-bit range (-128..127) as Int."},
@@ -844,6 +1019,18 @@ NUMERIC_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"toDouble", false, "", "Double", "def toDouble: Double", "Converts numeric value to 64-bit Double."},
 	{"toChar", false, "", "Char", "def toChar: Char", "Converts Unicode code point to Char."},
 	{"toString", true, "()", "String", "def toString(): String", "Formats number as decimal String."},
+}
+
+FLOAT_INSTANCE_MEMBERS := [?]StdMemberInfo{
+	{"abs", false, "", "Double", "def abs: Double", "Absolute value of this floating-point number."},
+	{"signum", false, "", "Double", "def signum: Double", "Sign of this floating-point number (-1.0, 0.0, or 1.0; alias: sign)."},
+	{"toInt", false, "", "Int", "def toInt: Int", "Truncates floating-point value toward zero as 64-bit Int."},
+	{"toLong", false, "", "Long", "def toLong: Long", "Truncates floating-point value toward zero as signed 64-bit Long."},
+	{"toByte", false, "", "Int", "def toByte: Int", "Truncates numeric value to signed 8-bit range (-128..127) as Int."},
+	{"toUInt", false, "", "Int", "def toUInt: Int", "Masks truncated integer value to unsigned 32-bit range as Int."},
+	{"toULong", false, "", "ULong", "def toULong: ULong", "Converts non-negative floating-point value to unsigned 64-bit ULong."},
+	{"toDouble", false, "", "Double", "def toDouble: Double", "Returns this 64-bit Double value."},
+	{"toString", true, "()", "String", "def toString(): String", "Formats floating-point number as decimal String."},
 }
 
 CHAR_INSTANCE_MEMBERS := [?]StdMemberInfo{
@@ -1150,10 +1337,14 @@ CLI_MODULE_MEMBERS := [?]StdMemberInfo{
 	{"parseSys", true, "()", "ParsedArgs", "def parseSys(): ParsedArgs", "Parses process CLI arguments without a schema."},
 	{"parse", true, "(args: Seq[String])", "ParsedArgs", "def parse(args: Seq[String]): ParsedArgs", "Parses an argument list without a schema into flags, options, and positionals."},
 	{"spec", true, "(name: String, description: String = \"\")", "CliSpec", "def spec(name: String, description: String = \"\"): CliSpec", "Creates a declarative CLI parser specification builder."},
+	{"app", true, "(name: String, description: String = \"\")", "CliSpec", "def app(name: String, description: String = \"\"): CliSpec", "Alias for Cli.spec(name, description)."},
 }
 
 CLI_SPEC_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"version", true, "(ver: String)", "CliSpec", "def version(ver: String): CliSpec", "Sets version string enabled via --version / -V."},
+	{"description", true, "(desc: String)", "CliSpec", "def description(desc: String): CliSpec", "Sets or updates the command summary description."},
+	{"alias", true, "(names: String*)", "CliSpec", "def alias(names: String*): CliSpec", "Registers one or more alternate subcommand names (e.g. .alias(\"a\", \"new\")) that resolve to this spec's canonical name."},
+	{"aliases", true, "(names: String*)", "CliSpec", "def aliases(names: String*): CliSpec", "Registers one or more alternate subcommand names (or a Seq[String]) for this command."},
 	{"flag", true, "(name: String, short: String = \"\", help: String = \"\")", "CliSpec", "def flag(name: String, short: String = \"\", help: String = \"\"): CliSpec", "Registers a boolean switch flag (--name / -s)."},
 	{"option", true, "(name: String, short: String = \"\", help: String = \"\", default: Option[String] = None)", "CliSpec", "def option(name: String, short: String = \"\", help: String = \"\", default: Option[String] = None): CliSpec", "Registers a string option."},
 	{"requiredOption", true, "(name: String, short: String = \"\", help: String = \"\")", "CliSpec", "def requiredOption(name: String, short: String = \"\", help: String = \"\"): CliSpec", "Registers a required string option."},
@@ -1162,7 +1353,7 @@ CLI_SPEC_INSTANCE_MEMBERS := [?]StdMemberInfo{
 	{"multiOption", true, "(name: String, short: String = \"\", help: String = \"\")", "CliSpec", "def multiOption(name: String, short: String = \"\", help: String = \"\"): CliSpec", "Registers a repeatable option collected into getAll(name)."},
 	{"positional", true, "(name: String, help: String = \"\", required: Boolean = true)", "CliSpec", "def positional(name: String, help: String = \"\", required: Boolean = true): CliSpec", "Registers a positional argument."},
 	{"restPositionals", true, "(name: String, help: String = \"\")", "CliSpec", "def restPositionals(name: String, help: String = \"\"): CliSpec", "Accepts trailing variadic positional arguments."},
-	{"subcommand", true, "(sub: CliSpec)", "CliSpec", "def subcommand(sub: CliSpec): CliSpec", "Registers a subcommand with its own CliSpec."},
+	{"subcommand", true, "(sub: CliSpec)", "CliSpec", "def subcommand(sub: CliSpec): CliSpec", "Registers a subcommand with its own CliSpec (unrecognized subcommands return Err when no parent positionals are declared)."},
 	{"helpText", false, "", "String", "def helpText: String", "Renders formatted usage, options, positionals, and subcommands help text."},
 	{"parse", true, "(args: Seq[String])", "Result[ParsedArgs, String]", "def parse(args: Seq[String]): Result[ParsedArgs, String]", "Validates and parses args against this CliSpec."},
 	{"parseSys", true, "()", "Result[ParsedArgs, String]", "def parseSys(): Result[ParsedArgs, String]", "Validates and parses process CLI arguments against this CliSpec."},
@@ -1554,8 +1745,24 @@ get_stdlib_module_members :: proc(mod_name: string) -> []StdMemberInfo {
 		return ITERATOR_MODULE_MEMBERS[:]
 	case "Ordering":
 		return ORDERING_MODULE_MEMBERS[:]
-	case "List", "Array", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet":
-		return COLLECTION_FACTORY_MEMBERS[:]
+	case "List":
+		return LIST_MODULE_MEMBERS[:]
+	case "Array":
+		return ARRAY_MODULE_MEMBERS[:]
+	case "ArrayBuffer":
+		return ARRAY_BUFFER_MODULE_MEMBERS[:]
+	case "Deque":
+		return DEQUE_MODULE_MEMBERS[:]
+	case "PriorityQueue":
+		return PRIORITY_QUEUE_MODULE_MEMBERS[:]
+	case "Map":
+		return MAP_MODULE_MEMBERS[:]
+	case "MutableMap":
+		return MUTABLE_MAP_MODULE_MEMBERS[:]
+	case "Set":
+		return SET_MODULE_MEMBERS[:]
+	case "MutableSet":
+		return MUTABLE_SET_MODULE_MEMBERS[:]
 	}
 	return nil
 }
@@ -1564,10 +1771,12 @@ get_stdlib_instance_members :: proc(type_head: string) -> []StdMemberInfo {
 	switch type_head {
 	case "String":
 		return STRING_INSTANCE_MEMBERS[:]
-	case "List", "Array", "Seq":
+	case "List", "Seq":
 		return SEQ_INSTANCE_MEMBERS[:]
+	case "Array":
+		return ARRAY_INSTANCE_MEMBERS[:]
 	case "ArrayBuffer":
-		return SEQ_INSTANCE_MEMBERS[:]
+		return ARRAY_BUFFER_INSTANCE_MEMBERS[:]
 	case "Deque":
 		return DEQUE_INSTANCE_MEMBERS[:]
 	case "PriorityQueue":
@@ -1652,8 +1861,10 @@ get_stdlib_instance_members :: proc(type_head: string) -> []StdMemberInfo {
 		return PROCESS_RESULT_MEMBERS[:]
 	case "ChildProcess":
 		return CHILD_PROCESS_MEMBERS[:]
-	case "Int", "Long", "Short", "Byte", "UInt", "ULong", "Double", "Float":
+	case "Int", "Long", "Short", "Byte", "UInt", "ULong":
 		return NUMERIC_INSTANCE_MEMBERS[:]
+	case "Double", "Float":
+		return FLOAT_INSTANCE_MEMBERS[:]
 	case "Char":
 		return CHAR_INSTANCE_MEMBERS[:]
 	}
@@ -2076,11 +2287,11 @@ STDLIB_TYPE_CREATION_TABLE := [?]StdTypeCreationInfo{
 
 	// Non-callable module singleton objects
 	{"Fs", .Module_Singleton, "Fs.open(path), Fs.readString(path), Fs.writeString(path, text), Fs.stat(path), ..."},
-	{"Path", .Module_Singleton, "Path.join(a, b), Path.normalize(p), Path.basename(p), ..."},
+	{"Path", .Module_Singleton, "Path.join(a, b), Path.normalize(p), Path.base(p), Path.dir(p), ..."},
 	{"Math", .Module_Singleton, "Math.sqrt(x), Math.sin(x), Math.PI, Math.clamp(x, lo, hi), ..."},
 	{"Sys", .Module_Singleton, "Sys.args(), Sys.env(name), Sys.cwd(), Sys.os(), ..."},
 	{"Process", .Module_Singleton, "Process.run(cmd), Process.shell(cmd), or Process.spawn(cmd)"},
-	{"Time", .Module_Singleton, "Time.nowMillis(), Time.nowNanos(), Time.sleep(ms), or Time.measure(fn)"},
+	{"Time", .Module_Singleton, "Time.unixMillis(), Time.monoNanos(), Time.nowUtc(), Time.sleep(ms), or Time.measure(fn)"},
 	{"Crypto", .Module_Singleton, "Crypto.sha256(data), Crypto.blake3(data), Crypto.uuidV4(), Crypto.uuidV7(), or Crypto.encrypt(key, data)"},
 	{"Gzip", .Module_Singleton, "Gzip.compress(data), Gzip.decompress(bytes), Gzip.decompressString(bytes), or Gzip.readFile(path)"},
 	{"Zlib", .Module_Singleton, "Zlib.compress(data), Zlib.decompress(bytes), or Zlib.decompressString(bytes)"},
@@ -2096,7 +2307,7 @@ STDLIB_TYPE_CREATION_TABLE := [?]StdTypeCreationInfo{
 	{"Net", .Module_Singleton, "Net.connect(host, port), Net.connectTls(host, port), Net.listen(addr), or Net.bindUdp(addr)"},
 	{"Http", .Module_Singleton, "Http.get(url), Http.post(url, body), Http.postJson(url, json), or Http.request(...)"},
 	{"Poll", .Module_Singleton, "Poll.readable(handles, timeoutMs) or Poll.writable(handles, timeoutMs)"},
-	{"Signal", .Module_Singleton, "Signal.trap(sig), Signal.onSignal(sig, fn), Signal.poll(), or Signal.wait(timeoutMs)"},
+	{"Signal", .Module_Singleton, "Signal.trap(sig), Signal.on(sig, fn), Signal.poll(), or Signal.wait(timeoutMs)"},
 	{"Ffi", .Module_Singleton, "Ffi.open(path), Ffi.libc(), Ffi.libm(), Ffi.alloc(size), or Ffi.withBuffer(size, fn)"},
 	{"StdIn", .Module_Singleton, "StdIn.readLine(), StdIn.readLineOpt(), StdIn.readInt(), or StdIn.fromString(text)"},
 	{"StdOut", .Module_Singleton, "StdOut.println(text), StdOut.print(text), or StdOut.printf(fmt, ...)"},
@@ -2238,6 +2449,8 @@ LANG_ALIASES_LAMBDA    := [?]string{"lambda", "closure", "_"}
 LANG_ALIASES_PIPE      := [?]string{"pipe", "->", "++", "**", "::", "operators"}
 LANG_ALIASES_INTERP    := [?]string{"s\"", "interpolation", "raw string"}
 LANG_ALIASES_TUPLE     := [?]string{"tuples", "destructuring"}
+LANG_ALIASES_ASCRIBE   := [?]string{"ascription", "type ascription"}
+LANG_ALIASES_KEYWORDS  := [?]string{"reserved", "end", "elif", "null", "final", "abstract", "implicit", "given", "lazy", "throw", "catch", "finally", "backticks"}
 
 LANGUAGE_CONSTRUCT_DOCS := [?]StdLanguageConstructDoc{
 	{
@@ -2381,13 +2594,13 @@ LANGUAGE_CONSTRUCT_DOCS := [?]StdLanguageConstructDoc{
 	{
 		"?", LANG_ALIASES_TRY[:],
 		"operator ? — Postfix Option / Result Early-Return Propagation",
-		"Unwraps `Ok(v)` -> `v` or `Some(v)` -> `v`. On `Err(e)` or `None`, unwinds any active `defer` blocks in LIFO order and immediately returns `Err(e)` / `None` from the enclosing `Result`- or `Option`-returning function.",
+		"Unwraps `Ok(v)` -> `v` or `Some(v)` -> `v`. On `Err(e)` or `None`, unwinds active `defer` blocks in LIFO order and immediately returns `Err(e)` / `None` from the nearest enclosing callable (`def` or `=>` lambda — inside `xs.map(x => parse(x)?)`, `?` returns from the lambda itself, not the outer `def`; use a `for` loop to return early from the outer `def`).",
 		"def copyUpper(src: String, dst: String): Result[Unit, IoError] =\n\tval text = Fs.readString(src)?\n\tFs.writeString(dst, text.toUpper())?\n\tOk(())",
 	},
 	{
 		"=>", LANG_ALIASES_LAMBDA[:],
 		"syntax => / _ — Lambdas, Closures & Placeholder Shorthand",
-		"Creates first-class lexical closures capturing enclosing variables, with optional parameter types `(a: Int, b: Int) => a + b`, tuple destructuring, or `_` placeholder shorthand (`_ * 2`, `_ + _`).",
+		"Creates first-class lexical closures capturing enclosing variables, with optional parameter types `(a: Int, b: Int) => a + b`, tuple destructuring, or `_` placeholder shorthand (`_ * 2`, `_ + _`). Note: `?` inside a lambda returns early from that lambda, not an enclosing `def`.",
 		"val evens = List(1, 2, 3, 4).filter(_ % 2 == 0).map(n => n * 10)",
 	},
 	{
@@ -2407,6 +2620,18 @@ LANGUAGE_CONSTRUCT_DOCS := [?]StdLanguageConstructDoc{
 		"syntax (a, b, ...) — Tuples, Field Access (._1, ._2) & Destructuring",
 		"Fixed-arity heterogeneous product values supporting structural equality, `._1` / `._2` / ... 1-based field projection, `val (a, b) = pair` destructuring, and `match` patterns.",
 		"val pair: (String, Int) = (\"port\", 8080)\nval name = pair._1\nval (k, v) = pair",
+	},
+	{
+		"(expr: T)", LANG_ALIASES_ASCRIBE[:],
+		"syntax (expr: Type) — Parenthesized Type Ascription",
+		"Checks at compile time that `expr` conforms to `Type` and gives the parenthesized expression static type `Type` (useful for guiding polymorphic arguments like `(Nil: List[Int])`, `(None: Option[String])`, or widening `(x: Any)`).",
+		"val items = process((Nil: List[String]))\nval anyVal = (\"hello\": Any)",
+	},
+	{
+		"keywords", LANG_ALIASES_KEYWORDS[:],
+		"reference keywords — Reserved Lexer Keywords & Backtick Identifiers",
+		"All 39 lexer keywords reserved by StOck (cannot be used as unquoted variable or field names, including Scala 3-style optional block-terminator `end`; wrap in backticks like `` `end` `` or `` `type` `` when needed for external field names).",
+		"// Declarations & types (19): package, import, using, comptime, class, object, enum,\n//   sealed, trait, extends, with, override, type, def, val, var, let, private, extension\n// Control flow & literals (20): if, then, else, elif, match, case, while, do, for,\n//   yield, return, break, continue, defer, end, new, true, false, Nil, null\nval `end` = 100",
 	},
 }
 
@@ -2809,6 +3034,26 @@ format_compiler_docs_json :: proc(alloc: mem.Allocator) -> string {
 }
 
 is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
+	if name == "toString" {
+		switch io_tag {
+		case "IO#StdIn", "IO#StdOut", "IO#StdErr", "IO#Console",
+		     "Math#Module", "Bytes#Module", "Map#Module", "MutableMap#Module",
+		     "Set#Module", "MutableSet#Module", "ArrayBuffer#Module", "Deque#Module",
+		     "PriorityQueue#Module", "Iterator#Module", "Ordering#Module",
+		     "StringBuilder#Module", "Regex#Module", "Path#Module", "Fs#Module",
+		     "File#Module", "SeekFrom#Module", "Sys#Module", "Process#Module",
+		     "Time#Module", "DateTime#Module", "Duration#Module", "ULong#Module",
+		     "Crypto#Module", "Gzip#Module", "Zlib#Module", "Deflate#Module",
+		     "Tar#Module", "TarEntry#Module", "Zip#Module", "ZipEntry#Module",
+		     "Base64#Module", "Url#Module", "Json#Module", "Csv#Module", "Toml#Module",
+		     "Args#Module", "Cli#Module", "CliSpec#Module", "Net#Module", "Http#Module",
+		     "HttpResponse#Module", "Task#Module", "Future#Module", "Channel#Module",
+		     "Mutex#Module", "AtomicInt#Module", "Poll#Module", "Signal#Module",
+		     "Ffi#Module", "CPtr#Module", "List#Module", "Array#Module",
+		     "Assert#Module", "IoError#Module", "NetError#Module":
+			return true
+		}
+	}
 	switch io_tag {
 	case "IO#StdIn":
 		switch name {
@@ -2848,7 +3093,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		     "NaN", "PositiveInfinity", "Inf", "NegativeInfinity", "NegInf",
 		     "MaxInt", "MinInt", "MaxLong", "MinLong", "MaxDouble", "MinPositiveDouble", "Epsilon",
 		     "abs", "min", "max", "clamp", "signum", "sign",
-		     "sqrt", "cbrt", "pow", "powInt", "hypot", "exp", "exp2", "expm1",
+		     "sqrt", "cbrt", "pow", "powOp", "powInt", "hypot", "exp", "exp2", "expm1",
 		     "log", "log10", "log2", "log1p",
 		     "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
 		     "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
@@ -2865,7 +3110,12 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		case "empty", "alloc", "of", "fromString", "fromUtf8", "fromSeq", "fromList", "fromArray", "fromHex", "fromBase64":
 			return true
 		}
-	case "Map#Module", "MutableMap#Module", "Set#Module", "MutableSet#Module", "ArrayBuffer#Module", "Deque#Module":
+	case "Map#Module", "MutableMap#Module", "Set#Module", "MutableSet#Module":
+		switch name {
+		case "empty", "of", "apply", "fromList", "fromSeq":
+			return true
+		}
+	case "ArrayBuffer#Module", "Deque#Module":
 		switch name {
 		case "empty", "of", "apply", "fromList", "fromSeq", "fill":
 			return true
@@ -2907,7 +3157,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		switch name {
 		case "readString", "readText", "readBytes", "readLines", "lines",
 		     "writeString", "writeText", "writeBytes",
-		     "appendString", "appendText", "appendBytes", "open", "withFile",
+		     "appendString", "appendText", "appendBytes", "open", "openRead", "withFile",
 		     "exists", "isFile", "isDir", "isDirectory", "isSymlink",
 		     "stat", "lstat", "listDir", "readDir", "walkDir", "walkDirIter", "glob",
 		     "mkdir", "mkdirAll", "remove", "removeAll", "rename", "move", "copy", "copyFile", "chmod",
@@ -2950,7 +3200,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "DateTime#Module":
 		switch name {
-		case "of", "apply", "fromUnixMillis", "fromUnixSeconds", "parseIso8601", "parseFormat", "between":
+		case "of", "apply", "fromUnixMillis", "fromUnixSeconds", "parseIso8601", "parse", "parseFormat", "between":
 			return true
 		}
 	case "Duration#Module":
@@ -2970,7 +3220,8 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Crypto#Module":
 		switch name {
-		case "randomBytes", "randomHex", "randomInt", "randomUuid", "uuid4", "uuidV4", "uuid7", "uuidV7",
+		case "randomBytes", "randomHex", "randomInt", "randomBetween",
+		     "randomUuid", "uuid4", "uuidV4", "uuid7", "uuidV7",
 		     "crc32", "crc32Hex", "adler32",
 		     "sha256", "sha256Bytes", "sha384", "sha384Bytes", "sha512", "sha512Bytes",
 		     "sha3_256", "sha3_256Bytes", "blake2b", "blake2bBytes",
@@ -3010,7 +3261,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Base64#Module":
 		switch name {
-		case "encode", "encodeUrl", "decode", "decodeString", "decodeUrl", "decodeUrlString":
+		case "encode", "encodeBytes", "encodeUrl", "decode", "decodeString", "decodeUrl", "decodeUrlString":
 			return true
 		}
 	case "Url#Module":
@@ -3022,23 +3273,24 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 	case "Json#Module":
 		switch name {
 		case "Null", "null", "emptyObj", "emptyArr",
-		     "Bool", "bool", "Num", "num", "Str", "str", "Arr", "Obj", "arr", "obj",
-		     "from", "toJson", "parse", "stringify", "encode", "pretty", "decode":
+		     "Bool", "fromBool", "Num", "fromNumber", "Str", "fromString",
+		     "Arr", "fromSeq", "Obj", "fromMap", "arr", "obj",
+		     "from", "toValue", "toNative", "parse", "stringify", "encode", "pretty", "decode", "decodeSchema":
 			return true
 		}
 	case "Csv#Module":
 		switch name {
-		case "parse", "parseWithHeaders", "format", "stringify", "formatWithHeaders":
+		case "parse", "parseWithHeaders", "format", "formatWithHeaders":
 			return true
 		}
 	case "Toml#Module":
 		switch name {
-		case "parse", "parseMap", "stringify", "format", "encode", "decode":
+		case "parse", "parseJson", "parseMap", "stringify", "format", "encode", "decode", "decodeSchema":
 			return true
 		}
 	case "Args#Module", "Cli#Module":
 		switch name {
-		case "parseSys", "parse", "spec", "app", "command":
+		case "parseSys", "parse", "parseSimple", "spec", "app", "command", "apply", "of":
 			return true
 		}
 	case "CliSpec#Module":
@@ -3049,7 +3301,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 	case "Net#Module":
 		switch name {
 		case "resolve", "resolveIp4", "resolveIp6",
-		     "connect", "dialTcp", "connectTls", "dialTls",
+		     "connect", "dialTcp", "connectTls",
 		     "listen", "listenTcp", "bindUdp",
 		     "connectUnix", "dialUnix", "listenUnix":
 			return true
@@ -3078,7 +3330,7 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 		}
 	case "Mutex#Module":
 		switch name {
-		case "apply", "new", "withLock":
+		case "apply", "new":
 			return true
 		}
 	case "AtomicInt#Module":
@@ -3124,7 +3376,530 @@ is_known_stdlib_member :: proc(io_tag: string, name: string) -> bool {
 			return true
 		}
 	case "IoError#Module", "NetError#Module":
+		return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
+	}
+	return false
+}
+
+@(private = "file")
+is_known_seq_base_member :: proc(name: string) -> bool {
+	switch name {
+	case "length", "size", "isEmpty", "nonEmpty", "head", "last", "tail", "init",
+	     "headOption", "lastOption", "reverse", "toList", "toArray", "toArrayBuffer",
+	     "toDeque", "toSet", "toMap", "iterator", "view", "toString",
+	     "apply", "contains", "mkString", "take", "drop", "takeRight", "dropRight",
+	     "appended", "prepended", "map", "flatMap", "filter", "filterNot", "foreach",
+	     "reduce", "exists", "forall", "count", "find", "fold", "foldLeft", "foldRight",
+	     "zip", "zipWithIndex", "distinct", "flatten", "sorted", "sortBy", "sortWith",
+	     "min", "max", "minBy", "maxBy", "sum", "minOpt", "maxOpt", "concat",
+	     "indexOf", "takeWhile", "dropWhile", "partition", "groupBy", "slice":
 		return true
 	}
 	return false
+}
+
+// Checks whether `name` is a valid VM-supported instance method or property on a
+// concrete built-in type head (after `canonicalize_type_head`).
+// Returns `(known_member, is_builtin_type)`.
+is_known_builtin_instance_member :: proc(type_head: string, name: string) -> (bool, bool) {
+	if name == "toString" {
+		switch type_head {
+		case "String", "Char", "Int", "Long", "Short", "Byte", "UInt", "ULong",
+		     "Double", "Float", "Boolean", "Bool", "Unit",
+		     "List", "Array", "Seq", "Range", "ArrayBuffer", "Deque", "PriorityQueue",
+		     "Map", "MutableMap", "Set", "MutableSet", "Iterator", "View", "Ordering",
+		     "Option", "Some", "None", "Result", "Ok", "Err", "IoError", "NetError",
+		     "Bytes", "StringBuilder", "Regex", "RegexMatch",
+		     "File", "FileStat", "DirEntry", "SeekFrom", "ProcessResult", "ChildProcess",
+		     "DateTime", "Duration", "ParsedUrl", "Json", "CliSpec", "ParsedArgs",
+		     "TcpStream", "TcpListener", "UdpSocket", "UnixStream", "UnixListener",
+		     "HttpRequest", "HttpResponse", "HttpServer", "TarEntry", "ZipEntry",
+		     "Future", "Task", "Channel", "Mutex", "AtomicInt",
+		     "DynLib", "FfiFn", "CPtr", "StdIn", "StdOut", "StdErr", "Console":
+			return true, true
+		}
+	}
+
+	switch type_head {
+	case "String":
+		switch name {
+		case "length", "size", "byteLength", "runeCount", "isEmpty", "nonEmpty",
+		     "trim", "trimStart", "trimEnd", "toLowerCase", "toLower", "toUpperCase", "toUpper",
+		     "iterator", "view", "charsIter", "linesIter", "lines", "linesIterator",
+		     "concat", "charAt", "substring", "slice", "contains", "startsWith", "endsWith",
+		     "split", "indexOf", "lastIndexOf", "stripPrefix", "stripSuffix", "repeat",
+		     "take", "drop", "takeRight", "dropRight",
+		     "padLeft", "padStart", "padRight", "padEnd", "replace", "replaceFirst",
+		     "bytes", "runes", "chars", "toList", "r", "toRegex",
+		     "toInt", "toLong", "toByte", "toUInt", "toULong", "toDouble",
+		     "toIntOpt", "toLongOpt", "toULongOpt", "toDoubleOpt", "toBooleanOpt":
+			return true, true
+		}
+		return false, true
+
+	case "Char":
+		switch name {
+		case "isDigit", "isHexDigit", "isLetter", "isAlphaNumeric", "isLetterOrDigit",
+		     "isWhitespace", "isSpace", "isUpper", "isLower", "isAscii",
+		     "toUpper", "toLower", "asDigit",
+		     "toInt", "toLong", "toByte", "toUInt", "toULong", "toDouble", "toChar":
+			return true, true
+		}
+		return false, true
+
+	case "Int", "Long", "Short", "Byte", "UInt":
+		switch name {
+		case "toInt", "toLong", "toByte", "toUInt", "toULong",
+		     "toUnsignedString", "toHexString", "toBinaryString",
+		     "toDouble", "toChar", "abs", "sign", "signum", "until", "to":
+			return true, true
+		}
+		return false, true
+
+	case "ULong":
+		switch name {
+		case "toInt", "toLong", "toByte", "toUInt", "toULong",
+		     "toUnsignedString", "toHexString", "toBinaryString",
+		     "toDouble", "toChar", "abs", "sign", "signum":
+			return true, true
+		}
+		return false, true
+
+	case "Double", "Float":
+		switch name {
+		case "toInt", "toLong", "toByte", "toUInt", "toULong", "toDouble",
+		     "abs", "sign", "signum":
+			return true, true
+		}
+		return false, true
+
+	case "Boolean", "Bool", "Unit", "SeekFrom":
+		return false, true
+
+	case "List", "Array", "Seq", "Range":
+		return is_known_seq_base_member(name), true
+
+	case "ArrayBuffer":
+		if is_known_seq_base_member(name) do return true, true
+		switch name {
+		case "clear", "pop", "append", "push", "addOne", "prepend", "pushFront",
+		     "appendAll", "removeAt", "remove", "insert":
+			return true, true
+		}
+		return false, true
+
+	case "Deque":
+		if is_known_seq_base_member(name) do return true, true
+		switch name {
+		case "peekFront", "front", "peekFrontOpt", "frontOpt",
+		     "peekBack", "back", "peekBackOpt", "backOpt",
+		     "popFront", "removeFirst", "popFrontOpt",
+		     "popBack", "removeLast", "popBackOpt",
+		     "clear", "pushFront", "prepend", "addFirst",
+		     "pushBack", "append", "push", "addLast", "get", "rotate":
+			return true, true
+		}
+		return false, true
+
+	case "PriorityQueue":
+		switch name {
+		case "size", "length", "isEmpty", "nonEmpty", "peek", "head", "peekOpt", "headOption",
+		     "toList", "toArray", "iterator", "view",
+		     "pop", "dequeue", "popOpt", "dequeueOpt", "drainToList", "dequeueAll", "popAll",
+		     "clear", "push", "enqueue", "add", "offer", "pushAll", "addAll":
+			return true, true
+		}
+		return false, true
+
+	case "Map":
+		switch name {
+		case "size", "length", "isEmpty", "nonEmpty", "keys", "values", "entries",
+		     "toList", "toMap", "toMutableMap", "iterator", "view",
+		     "apply", "get", "contains", "removed", "concat", "merge",
+		     "mapValues", "map", "filter", "foreach", "getOrElse", "updated":
+			return true, true
+		}
+		return false, true
+
+	case "MutableMap":
+		switch name {
+		case "size", "length", "isEmpty", "nonEmpty", "keys", "values", "entries",
+		     "toList", "toMap", "toMutableMap", "iterator", "view",
+		     "apply", "get", "contains", "removed", "remove", "concat", "merge",
+		     "mapValues", "map", "filter", "foreach", "getOrElse", "updated",
+		     "put", "getOrUpdate", "clear":
+			return true, true
+		}
+		return false, true
+
+	case "Set":
+		switch name {
+		case "size", "length", "isEmpty", "nonEmpty", "toList", "toArray", "toSet", "toMutableSet",
+		     "iterator", "view", "contains", "apply", "incl", "excl", "add", "remove",
+		     "union", "concat", "intersect", "diff", "subsetOf", "isSubsetOf",
+		     "map", "filter", "foreach":
+			return true, true
+		}
+		return false, true
+
+	case "MutableSet":
+		switch name {
+		case "size", "length", "isEmpty", "nonEmpty", "toList", "toArray", "toSet", "toMutableSet",
+		     "iterator", "view", "contains", "apply", "incl", "excl", "add", "remove",
+		     "union", "concat", "intersect", "diff", "subsetOf", "isSubsetOf",
+		     "map", "filter", "foreach", "clear":
+			return true, true
+		}
+		return false, true
+
+	case "Iterator", "View":
+		switch name {
+		case "iterator", "view", "hasNext", "nonEmpty", "isEmpty", "next", "nextOpt",
+		     "toList", "toArray", "toArrayBuffer", "toSet", "toMap",
+		     "zipWithIndex", "distinct", "count", "size", "length",
+		     "sum", "min", "max", "minOpt", "maxOpt", "mkString",
+		     "map", "filter", "withFilter", "filterNot", "flatMap",
+		     "take", "drop", "takeWhile", "dropWhile", "zip", "concat", "tapEach",
+		     "foreach", "reduce", "reduceOpt", "exists", "forall", "find", "contains",
+		     "foldLeft", "fold":
+			return true, true
+		}
+		return false, true
+
+	case "Ordering":
+		switch name {
+		case "reverse", "thenBy", "andThen", "compare", "apply",
+		     "lt", "lteq", "le", "gt", "gteq", "ge", "equiv", "eq", "min", "max":
+			return true, true
+		}
+		return false, true
+
+	case "Option", "Some", "None":
+		switch name {
+		case "isDefined", "nonEmpty", "isEmpty", "get", "unwrap", "toList",
+		     "iterator", "view", "forall", "exists", "foreach", "orElse", "getOrElse",
+		     "map", "flatMap", "filter", "contains":
+			return true, true
+		}
+		return false, true
+
+	case "Result", "Ok", "Err":
+		switch name {
+		case "isOk", "isSuccess", "isErr", "isFailure", "get", "unwrap", "unwrapErr",
+		     "toOption", "errOption", "iterator", "view",
+		     "getOrElse", "unwrapOr", "unwrapOrElse", "orElse",
+		     "map", "mapErr", "flatMap", "andThen", "foreach", "contains", "exists", "fold":
+			return true, true
+		}
+		return false, true
+
+	case "IoError", "NetError":
+		switch name {
+		case "kind", "message":
+			return true, true
+		}
+		return false, true
+
+	case "Bytes":
+		switch name {
+		case "length", "size", "isEmpty", "nonEmpty", "toHex", "toBase64", "toBase64Url",
+		     "asString", "toUtf8", "decodeUtf8", "toList", "toArray", "clone",
+		     "iterator", "view", "apply", "get", "contains", "append", "push",
+		     "appendBytes", "concat", "resize", "fill", "slice", "set", "update", "clear",
+		     "readU8", "readI8", "readU16LE", "readU16BE", "readI16LE", "readI16BE",
+		     "readU32LE", "readU32BE", "readI32LE", "readI32BE",
+		     "readI64LE", "readU64LE", "readI64BE", "readU64BE",
+		     "readF32LE", "readF32BE", "readF64LE", "readF64BE",
+		     "writeU8", "writeI8", "writeU16LE", "writeI16LE", "writeU16BE", "writeI16BE",
+		     "writeU32LE", "writeI32LE", "writeU32BE", "writeI32BE",
+		     "writeI64LE", "writeU64LE", "writeI64BE", "writeU64BE",
+		     "writeF32LE", "writeF32BE", "writeF64LE", "writeF64BE":
+			return true, true
+		}
+		return false, true
+
+	case "StringBuilder":
+		switch name {
+		case "length", "size", "byteLength", "runeCount", "isEmpty", "nonEmpty",
+		     "toBytes", "bytes", "result", "appendLine", "clear", "reverse",
+		     "append", "appendChar", "appendByte", "appendBytes":
+			return true, true
+		}
+		return false, true
+
+	case "Regex":
+		switch name {
+		case "pattern", "flags", "isMatch", "test", "isFullMatch", "matches",
+		     "findFirst", "findFirstStr", "findAll", "findAllStr",
+		     "split", "replaceFirst", "replaceAll":
+			return true, true
+		}
+		return false, true
+
+	case "RegexMatch":
+		switch name {
+		case "matched", "text", "start", "end", "groups", "group", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "File":
+		switch name {
+		case "path", "name", "mode", "isClosed", "isOpen", "isEof",
+		     "lines", "linesIter", "linesIterator", "iterator", "view",
+		     "readAll", "readBytes", "readString", "readText",
+		     "readAvailable", "readAvailableString",
+		     "readLineOpt", "readLine", "readLines",
+		     "tell", "size", "flush", "sync", "read", "write",
+		     "writeString", "writeText", "writeBytes", "writeLine",
+		     "println", "printf", "seek", "truncate", "close", "hasData":
+			return true, true
+		}
+		return false, true
+
+	case "FileStat":
+		switch name {
+		case "name", "path", "size", "modifiedUnixMs", "isDir", "isFile", "isSymlink", "mode", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "DirEntry":
+		switch name {
+		case "name", "path", "isDir", "isFile", "isSymlink", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "ProcessResult":
+		switch name {
+		case "exitCode", "stdout", "stderr", "stdoutBytes", "stderrBytes", "success", "ok", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "ChildProcess":
+		switch name {
+		case "pid", "stdin", "stdout", "stderr", "hasExited",
+		     "wait", "tryWait", "kill", "terminate", "sendSignal", "signal", "poll", "communicate":
+			return true, true
+		}
+		return false, true
+
+	case "DateTime":
+		switch name {
+		case "year", "month", "day", "hour", "minute", "second", "millis", "offsetMinutes",
+		     "unixMillis", "unixSeconds", "weekday", "toIso8601",
+		     "dayOfWeek", "isoDayOfWeek", "dayOfYear", "isLeapYear", "toUtc", "toRfc2822",
+		     "plus", "minus", "diff", "until",
+		     "plusMillis", "addMillis", "minusMillis",
+		     "plusSeconds", "addSeconds", "minusSeconds",
+		     "plusMinutes", "addMinutes", "minusMinutes",
+		     "plusHours", "addHours", "minusHours",
+		     "plusDays", "addDays", "minusDays",
+		     "plusWeeks", "addWeeks", "minusWeeks",
+		     "plusMonths", "addMonths", "minusMonths",
+		     "plusYears", "addYears", "minusYears",
+		     "withOffsetMinutes", "withYear", "withMonth", "withDay",
+		     "withHour", "withMinute", "withSecond", "withMillis",
+		     "isBefore", "isAfter", "compareTo", "format", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "Duration":
+		switch name {
+		case "nanos", "toNanos", "toMicros", "toMillis", "toSeconds", "toSecondsDouble",
+		     "toMinutes", "toHours", "toDays", "isZero", "isNegative", "isPositive",
+		     "abs", "negated", "toIso8601", "formatHuman",
+		     "plus", "minus", "plusNanos", "plusMicros", "plusMillis", "plusSeconds",
+		     "plusMinutes", "plusHours", "plusDays",
+		     "minusNanos", "minusMicros", "minusMillis", "minusSeconds",
+		     "minusMinutes", "minusHours", "minusDays",
+		     "multipliedBy", "dividedBy", "compareTo", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "ParsedUrl":
+		switch name {
+		case "scheme", "host", "port", "effectivePort", "userInfo", "userinfo",
+		     "path", "query", "fragment", "origin", "queryParams", "raw", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "Json":
+		switch name {
+		case "isNull", "isBool", "isNumber", "isString", "isArray", "isObject", "kind",
+		     "asBool", "asDouble", "asInt", "asLong", "asString", "asList", "asArray", "asMap", "asObject",
+		     "size", "length", "keys", "values", "stringify", "pretty", "toNative",
+		     "apply", "get", "at", "containsKey", "getString", "getInt", "getDouble", "getBool", "decode":
+			return true, true
+		}
+		return false, true
+
+	case "CliSpec":
+		switch name {
+		case "name", "description", "version", "aliasNames", "items", "subcommands",
+		     "helpText", "formatHelp", "parseSys", "alias", "aliases",
+		     "flag", "option", "intOption", "doubleOption", "multiOption", "requiredOption",
+		     "positional", "restPositionals", "subcommand", "parse", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "ParsedArgs":
+		switch name {
+		case "positionals", "subcommand", "subArgs", "helpRequested", "versionRequested",
+		     "helpText", "versionText", "flags", "options", "multiOptions",
+		     "hasFlag", "flag", "get", "getAll", "getInt", "getDouble",
+		     "getOrElse", "getIntOrElse", "getDoubleOrElse", "positional", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "TcpStream":
+		switch name {
+		case "isClosed", "isTls", "localAddr", "localHost", "localPort",
+		     "peerAddr", "remoteAddr", "peerHost", "remoteHost", "peerPort", "remotePort",
+		     "close", "shutdownWrite", "read", "readExact", "readAll", "readString", "readLine",
+		     "write", "writeLine", "setTimeoutMs", "setNoDelay":
+			return true, true
+		}
+		return false, true
+
+	case "TcpListener":
+		switch name {
+		case "isClosed", "localAddr", "localHost", "localPort", "accept", "setTimeoutMs", "close":
+			return true, true
+		}
+		return false, true
+
+	case "UdpSocket":
+		switch name {
+		case "isClosed", "localAddr", "localHost", "localPort",
+		     "sendTo", "recvFrom", "recvStringFrom", "setTimeoutMs", "close":
+			return true, true
+		}
+		return false, true
+
+	case "UnixStream":
+		switch name {
+		case "isClosed", "path", "close", "shutdownWrite",
+		     "read", "readExact", "readAll", "readString", "readLine",
+		     "write", "writeLine", "setTimeoutMs":
+			return true, true
+		}
+		return false, true
+
+	case "UnixListener":
+		switch name {
+		case "isClosed", "path", "accept", "setTimeoutMs", "close":
+			return true, true
+		}
+		return false, true
+
+	case "HttpRequest":
+		switch name {
+		case "method", "path", "query", "target", "version", "headers", "queryParams",
+		     "body", "bodyBytes", "remoteAddr", "header", "queryParam", "param", "json", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "HttpResponse":
+		switch name {
+		case "status", "statusText", "url", "headers", "body", "bodyBytes",
+		     "isOk", "ok", "isRedirect", "isClientError", "isServerError",
+		     "json", "header", "withHeader", "withHeaders", "withStatus", "withContentType", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "HttpServer":
+		switch name {
+		case "addr", "localAddr", "host", "localHost", "port", "localPort", "url",
+		     "isClosed", "isRunning", "requestCount", "close", "stop":
+			return true, true
+		}
+		return false, true
+
+	case "TarEntry":
+		switch name {
+		case "path", "name", "data", "size", "mode", "mtime", "isDir", "isFile", "text", "decodeUtf8", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "ZipEntry":
+		switch name {
+		case "path", "name", "data", "size", "compressedSize", "crc32", "mode", "isDir", "isFile", "text", "decodeUtf8", "copy":
+			return true, true
+		}
+		return false, true
+
+	case "Future", "Task":
+		switch name {
+		case "isDone", "isCompleted", "isFailed",
+		     "await", "awaitResult", "awaitTimeout", "get", "join", "poll":
+			return true, true
+		}
+		return false, true
+
+	case "Channel":
+		switch name {
+		case "isClosed", "size", "length", "isEmpty", "nonEmpty", "capacity",
+		     "iterator", "view", "send", "trySend", "sendTimeout",
+		     "recv", "receive", "tryRecv", "tryReceive", "recvTimeout", "close", "drain":
+			return true, true
+		}
+		return false, true
+
+	case "Mutex":
+		switch name {
+		case "lock", "tryLock", "unlock", "withLock":
+			return true, true
+		}
+		return false, true
+
+	case "AtomicInt":
+		switch name {
+		case "get", "value", "set", "getAndSet", "compareAndSwap",
+		     "incrementAndGet", "decrementAndGet", "getAndIncrement", "getAndDecrement",
+		     "addAndGet", "getAndAdd":
+			return true, true
+		}
+		return false, true
+
+	case "DynLib":
+		switch name {
+		case "path", "isClosed", "close", "symbol", "bind", "call":
+			return true, true
+		}
+		return false, true
+
+	case "FfiFn":
+		switch name {
+		case "name", "returnType", "arity", "address", "call", "apply", "callList":
+			return true, true
+		}
+		return false, true
+
+	case "CPtr":
+		switch name {
+		case "address", "isNull", "nonNull", "offset",
+		     "readI8", "readU8", "readI16", "readU16", "readI32", "readU32", "readI64", "readU64",
+		     "readF32", "readF64", "readPtr", "readCString", "readBytes",
+		     "writeI8", "writeU8", "writeI16", "writeU16", "writeI32", "writeU32", "writeI64", "writeU64",
+		     "writeF32", "writeF64", "writePtr", "writeBytes", "writeCString":
+			return true, true
+		}
+		return false, true
+
+	case "StdIn", "StdOut", "StdErr", "Console":
+		return is_known_stdlib_member(fmt.tprintf("IO#%s", type_head), name), true
+	}
+
+	return false, false
 }

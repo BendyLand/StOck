@@ -182,7 +182,8 @@ alloc_regex_match_from_pos :: #force_inline proc(
 	st.inline[2] = {"start", types.data(start_i, nil)}
 	st.inline[3] = {"end", types.data(end_i, nil)}
 	st.inline[4] = {"groups", types.Data{kind = types.ref, value = types.ref(grp_id)}}
-	st.count = 5
+	st.inline[5] = {"text", types.Data{kind = string, value = matched}}
+	st.count = 6
 
 	id := alloc_heap_obj(vm, st)
 	return types.Data{kind = types.ref, value = types.ref(id)}
@@ -217,10 +218,42 @@ alloc_regex_match_struct :: proc(
 	st.inline[2] = {"start", types.data(start_i, nil)}
 	st.inline[3] = {"end", types.data(end_i, nil)}
 	st.inline[4] = {"groups", types.Data{kind = types.ref, value = types.ref(grp_id)}}
-	st.count = 5
+	st.inline[5] = {"text", types.Data{kind = string, value = matched}}
+	st.count = 6
 
 	id := alloc_heap_obj(vm, st)
 	return types.Data{kind = types.ref, value = types.ref(id)}
+}
+
+handle_regex_match_invoke :: proc(
+	vm: ^VM,
+	receiver: types.Data,
+	st: ^heap.Struct,
+	method_name: string,
+	arity: int,
+	allocator: mem.Allocator,
+) -> (bool, bool) {
+	if method_name == "group" && arity == 1 {
+		idx := int(utils.to_int(pop(vm, allocator).value))
+		_ = pop(vm, allocator) // pop receiver
+		if idx == 0 {
+			if mval, ok := heap.struct_get(st, "matched"); ok {
+				push(vm, alloc_some_variant(vm, mval))
+				return false, true
+			}
+		} else if idx > 0 {
+			if gval, ok := heap.struct_get(st, "groups"); ok {
+				elems := extract_seq_slice(vm, gval, allocator)
+				if idx - 1 < len(elems) {
+					push(vm, alloc_some_variant(vm, elems[idx - 1]))
+					return false, true
+				}
+			}
+		}
+		push(vm, alloc_none_variant(vm))
+		return false, true
+	}
+	return false, false
 }
 
 expand_regex_replacement :: proc(b: ^strings.Builder, repl: string, cap_res: regex.Capture) {

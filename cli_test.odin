@@ -16,9 +16,9 @@ expect_slices_eq :: proc(t: ^testing.T, got: []string, want: []string, label: st
 test_cli_emit_position_independent :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
-	// 1. `--emit` and `-o` placed AFTER the filename
+	// 1. `--emit` before target, with `-o` and `--disasm` placed AFTER the filename
 	{
-		cli, err, ok := parse_cli_args([]string{"app.st", "--emit", "-o", "app.star"})
+		cli, err, ok := parse_cli_args([]string{"--emit", "app.st", "-o", "app.star"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Emit)
@@ -27,15 +27,7 @@ test_cli_emit_position_independent :: proc(t: ^testing.T) {
 		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
 	}
 
-	// 2. `-o` implies `--emit` even without explicit `--emit`, in any position
-	{
-		cli, err, ok := parse_cli_args([]string{"app.st", "-o", "out.star"})
-		defer destroy_parsed_cli(&cli)
-		testing.expectf(t, ok, "unexpected error: %s", err)
-		testing.expect_value(t, cli.mode, CliMode.Emit)
-		testing.expect_value(t, cli.out_path, "out.star")
-		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
-	}
+	// 2. `-o` before target implies `--emit` even without explicit `--emit`
 	{
 		cli, err, ok := parse_cli_args([]string{"-o", "out.star", "app.st"})
 		defer destroy_parsed_cli(&cli)
@@ -45,9 +37,9 @@ test_cli_emit_position_independent :: proc(t: ^testing.T) {
 		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
 	}
 
-	// 3. Equals / attached / `--output` / bundled `-do` syntax
+	// 3. Equals / attached / `--output` / bundled `-do` syntax with leading build flag
 	{
-		cli, err, ok := parse_cli_args([]string{"pkg_dir", "--output=dist/pkg.star", "--disasm"})
+		cli, err, ok := parse_cli_args([]string{"--emit", "pkg_dir", "--output=dist/pkg.star", "--disasm"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Emit)
@@ -56,7 +48,7 @@ test_cli_emit_position_independent :: proc(t: ^testing.T) {
 		expect_slices_eq(t, cli.targets[:], []string{"pkg_dir"}, "targets")
 	}
 	{
-		cli, err, ok := parse_cli_args([]string{"app.st", "-do=app.star"})
+		cli, err, ok := parse_cli_args([]string{"-do=app.star", "app.st"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Emit)
@@ -74,9 +66,9 @@ test_cli_emit_position_independent :: proc(t: ^testing.T) {
 		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
 	}
 
-	// 4. Multiple targets with `--emit` in the middle
+	// 4. Multiple targets when `--emit` precedes targets
 	{
-		cli, err, ok := parse_cli_args([]string{"a.st", "--emit", "b.st", "--disasm"})
+		cli, err, ok := parse_cli_args([]string{"--emit", "a.st", "b.st", "--disasm"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Emit)
@@ -89,9 +81,9 @@ test_cli_emit_position_independent :: proc(t: ^testing.T) {
 test_cli_run_disasm_and_prog_args :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
-	// 1. `--disasm` before, after, or between program args
+	// 1. `--disasm` / `-d` BEFORE `<target>` enables disassembly, while `-d` / `--disasm` AFTER `<target>` forwards to script!
 	{
-		cli, err, ok := parse_cli_args([]string{"app.st", "--disasm"})
+		cli, err, ok := parse_cli_args([]string{"--disasm", "app.st"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Run)
@@ -100,13 +92,22 @@ test_cli_run_disasm_and_prog_args :: proc(t: ^testing.T) {
 		expect_slices_eq(t, cli.prog_args[:], []string{}, "prog_args")
 	}
 	{
+		cli, err, ok := parse_cli_args([]string{"ledger", "add", "42.10", "-d", "-2d", "-h", "-o", "out.json"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Run)
+		testing.expect_value(t, cli.disasm, false)
+		expect_slices_eq(t, cli.targets[:], []string{"ledger"}, "targets")
+		expect_slices_eq(t, cli.prog_args[:], []string{"add", "42.10", "-d", "-2d", "-h", "-o", "out.json"}, "prog_args")
+	}
+	{
 		cli, err, ok := parse_cli_args([]string{"app.st", "arg1", "--disasm", "arg2"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Run)
-		testing.expect_value(t, cli.disasm, true)
+		testing.expect_value(t, cli.disasm, false)
 		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
-		expect_slices_eq(t, cli.prog_args[:], []string{"arg1", "arg2"}, "prog_args")
+		expect_slices_eq(t, cli.prog_args[:], []string{"arg1", "--disasm", "arg2"}, "prog_args")
 	}
 
 	// 2. Program flags (including `--help`, `-`, and `.st` positional args) forward intact to script
@@ -243,12 +244,12 @@ test_cli_error_diagnostics :: proc(t: ^testing.T) {
 	}{
 		{[]string{}, "No input target"},
 		{[]string{"--bogus", "app.st"}, "Unknown option '--bogus'"},
-		{[]string{"app.st", "--emit", "--bogus"}, "Unknown option '--bogus'"},
+		{[]string{"--emit", "app.st", "--bogus"}, "Unknown option '--bogus'"},
 		{[]string{"--emit"}, "Missing input"},
-		{[]string{"app.st", "-o"}, "Missing value after '-o'"},
-		{[]string{"app.st", "--output="}, "Missing value after '--output='"},
-		{[]string{"a.st", "b.st", "-o", "out.star"}, "Cannot use '-o' with multiple input targets"},
-		{[]string{"run", "app.st", "--emit"}, "Cannot use '--emit' or '-o' with 'stock run'"},
+		{[]string{"--emit", "app.st", "-o"}, "Missing value after '-o'"},
+		{[]string{"--output=", "app.st"}, "Missing value after '--output='"},
+		{[]string{"--emit", "a.st", "b.st", "-o", "out.star"}, "Cannot use '-o' with multiple input targets"},
+		{[]string{"run", "--emit", "app.st"}, "Cannot use '--emit' or '-o' with 'stock run'"},
 		{[]string{"test", "--starr"}, "Unknown option '--starr' for 'stock test'"},
 		{[]string{"test", "-f"}, "Missing value after '--filter'"},
 		{[]string{"lsp", "--tcp"}, "Unknown 'stock lsp' option"},
@@ -290,10 +291,11 @@ test_cli_info_and_lib_flags :: proc(t: ^testing.T) {
 		expect_slices_eq(t, cli.targets[:], []string{"mylib.star"}, "targets")
 	}
 	{
-		cli, err, ok := parse_cli_args([]string{"mylib.star", "--info"})
+		cli, err, ok := parse_cli_args([]string{"--info", "mylib.star", "-d"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Info)
+		testing.expect_value(t, cli.disasm, true)
 		expect_slices_eq(t, cli.targets[:], []string{"mylib.star"}, "targets")
 	}
 	{
@@ -316,7 +318,7 @@ test_cli_info_and_lib_flags :: proc(t: ^testing.T) {
 		expect_slices_eq(t, cli.prog_args[:], []string{"arg1"}, "prog_args")
 	}
 	{
-		cli, err, ok := parse_cli_args([]string{"app.st", "--emit", "-Llibs", "-o", "app.star"})
+		cli, err, ok := parse_cli_args([]string{"--emit", "app.st", "-Llibs", "-o", "app.star"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Emit)
@@ -351,7 +353,7 @@ test_cli_info_and_lib_flags :: proc(t: ^testing.T) {
 		expect_slices_eq(t, cli.targets[:], []string{"a.star", "b.star", "c.star"}, "targets")
 	}
 	{
-		cli, err, ok := parse_cli_args([]string{"a.star", "b.star", "-mo", "bundle.star"})
+		cli, err, ok := parse_cli_args([]string{"-m", "a.star", "b.star", "-o", "bundle.star"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Merge)
@@ -376,7 +378,7 @@ test_cli_bundle_eval_repl_and_fmt :: proc(t: ^testing.T) {
 		expect_slices_eq(t, cli.targets[:], []string{"app.st"}, "targets")
 	}
 	{
-		cli, err, ok := parse_cli_args([]string{"app.star", "--bundle", "-o", "app_bin"})
+		cli, err, ok := parse_cli_args([]string{"--bundle", "app.star", "-o", "app_bin"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Bundle)
@@ -384,15 +386,23 @@ test_cli_bundle_eval_repl_and_fmt :: proc(t: ^testing.T) {
 		expect_slices_eq(t, cli.targets[:], []string{"app.star"}, "targets")
 	}
 
-	// 2. `stock -e` / `--eval` forwarding trailing flags as program args
+	// 2. `stock -e` / `--eval` forwarding trailing flags (including `-d` and `-h`) as program args
 	{
-		cli, err, ok := parse_cli_args([]string{"-L", "libs", "-e", "println(Sys.args)", "--name", "alice", "-o", "ignored_by_stock"})
+		cli, err, ok := parse_cli_args([]string{"-L", "libs", "-e", "println(Sys.args)", "--name", "alice", "-o", "ignored_by_stock", "-d", "-2d", "-h"})
 		defer destroy_parsed_cli(&cli)
 		testing.expectf(t, ok, "unexpected error: %s", err)
 		testing.expect_value(t, cli.mode, CliMode.Eval)
+		testing.expect_value(t, cli.disasm, false)
 		testing.expect_value(t, cli.eval_code, "println(Sys.args)")
 		expect_slices_eq(t, cli.lib_paths[:], []string{"libs"}, "lib_paths")
-		expect_slices_eq(t, cli.prog_args[:], []string{"--name", "alice", "-o", "ignored_by_stock"}, "prog_args")
+		expect_slices_eq(t, cli.prog_args[:], []string{"--name", "alice", "-o", "ignored_by_stock", "-d", "-2d", "-h"}, "prog_args")
+	}
+	{
+		cli, err, ok := parse_cli_args([]string{"-d", "-e", "println(1)"})
+		defer destroy_parsed_cli(&cli)
+		testing.expectf(t, ok, "unexpected error: %s", err)
+		testing.expect_value(t, cli.mode, CliMode.Eval)
+		testing.expect_value(t, cli.disasm, true)
 	}
 
 	// 3. `stock repl`

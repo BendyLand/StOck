@@ -1,5 +1,6 @@
 package tests
 
+import "core:encoding/json"
 import "core:mem"
 import "core:mem/virtual"
 import "core:os"
@@ -2857,4 +2858,553 @@ println(shapes.joinTags("-", "a", extra*, "d"))
 		}
 	}
 	testing.expect(t, found_sealed_err, "Expected cross-package extension of sealed trait from .star to be rejected")
+}
+
+@(test)
+test_stdlib_docs_in_sync_with_compiler_and_vm_dispatch :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	repo_root := "."
+	if !os.is_file("main.odin") && os.is_file("../main.odin") {
+		repo_root = ".."
+	}
+	vm_dir := utils.path_join(repo_root, "vm", h.alloc)
+	fd, oerr := os.open(vm_dir)
+	testing.expectf(t, oerr == nil, "Failed to open vm directory '%s': %v", vm_dir, oerr)
+	if oerr != nil do return
+	entries, rerr := os.read_dir(fd, -1, h.alloc)
+	os.close(fd)
+	testing.expectf(t, rerr == nil, "Failed to read vm directory: %v", rerr)
+	if rerr != nil do return
+
+	vm_literals := make(map[string]bool, allocator = h.alloc)
+	// Compiler-lowered built-in intrinsics (`emit_expr.odin` lowers these directly to opcodes/calls)
+	vm_literals["decode"] = true
+	vm_literals["eprintln"] = true
+	vm_literals["eprint"] = true
+	vm_literals["assert"] = true
+	vm_literals["println"] = true
+	vm_literals["print"] = true
+	vm_literals["printf"] = true
+	vm_literals["eprintf"] = true
+	vm_literals["readLine"] = true
+
+	for entry in entries {
+		if !strings.has_suffix(entry.name, ".odin") do continue
+		fpath := utils.path_join(vm_dir, entry.name, h.alloc)
+		raw, ferr := os.read_entire_file(fpath, h.alloc)
+		testing.expectf(t, ferr == nil, "Failed to read '%s': %v", fpath, ferr)
+		if ferr != nil do continue
+		src := string(raw)
+		i := 0
+		for i < len(src) {
+			if src[i] == '/' && i + 1 < len(src) && src[i + 1] == '/' {
+				i += 2
+				for i < len(src) && src[i] != '\n' do i += 1
+			} else if src[i] == '/' && i + 1 < len(src) && src[i + 1] == '*' {
+				i += 2
+				for i + 1 < len(src) && !(src[i] == '*' && src[i + 1] == '/') do i += 1
+				i += 2
+			} else if src[i] == '\'' {
+				i += 1
+				for i < len(src) && src[i] != '\'' {
+					if src[i] == '\\' && i + 1 < len(src) {
+						i += 2
+					} else {
+						i += 1
+					}
+				}
+				if i < len(src) do i += 1
+			} else if src[i] == '`' {
+				i += 1
+				for i < len(src) && src[i] != '`' do i += 1
+				if i < len(src) do i += 1
+			} else if src[i] == '"' {
+				i += 1
+				start := i
+				has_escape := false
+				for i < len(src) && src[i] != '"' {
+					if src[i] == '\\' && i + 1 < len(src) {
+						has_escape = true
+						i += 2
+					} else {
+						i += 1
+					}
+				}
+				if i < len(src) && !has_escape && i > start {
+					vm_literals[src[start:i]] = true
+				}
+				if i < len(src) do i += 1
+			} else {
+				i += 1
+			}
+		}
+	}
+
+	// 1. Every prelude function in `:doc` must exist in VM / compiler intrinsics
+	for pf in compile.PRELUDE_FUNCTIONS {
+		testing.expectf(t, vm_literals[pf.name], "PRELUDE_FUNCTIONS entry '%s' missing from VM/compiler dispatch", pf.name)
+	}
+
+	// 2. Every module member listed in `:doc` (`compile.STDLIB_IMPORT_OVERVIEWS` & `STDLIB_MODULE_DOCS`)
+	//    must be accepted by `compile.is_known_stdlib_member` AND dispatched by the VM!
+	mod_names := [?]string{
+		"Fs", "File", "Path", "Math", "Sys", "Process", "Time", "DateTime", "Duration",
+		"ULong", "Crypto", "Base64", "Url", "Json", "Csv", "Toml", "Cli", "Args", "CliSpec",
+		"Net", "Http", "HttpResponse", "Gzip", "Zlib", "Deflate", "Tar", "TarEntry",
+		"Zip", "ZipEntry", "Task", "Future", "Channel", "Mutex", "AtomicInt", "Poll",
+		"Signal", "Ffi", "CPtr", "Regex", "Bytes", "StringBuilder", "Assert",
+		"StdIn", "StdOut", "StdErr", "Console", "SeekFrom", "IoError", "NetError",
+		"Iterator", "View", "Ordering",
+		"List", "Array", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet",
+	}
+	for mod in mod_names {
+		btag := ""
+		switch mod {
+		case "StdIn", "StdOut", "StdErr", "Console":
+			btag = strings.concatenate({"IO#", mod}, h.alloc)
+		case "View":
+			btag = "Iterator#Module"
+		case:
+			btag = strings.concatenate({mod, "#Module"}, h.alloc)
+		}
+		for m in compile.get_stdlib_module_members(mod) {
+			testing.expectf(
+				t,
+				compile.is_known_stdlib_member(btag, m.name),
+				":doc module member '%s.%s' is rejected by compile.is_known_stdlib_member(%q)",
+				mod, m.name, btag,
+			)
+			if mod != "IoError" && mod != "NetError" {
+				testing.expectf(
+					t,
+					vm_literals[m.name],
+					":doc module member '%s.%s' never appears in VM dispatch tables",
+					mod, m.name,
+				)
+			}
+		}
+	}
+
+	// 3. Every instance member listed in `:doc` must be accepted by `compile.is_known_builtin_instance_member`
+	//    AND dispatched by the VM!
+	inst_heads := [?]string{
+		"String", "Char", "Int", "Long", "Short", "Byte", "UInt", "ULong", "Double", "Float",
+		"List", "Array", "Seq", "ArrayBuffer", "Deque", "PriorityQueue",
+		"Option", "Iterator", "View", "Ordering", "Result", "IoError", "NetError",
+		"Map", "MutableMap", "Set", "MutableSet", "Bytes", "StringBuilder",
+		"File", "FileStat", "DirEntry", "Regex", "RegexMatch", "DateTime", "Duration",
+		"ParsedUrl", "Json", "CliSpec", "ParsedArgs",
+		"TcpStream", "TcpListener", "UdpSocket", "UnixStream", "UnixListener",
+		"HttpRequest", "HttpResponse", "HttpServer", "TarEntry", "ZipEntry",
+		"Future", "Task", "Channel", "Mutex", "AtomicInt",
+		"DynLib", "FfiFn", "CPtr", "ProcessResult", "ChildProcess",
+	}
+	for head in inst_heads {
+		canon_head := head
+		if head == "View" do canon_head = "Iterator"
+		if head == "Task" do canon_head = "Future"
+		for m in compile.get_stdlib_instance_members(head) {
+			known_mem, is_builtin := compile.is_known_builtin_instance_member(canon_head, m.name)
+			testing.expectf(
+				t,
+				is_builtin && known_mem,
+				":doc instance member '%s.%s' is rejected by compile.is_known_builtin_instance_member(%q)",
+				head, m.name, canon_head,
+			)
+			testing.expectf(
+				t,
+				vm_literals[m.name],
+				":doc instance member '%s.%s' never appears in VM dispatch tables",
+				head, m.name,
+			)
+		}
+		for m in compile.get_stdlib_extra_instance_members(head) {
+			known_mem, is_builtin := compile.is_known_builtin_instance_member(canon_head, m.name)
+			testing.expectf(
+				t,
+				is_builtin && known_mem,
+				":doc extra instance member '%s.%s' is rejected by compile.is_known_builtin_instance_member(%q)",
+				head, m.name, canon_head,
+			)
+			testing.expectf(
+				t,
+				vm_literals[m.name],
+				":doc extra instance member '%s.%s' never appears in VM dispatch tables",
+				head, m.name,
+			)
+		}
+	}
+
+	// 4. Bidirectional verification of `stock docs --json` against compiler symbol tables, lexer keywords, and VM dispatch
+	raw_json := compile.format_compiler_docs_json(h.alloc)
+	parsed_json, jerr := json.parse(transmute([]u8)raw_json, allocator = h.alloc)
+	testing.expectf(t, jerr == .None, "Expected valid JSON from format_compiler_docs_json, got: %v", jerr)
+	if root_obj, is_root := parsed_json.(json.Object); is_root {
+		// 4a. Lexer keywords <-> JSON `lexer.keywords` (including `end`, `elif`, `let`)
+		json_kw_set := make(map[string]bool, allocator = h.alloc)
+		if lex_obj, ok_lo := root_obj["lexer"].(json.Object); ok_lo {
+			if kw_arr, ok_ka := lex_obj["keywords"].(json.Array); ok_ka {
+				for kv in kw_arr {
+					if ks, ok_ks := kv.(json.String); ok_ks {
+						json_kw_set[ks] = true
+						testing.expectf(t, tokens.keyword_or_ident(ks) != .Ident, "JSON keyword '%s' is not reserved in lexer", ks)
+					}
+				}
+			}
+		}
+		for akw in tokens.collect_active_keywords(h.alloc) {
+			testing.expectf(t, json_kw_set[akw], "Active lexer keyword '%s' missing from stock docs --json", akw)
+		}
+		testing.expect(t, json_kw_set["end"] && json_kw_set["elif"] && json_kw_set["let"], "Expected 'end', 'elif', and 'let' in JSON lexer.keywords")
+
+		// 4b. Prelude <-> JSON `prelude`
+		json_pre_set := make(map[string]bool, allocator = h.alloc)
+		if pre_arr, ok_pa := root_obj["prelude"].(json.Array); ok_pa {
+			for pv in pre_arr {
+				if po, ok_po := pv.(json.Object); ok_po {
+					pname, _ := po["name"].(json.String)
+					json_pre_set[pname] = true
+					_, in_cat := compile.lookup_prelude_function(pname)
+					testing.expectf(t, in_cat && vm_literals[pname], "JSON prelude '%s' missing from compiler/VM", pname)
+				}
+			}
+		}
+		for pf in compile.PRELUDE_FUNCTIONS {
+			testing.expectf(t, json_pre_set[pf.name], "Compiler prelude '%s' missing from stock docs --json", pf.name)
+		}
+
+		// 4c. Imports <-> JSON `imports`
+		json_imp_set := make(map[string]bool, allocator = h.alloc)
+		if imp_arr, ok_ia := root_obj["imports"].(json.Array); ok_ia {
+			for iv in imp_arr {
+				if io, ok_io := iv.(json.Object); ok_io {
+					iname, _ := io["name"].(json.String)
+					json_imp_set[iname] = true
+					_, ok_ov := compile.lookup_stdlib_import_overview(iname)
+					testing.expectf(t, ok_ov, "JSON import '%s' missing from compiler import overviews", iname)
+				}
+			}
+		}
+		for sm in compile.STDLIB_IMPORT_MODULES {
+			testing.expectf(t, json_imp_set[sm.name], "Compiler stdlib module '%s' missing from stock docs --json", sm.name)
+		}
+
+		// 4d. Primitives + Symbols <-> compiler symbol tables & VM dispatch
+		json_sym_set := make(map[string]bool, allocator = h.alloc)
+		sections := [2]string{"primitives", "symbols"}
+		for sec_key in sections {
+			sec_arr, ok_sa := root_obj[sec_key].(json.Array)
+			if !ok_sa do continue
+			for sv in sec_arr {
+				so, ok_so := sv.(json.Object)
+				if !ok_so do continue
+				sname, _ := so["name"].(json.String)
+				json_sym_set[sname] = true
+
+				if mm_arr, ok_mm := so["module_members"].(json.Array); ok_mm && len(mm_arr) > 0 {
+					btag := ""
+					switch sname {
+					case "StdIn", "StdOut", "StdErr", "Console":
+						btag = strings.concatenate({"IO#", sname}, h.alloc)
+					case "View":
+						btag = "Iterator#Module"
+					case:
+						btag = strings.concatenate({sname, "#Module"}, h.alloc)
+					}
+					for mv in mm_arr {
+						if mo, ok_mo := mv.(json.Object); ok_mo {
+							mname, _ := mo["name"].(json.String)
+							testing.expectf(
+								t,
+								compile.is_known_stdlib_member(btag, mname),
+								"JSON module_member '%s.%s' missing from compile.is_known_stdlib_member(%q)",
+								sname, mname, btag,
+							)
+							if sname != "IoError" && sname != "NetError" {
+								testing.expectf(t, vm_literals[mname], "JSON module_member '%s.%s' missing from VM dispatch", sname, mname)
+							}
+						}
+					}
+				}
+
+				canon_head := sname
+				if canon_head == "View" do canon_head = "Iterator"
+				if canon_head == "Task" do canon_head = "Future"
+				inst_keys := [2]string{"instance_members", "extra_instance_members"}
+				for ik in inst_keys {
+					im_arr, ok_im := so[ik].(json.Array)
+					if !ok_im do continue
+					for iv2 in im_arr {
+						if io2, ok_io2 := iv2.(json.Object); ok_io2 {
+							mname, _ := io2["name"].(json.String)
+							mret, _ := io2["return_type"].(json.String)
+							msig, _ := io2["signature"].(json.String)
+							known_mem, is_bi := compile.is_known_builtin_instance_member(canon_head, mname)
+							testing.expectf(
+								t,
+								is_bi && known_mem,
+								"JSON %s '%s.%s' missing from compile.is_known_builtin_instance_member(%q)",
+								ik, sname, mname, canon_head,
+							)
+							testing.expectf(t, vm_literals[mname], "JSON %s '%s.%s' missing from VM dispatch", ik, sname, mname)
+
+							if sname == "ArrayBuffer" {
+								switch mname {
+								case "map", "flatMap", "filter", "filterNot", "distinct", "sorted", "sortBy", "sortWith",
+								     "reverse", "tail", "take", "drop", "slice", "zip", "zipWithIndex", "partition", "concat":
+									testing.expectf(
+										t,
+										strings.contains(mret, "ArrayBuffer") && strings.contains(msig, "ArrayBuffer"),
+										"Expected JSON ArrayBuffer.%s to document ArrayBuffer return type, got ret=%q sig=%q",
+										mname, mret, msig,
+									)
+								case "pop":
+									testing.expectf(t, mret == "Option[T]", "Expected JSON ArrayBuffer.pop return_type 'Option[T]', got %q", mret)
+								}
+							}
+						}
+					}
+				}
+
+				if sname == "Time" {
+					time_mems := make(map[string]bool, allocator = h.alloc)
+					if mm_arr, ok_mm := so["module_members"].(json.Array); ok_mm {
+						for mv in mm_arr {
+							if mo, ok_mo := mv.(json.Object); ok_mo {
+								mn, _ := mo["name"].(json.String)
+								time_mems[mn] = true
+							}
+						}
+					}
+					testing.expect(
+						t,
+						time_mems["unixMillis"] && time_mems["monoMillis"] && time_mems["nowUtc"] && !time_mems["nowMillis"],
+						"Expected JSON Time module_members to list unixMillis/monoMillis/nowUtc and not nowMillis",
+					)
+				}
+				if sname == "CliSpec" {
+					cs_mems := make(map[string]bool, allocator = h.alloc)
+					if im_arr, ok_im := so["instance_members"].(json.Array); ok_im {
+						for mv in im_arr {
+							if mo, ok_mo := mv.(json.Object); ok_mo {
+								mn, _ := mo["name"].(json.String)
+								cs_mems[mn] = true
+							}
+						}
+					}
+					testing.expect(t, cs_mems["alias"] && cs_mems["aliases"], "Expected JSON CliSpec instance_members to include alias & aliases")
+				}
+			}
+		}
+		for md in compile.STDLIB_MODULE_DOCS {
+			testing.expectf(t, json_sym_set[md.name], "Compiler module doc '%s' missing from stock docs --json", md.name)
+		}
+		for td in compile.STDLIB_BUILTIN_TYPE_DOCS {
+			testing.expectf(t, json_sym_set[td.name], "Compiler builtin type doc '%s' missing from stock docs --json", td.name)
+		}
+	}
+
+	str_len_doc, ok_sl := compile.lookup_stdlib_instance_member("String", "length")
+	_, ok_rc := compile.lookup_stdlib_instance_member("String", "runeCount")
+	testing.expect(t, ok_sl && ok_rc && strings.contains(str_len_doc.doc, "UTF-8 byte"), "Expected String.length :doc to clarify UTF-8 byte length vs runeCount")
+
+	try_doc, ok_try := compile.lookup_language_construct_doc("?")
+	testing.expect(t, ok_try && strings.contains(try_doc.summary, "lambda"), "Expected :doc ? to clarify lambda early-return scoping")
+
+	end_doc, ok_end := compile.lookup_language_construct_doc("end")
+	kw_doc, ok_kw_doc := compile.lookup_language_construct_doc("keywords")
+	testing.expect(t, ok_end && ok_kw_doc && end_doc.topic == kw_doc.topic && strings.contains(end_doc.syntax, "end"), "Expected :doc end / keywords to list reserved keywords")
+}
+
+@(test)
+test_plan_static_member_checks_math_ascription_printf_cli_and_test_siblings :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	// 1. Unknown methods/members on statically known receivers fail at compile time
+	expect_compile_diag_substr(t, &h, "time-unknown-call", "val t = Time.nowMillis()\n", "unknown method 'nowMillis' on 'Time'")
+	expect_compile_diag_substr(t, &h, "time-unknown-prop", "val t = Time.nowMillis\n", "unknown member 'nowMillis' on 'Time'")
+	expect_compile_diag_substr(t, &h, "string-unknown-call", "val s = \"hello\".substr(0, 2)\n", "unknown method 'substr' on 'String'")
+	expect_compile_diag_substr(t, &h, "string-unknown-prop", "val n = \"hello\".lenght\n", "unknown member 'lenght' on 'String'; did you mean 'length'?")
+	expect_compile_diag_substr(t, &h, "clispec-unknown-call", "val sp = Cli.spec(\"app\").subcmd(\"x\")\n", "unknown method 'subcmd' on 'CliSpec'")
+	expect_compile_diag_substr(t, &h, "list-unknown-call", "val xs = List(1, 2).append(3)\n", "unknown method 'append' on 'List[Int]'")
+	expect_compile_diag_substr(t, &h, "user-class-unknown-call", "case class Entry(cents: Int)\nval e = Entry(100)\nval x = e.formatCents()\n", "unknown method 'formatCents' on 'Entry'")
+	expect_compile_diag_substr(t, &h, "user-class-unknown-prop", "case class Entry(cents: Int)\nval e = Entry(100)\nval x = e.amount\n", "unknown member 'amount' on 'Entry'")
+	expect_compile_diag_substr(t, &h, "user-obj-unknown-call", "object Money:\n\tdef format(c: Int): String = c.toString\nval s = Money.parse(\"10\")\n", "unknown method 'parse' on object 'Money'")
+	expect_compile_diag_substr(t, &h, "user-enum-unknown-case", "enum Kind:\n\tcase Debit, Credit\nval k = Kind.Transfer\n", "unknown case 'Transfer' on enum 'Kind'")
+	expect_compile_diag_substr(t, &h, "tuple-oob-field", "val p = (10, \"hi\")\nval z = p._3\n", "tuple field '_3' out of bounds on 2-tuple")
+	expect_compile_diag_substr(t, &h, "ascription-mismatch", "val x = (\"hello\": Int)\n", "Type error in type ascription: expected 'Int', got 'String'")
+	expect_compile_diag_substr(t, &h, "math-double-to-int", "val x: Int = Math.abs(-2.5)\n", "expected 'Int', got 'Double'")
+
+	// 2. Polymorphic Math, String.slice, printf `%,d` / `%,f`, CliSpec aliases & unknown-subcommand rejection, and `(expr: Type)` ascriptions
+	feature_src := `import std.math.*
+
+def formatCents(cents: Int): String =
+	val whole = cents / 100
+	val rem = cents % 100
+	StdOut.format("$%,d.%02d", whole, rem)
+
+def acceptLong(v: Long): Long = v
+def sumList(xs: List[Int]): Int = xs.sum
+def greetOpt(o: Option[String]): String = o.getOrElse("anon")
+def applyFn(f: Int => Int, x: Int): Int = f(x)
+
+val a1: Int = Math.abs(-320075)
+val a2: Int = abs(-125)
+val a3: Int = Math.min(400, 1200)
+val a4: Int = Math.max(400, 1200)
+val a5: Int = Math.clamp(9999, 0, 5000)
+val a6: Long = acceptLong(Math.abs((-9000000000: Long)))
+val a7: Double = Math.abs(-42.25)
+
+println(formatCents(a1))
+println(s"$a2,$a3,$a4,$a5,$a6,$a7")
+println(StdOut.format("%,d | %+,d | %,.2f", -1234567, 9876543, 1728.7))
+
+val s = "ledger-2026.csv"
+println(s.slice(0, 6) + ":" + s.slice(7, 11) + ":" + s.slice(12))
+
+println(sumList((Nil: List[Int])))
+println(greetOpt((None: Option[String])))
+println(applyFn((_ * 3: Int => Int), 7))
+
+val ab0 = ArrayBuffer(3, 1, 2, 1)
+val abChain: ArrayBuffer[Int] = ab0.distinct.sorted.map(_ * 10)
+val abPop: Option[Int] = abChain.pop()
+println(s"${abChain.toList}:${abPop.getOrElse(-1)}")
+
+val addSpec = Cli.spec("add", "Record transaction")
+	.alias("a", "new")
+	.positional("amount", "Amount")
+val listSpec = Cli.spec("list", "List transactions")
+	.aliases(List("ls", "l"))
+val appSpec = Cli.spec("ledger", "Double-entry ledger")
+	.subcommand(addSpec)
+	.subcommand(listSpec)
+
+val pAlias = appSpec.parse(List("a", "42.10")).unwrap
+println(pAlias.subcommand.unwrap + ":" + pAlias.subArgs.unwrap.positional(0).unwrap)
+val pList = appSpec.parse(List("ls")).unwrap
+println(pList.subcommand.unwrap)
+println(appSpec.helpText.contains("add (a, new)"))
+val badSub = appSpec.parse(List("bogus"))
+println(badSub.isErr && badSub.unwrapErr.contains("Unknown subcommand 'bogus'"))
+`
+	f_fmt, ferr, fok := format.format_source(feature_src, "plan_features.st", h.alloc)
+	testing.expectf(t, fok, "Expected formatter to succeed on parenthesized type ascriptions, got: %s", ferr)
+	f_fmt2, _, fok2 := format.format_source(f_fmt, "plan_features.st", h.alloc)
+	testing.expect(t, fok2 && f_fmt == f_fmt2, "Expected formatter idempotency on (expr: Type)")
+
+	out := run_stock_snippet(t, &h, "plan_features.st", feature_src)
+	expected_lines := strings.join([]string{
+		"$3,200.75",
+		"125,400,1200,5000,9000000000,42.25",
+		"-1,234,567 | +9,876,543 | 1,728.70",
+		"ledger:2026:csv",
+		"0",
+		"anon",
+		"21",
+		"List(10, 20):30",
+		"add:42.10",
+		"list",
+		"true",
+		"true",
+	}, "\n", h.alloc)
+	testing.expect_value(t, strings.trim_space(out), expected_lines)
+
+	// 3. `stock test` resolves sibling package files automatically (same-dir `package`, multi-file `<pkg>.st` + `<other>.st`, and nested `tests/unit/` without `../`)
+	pkg_dir, _ := filepath.join({h.tmp_dir, "ledgerpkg"}, h.alloc)
+	_ = os.make_directory(pkg_dir)
+	sub_tests_dir, _ := filepath.join({pkg_dir, "tests"}, h.alloc)
+	_ = os.make_directory(sub_tests_dir)
+	nested_tests_dir, _ := filepath.join({sub_tests_dir, "unit"}, h.alloc)
+	_ = os.make_directory(nested_tests_dir)
+
+	money_path, _ := filepath.join({pkg_dir, "money.st"}, h.alloc)
+	pkg_named_path, _ := filepath.join({pkg_dir, "ledgerpkg.st"}, h.alloc)
+	main_path, _ := filepath.join({pkg_dir, "main.st"}, h.alloc)
+	same_dir_test, _ := filepath.join({pkg_dir, "money_test.st"}, h.alloc)
+	subdir_test, _ := filepath.join({sub_tests_dir, "sub_ledger_test.st"}, h.alloc)
+	nested_test, _ := filepath.join({nested_tests_dir, "nested_ledger_test.st"}, h.alloc)
+	subdir_same_pkg_test, _ := filepath.join({sub_tests_dir, "internal_pkg_test.st"}, h.alloc)
+
+	_ = os.write_entire_file_from_string(money_path, `package ledgerpkg
+
+private def secretFeeCents(): Int = 25
+
+object Money:
+	def centsToDollars(c: Int): String = StdOut.format("%,.2f", c.toDouble / 100.0)
+`)
+	_ = os.write_entire_file_from_string(pkg_named_path, `package ledgerpkg
+
+object LedgerFormat:
+	def tag(amountCents: Int): String = "$" + Money.centsToDollars(amountCents)
+`)
+	_ = os.write_entire_file_from_string(main_path, `package ledgerpkg
+
+@main def run(args: List[String]): Unit =
+	println(LedgerFormat.tag(100))
+`)
+	_ = os.write_entire_file_from_string(same_dir_test, `package ledgerpkg
+
+import std.test.*
+
+@test("same-directory test resolves sibling package files automatically")
+def testSameDirSibling(): Unit =
+	assertEq(Money.centsToDollars(172870), "1,728.70")
+	assertEq(secretFeeCents(), 25)
+`)
+	_ = os.write_entire_file_from_string(subdir_test, `import std.test.*
+import "ledgerpkg"
+
+@test("tests/ subdirectory resolves multi-file parent package without relative ../ import")
+def testSubdirParentImport(): Unit =
+	assertEq(ledgerpkg.Money.centsToDollars(345000), "3,450.00")
+	assertEq(ledgerpkg.LedgerFormat.tag(1250), "$12.50")
+`)
+	_ = os.write_entire_file_from_string(nested_test, `import std.test.*
+import ledger "ledgerpkg"
+
+@test("nested tests/unit/ subdirectory resolves project root package without ../")
+def testNestedUnitImport(): Unit =
+	assertEq(ledger.LedgerFormat.tag(4210), "$42.10")
+`)
+	_ = os.write_entire_file_from_string(subdir_same_pkg_test, `package ledgerpkg
+
+import std.test.*
+
+@test("tests/ file declaring same package sees package-private declarations")
+def testSubdirSamePackageVisibility(): Unit =
+	assertEq(secretFeeCents(), 25)
+	assertEq(LedgerFormat.tag(500), "$5.00")
+`)
+
+	// Compiling `pkg_dir` as an application skips `money_test.st` cleanly
+	app_bundle := compile.load_or_compile_target(pkg_dir, h.alloc)
+	delete(app_bundle.methods)
+
+	targets := [1]string{sub_tests_dir}
+	sum_sub_only, ok_sub_only := testrunner.run_stock_test_suites(testrunner.StockTestOptions{
+		targets  = targets[:],
+		via_star = false,
+		quiet    = true,
+	})
+	testing.expectf(t, ok_sub_only && sum_sub_only.tests_passed == 3 && sum_sub_only.tests_failed == 0, "Expected 3/3 tests when targeting tests/ directory directly, got %v", sum_sub_only)
+
+	all_targets := [1]string{pkg_dir}
+	sum_st, ok_st := testrunner.run_stock_test_suites(testrunner.StockTestOptions{
+		targets  = all_targets[:],
+		via_star = false,
+		quiet    = true,
+	})
+	testing.expectf(t, ok_st && sum_st.tests_passed == 4 && sum_st.tests_failed == 0, "Expected 4/4 sibling package tests in .st mode, got %v", sum_st)
+
+	sum_star, ok_star := testrunner.run_stock_test_suites(testrunner.StockTestOptions{
+		targets  = all_targets[:],
+		via_star = true,
+		quiet    = true,
+	})
+	testing.expectf(t, ok_star && sum_star.tests_passed == 4 && sum_star.tests_failed == 0, "Expected 4/4 sibling package tests in .star mode, got %v", sum_star)
 }

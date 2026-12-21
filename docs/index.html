@@ -1426,7 +1426,7 @@ println(<span class="st">s"Hello, $name!"</span>)</code></pre>
               <p>Run <code>@test</code> suites, emit a <code>.star</code> archive, or bundle a standalone native binary:</p>
               <pre><code>./stock test
 ./stock bundle app.st -o my_app
-./stock app.st -o app.star</code></pre>
+./stock --emit app.st -o app.star</code></pre>
             </div>
           </div>
         </section>
@@ -1558,7 +1558,7 @@ println(<span class="st">"Hello from StOck!"</span>)</code></pre>
     <span class="kw">for</span> person &lt;- args <span class="kw">do</span>
       println(<span class="st">s"Welcome, $person!"</span>)</code></pre>
           <div class="callout tip">
-            <strong>Tip:</strong> If your program accepts its own flags like <code>--port 8080</code> or <code>--help</code>, pass <code>--</code> when running via <code>stock</code> (<code>stock app.st -- --help</code>). Standalone binaries created with <code>stock bundle app.st -o app</code> forward all flags directly (<code>./app --help</code>) without needing <code>--</code>.
+            <strong>Tip:</strong> <code>stock</code> stops parsing its own flags at the target path, so flags like <code>--port 8080</code>, <code>-d</code>, or <code>--help</code> after <code>app.st</code> forward straight to <code>@main</code> (<code>stock app.st --help</code>)—identical to a <code>stock bundle</code> binary. Put host flags like <code>-L &lt;lib&gt;</code> or <code>--disasm</code> before the target.
           </div>
         </section>
 
@@ -1585,12 +1585,12 @@ score += <span class="nu">10</span></code></pre>
           <ul>
             <li><strong>Numbers:</strong> <code>Int</code> (e.g. <code>42</code>, <code>1_000_000</code>, <code>0xFF</code>, <code>0o755</code>, <code>0b1010</code>), <code>Long</code> (<code>9000000000L</code>), <code>ULong</code> (unsigned 64-bit <code>0uL</code>, <code>0xFFFF_FFFF_FFFF_FFFFuL</code>), <code>Double</code> (<code>3.14</code>, <code>2.5e-3</code>)</li>
             <li><strong>Booleans &amp; Text:</strong> <code>Boolean</code> (<code>true</code>, <code>false</code> with short-circuit <code>&amp;&amp;</code>, <code>||</code>, <code>!</code>), <code>Char</code> (<code>'A'</code>, <code>'\u0041'</code>), <code>String</code> (<code>"UTF-8 text"</code>)</li>
-            <li><strong>No meaningful value:</strong> <code>Unit</code> (returned by side-effecting functions like <code>println</code>). Reserved keywords can be escaped as identifiers using backticks (<code>val `type` = "json"</code>).</li>
+            <li><strong>No meaningful value:</strong> <code>Unit</code> (returned by side-effecting functions like <code>println</code>). Reserved keywords (including <code>type</code>, <code>match</code>, and optional block-terminator <code>end</code>—see <code>stock docs keywords</code>) can be escaped as identifiers using backticks (<code>val `end` = 100</code>).</li>
           </ul>
 
-          <h3>String Interpolation &amp; Safe Parsing</h3>
+          <h3>String Interpolation, UTF-8 Length &amp; Safe Parsing</h3>
           <p>
-            Prefix strings with <code>s</code> to splice variables (<code>$name</code>) or expressions (<code>${a + b}</code>). Use triple quotes <code>&quot;&quot;&quot;...&quot;&quot;&quot;</code> for raw multi-line strings, or <code>s&quot;&quot;&quot;...&quot;&quot;&quot;</code> for raw multi-line strings with <code>$expr</code> interpolation.
+            Prefix strings with <code>s</code> to splice variables (<code>$name</code>) or expressions (<code>${a + b}</code>). Use triple quotes <code>&quot;&quot;&quot;...&quot;&quot;&quot;</code> for raw multi-line strings, or <code>s&quot;&quot;&quot;...&quot;&quot;&quot;</code> for raw multi-line strings with <code>$expr</code> interpolation. <code>String.length</code> returns the <em>O(1)</em> UTF-8 byte length (<code>&quot;é&quot;.length == 2</code>); use <code>.runeCount</code> for Unicode scalar counts (<code>&quot;é&quot;.runeCount == 1</code>).
           </p>
           <pre><code><span class="kw">val</span> item = <span class="st">"coffee"</span>
 <span class="kw">val</span> cups = <span class="nu">2</span>
@@ -1804,7 +1804,7 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
           </p>
 
           <h3>Built-In Unit Testing (<code>stock test</code>)</h3>
-          <p>Import <code>std.test.*</code>, annotate zero-argument functions with <code>@test</code>, and run <code>stock test</code> (add <code>--star</code> to test compiled <code>.star</code> archives):</p>
+          <p>Import <code>std.test.*</code>, annotate zero-argument functions with <code>@test</code>, and run <code>stock test</code> (automatically resolves same-package siblings and project-root packages from <code>tests/</code> without <code>../</code>; add <code>--star</code> to test compiled <code>.star</code> archives):</p>
           <pre><code><span class="kw">import</span> std.test.*
 
 <span class="kw">@test</span>(<span class="st">"list filtering and summing"</span>)
@@ -1937,7 +1937,7 @@ worker.await()</code></pre>
 stock docs match            <span class="cm"># language / stdlib docs (or --json)</span>
 stock repl -L dist/         <span class="cm"># interactive REPL</span>
 stock fmt -w src/           <span class="cm"># format files in place</span>
-stock app.st -- --port 8080 <span class="cm"># forward script flags</span></code></pre>
+stock app.st --port 8080    <span class="cm"># trailing flags forward directly to script</span></code></pre>
           </div>
 
           <div class="info-box" id="distribution">
@@ -1981,9 +1981,9 @@ stock bundle app.st -o my_app</code></pre>
   <!-- ==================================================================== -->
   <script id="stock-api-json" type="application/json">
 {
-  "version": "0.1.7",
+  "version": "0.1.8",
   "lexer": {
-    "keywords": ["package", "import", "using", "comptime", "class", "object", "enum", "case", "match", "def", "val", "var", "private", "new", "if", "then", "else", "while", "do", "for", "return", "true", "false", "Nil", "null", "sealed", "trait", "extends", "with", "override", "type", "yield", "break", "continue", "defer", "extension"],
+    "keywords": ["package", "import", "using", "comptime", "class", "object", "enum", "case", "match", "def", "val", "var", "private", "new", "if", "then", "else", "while", "do", "for", "return", "true", "false", "Nil", "null", "sealed", "trait", "extends", "with", "override", "type", "yield", "break", "continue", "defer", "extension", "let", "elif", "end"],
     "operators": ["::", "@", "?", "=>", "<-", "->", "<:", "++", "**", "|>", "~>", "<->", "<+>", "<|>", "+", "-", "*", "/", "%", "+=", "-=", "*=", "/=", "%=", "&", "&=", "|", "|=", "^", "^=", "~", "<<", "<<=", ">>", ">>=", ">>>", ">>>=", "=", "==", "!=", "<", "<=", ">", ">=", "!", "&&", "||"]
   },
   "constructs": [
@@ -2152,14 +2152,14 @@ stock bundle app.st -o my_app</code></pre>
       "topic": "?",
       "aliases": ["try", "error propagation"],
       "headline": "operator ? — Postfix Option / Result Early-Return Propagation",
-      "summary": "Unwraps `Ok(v)` -> `v` or `Some(v)` -> `v`. On `Err(e)` or `None`, unwinds any active `defer` blocks in LIFO order and immediately returns `Err(e)` / `None` from the enclosing `Result`- or `Option`-returning function.",
+      "summary": "Unwraps `Ok(v)` -> `v` or `Some(v)` -> `v`. On `Err(e)` or `None`, unwinds active `defer` blocks in LIFO order and immediately returns `Err(e)` / `None` from the nearest enclosing callable (`def` or `=>` lambda — inside `xs.map(x => parse(x)?)`, `?` returns from the lambda itself, not the outer `def`; use a `for` loop to return early from the outer `def`).",
       "syntax": "def copyUpper(src: String, dst: String): Result[Unit, IoError] =\n\tval text = Fs.readString(src)?\n\tFs.writeString(dst, text.toUpper())?\n\tOk(())"
     },
     {
       "topic": "=>",
       "aliases": ["lambda", "closure", "_"],
       "headline": "syntax => / _ — Lambdas, Closures & Placeholder Shorthand",
-      "summary": "Creates first-class lexical closures capturing enclosing variables, with optional parameter types `(a: Int, b: Int) => a + b`, tuple destructuring, or `_` placeholder shorthand (`_ * 2`, `_ + _`).",
+      "summary": "Creates first-class lexical closures capturing enclosing variables, with optional parameter types `(a: Int, b: Int) => a + b`, tuple destructuring, or `_` placeholder shorthand (`_ * 2`, `_ + _`). Note: `?` inside a lambda returns early from that lambda, not an enclosing `def`.",
       "syntax": "val evens = List(1, 2, 3, 4).filter(_ % 2 == 0).map(n => n * 10)"
     },
     {
@@ -2182,6 +2182,20 @@ stock bundle app.st -o my_app</code></pre>
       "headline": "syntax (a, b, ...) — Tuples, Field Access (._1, ._2) & Destructuring",
       "summary": "Fixed-arity heterogeneous product values supporting structural equality, `._1` / `._2` / ... 1-based field projection, `val (a, b) = pair` destructuring, and `match` patterns.",
       "syntax": "val pair: (String, Int) = (\"port\", 8080)\nval name = pair._1\nval (k, v) = pair"
+    },
+    {
+      "topic": "(expr: T)",
+      "aliases": ["ascription", "type ascription"],
+      "headline": "syntax (expr: Type) — Parenthesized Type Ascription",
+      "summary": "Checks at compile time that `expr` conforms to `Type` and gives the parenthesized expression static type `Type` (useful for guiding polymorphic arguments like `(Nil: List[Int])`, `(None: Option[String])`, or widening `(x: Any)`).",
+      "syntax": "val items = process((Nil: List[String]))\nval anyVal = (\"hello\": Any)"
+    },
+    {
+      "topic": "keywords",
+      "aliases": ["reserved", "end", "elif", "null", "final", "abstract", "implicit", "given", "lazy", "throw", "catch", "finally", "backticks"],
+      "headline": "reference keywords — Reserved Lexer Keywords & Backtick Identifiers",
+      "summary": "All 39 lexer keywords reserved by StOck (cannot be used as unquoted variable or field names, including Scala 3-style optional block-terminator `end`; wrap in backticks like `` `end` `` or `` `type` `` when needed for external field names).",
+      "syntax": "// Declarations & types (19): package, import, using, comptime, class, object, enum,\n//   sealed, trait, extends, with, override, type, def, val, var, let, private, extension\n// Control flow & literals (20): if, then, else, elif, match, case, while, do, for,\n//   yield, return, break, continue, defer, end, new, true, false, Nil, null\nval `end` = 100"
     }
   ],
   "prelude": [
@@ -2332,7 +2346,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def abs: T",
-          "doc": "Absolute value of this number."
+          "doc": "Absolute value of this integer, preserving Int, Long, or ULong."
+        },
+        {
+          "name": "signum",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def signum: T",
+          "doc": "Sign of this integer (-1, 0, or 1), preserving Int, Long, or ULong (alias: sign)."
         },
         {
           "name": "toInt",
@@ -2438,7 +2460,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def abs: T",
-          "doc": "Absolute value of this number."
+          "doc": "Absolute value of this integer, preserving Int, Long, or ULong."
+        },
+        {
+          "name": "signum",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def signum: T",
+          "doc": "Sign of this integer (-1, 0, or 1), preserving Int, Long, or ULong (alias: sign)."
         },
         {
           "name": "toInt",
@@ -2668,7 +2698,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def abs: T",
-          "doc": "Absolute value of this number."
+          "doc": "Absolute value of this integer, preserving Int, Long, or ULong."
+        },
+        {
+          "name": "signum",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def signum: T",
+          "doc": "Sign of this integer (-1, 0, or 1), preserving Int, Long, or ULong (alias: sign)."
         },
         {
           "name": "toInt",
@@ -2774,7 +2812,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def abs: T",
-          "doc": "Absolute value of this number."
+          "doc": "Absolute value of this integer, preserving Int, Long, or ULong."
+        },
+        {
+          "name": "signum",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def signum: T",
+          "doc": "Sign of this integer (-1, 0, or 1), preserving Int, Long, or ULong (alias: sign)."
         },
         {
           "name": "toInt",
@@ -2880,7 +2926,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def abs: T",
-          "doc": "Absolute value of this number."
+          "doc": "Absolute value of this integer, preserving Int, Long, or ULong."
+        },
+        {
+          "name": "signum",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def signum: T",
+          "doc": "Sign of this integer (-1, 0, or 1), preserving Int, Long, or ULong (alias: sign)."
         },
         {
           "name": "toInt",
@@ -2986,7 +3040,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def abs: T",
-          "doc": "Absolute value of this number."
+          "doc": "Absolute value of this integer, preserving Int, Long, or ULong."
+        },
+        {
+          "name": "signum",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def signum: T",
+          "doc": "Sign of this integer (-1, 0, or 1), preserving Int, Long, or ULong (alias: sign)."
         },
         {
           "name": "toInt",
@@ -3093,9 +3155,17 @@ stock bundle app.st -o my_app</code></pre>
           "name": "abs",
           "is_method": false,
           "params": "",
-          "return_type": "Int",
-          "signature": "def abs: T",
-          "doc": "Absolute value of this number."
+          "return_type": "Double",
+          "signature": "def abs: Double",
+          "doc": "Absolute value of this floating-point number."
+        },
+        {
+          "name": "signum",
+          "is_method": false,
+          "params": "",
+          "return_type": "Double",
+          "signature": "def signum: Double",
+          "doc": "Sign of this floating-point number (-1.0, 0.0, or 1.0; alias: sign)."
         },
         {
           "name": "toInt",
@@ -3103,7 +3173,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def toInt: Int",
-          "doc": "Converts numeric value to 64-bit Int."
+          "doc": "Truncates floating-point value toward zero as 64-bit Int."
         },
         {
           "name": "toLong",
@@ -3111,7 +3181,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Long",
           "signature": "def toLong: Long",
-          "doc": "Converts numeric value to signed 64-bit Long."
+          "doc": "Truncates floating-point value toward zero as signed 64-bit Long."
         },
         {
           "name": "toByte",
@@ -3127,7 +3197,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def toUInt: Int",
-          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
+          "doc": "Masks truncated integer value to unsigned 32-bit range as Int."
         },
         {
           "name": "toULong",
@@ -3135,31 +3205,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "ULong",
           "signature": "def toULong: ULong",
-          "doc": "Reinterprets/converts numeric value to unsigned 64-bit ULong."
-        },
-        {
-          "name": "toUnsignedString",
-          "is_method": false,
-          "params": "",
-          "return_type": "String",
-          "signature": "def toUnsignedString: String",
-          "doc": "Formats 64-bit integer as unsigned base-10 decimal String."
-        },
-        {
-          "name": "toHexString",
-          "is_method": false,
-          "params": "",
-          "return_type": "String",
-          "signature": "def toHexString: String",
-          "doc": "Formats 64-bit integer as unsigned lowercase hexadecimal String."
-        },
-        {
-          "name": "toBinaryString",
-          "is_method": false,
-          "params": "",
-          "return_type": "String",
-          "signature": "def toBinaryString: String",
-          "doc": "Formats 64-bit integer as unsigned base-2 binary String."
+          "doc": "Converts non-negative floating-point value to unsigned 64-bit ULong."
         },
         {
           "name": "toDouble",
@@ -3167,15 +3213,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Double",
           "signature": "def toDouble: Double",
-          "doc": "Converts numeric value to 64-bit Double."
-        },
-        {
-          "name": "toChar",
-          "is_method": false,
-          "params": "",
-          "return_type": "Char",
-          "signature": "def toChar: Char",
-          "doc": "Converts Unicode code point to Char."
+          "doc": "Returns this 64-bit Double value."
         },
         {
           "name": "toString",
@@ -3183,7 +3221,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "()",
           "return_type": "String",
           "signature": "def toString(): String",
-          "doc": "Formats number as decimal String."
+          "doc": "Formats floating-point number as decimal String."
         }
       ]
     },
@@ -3199,9 +3237,17 @@ stock bundle app.st -o my_app</code></pre>
           "name": "abs",
           "is_method": false,
           "params": "",
-          "return_type": "Int",
-          "signature": "def abs: T",
-          "doc": "Absolute value of this number."
+          "return_type": "Double",
+          "signature": "def abs: Double",
+          "doc": "Absolute value of this floating-point number."
+        },
+        {
+          "name": "signum",
+          "is_method": false,
+          "params": "",
+          "return_type": "Double",
+          "signature": "def signum: Double",
+          "doc": "Sign of this floating-point number (-1.0, 0.0, or 1.0; alias: sign)."
         },
         {
           "name": "toInt",
@@ -3209,7 +3255,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def toInt: Int",
-          "doc": "Converts numeric value to 64-bit Int."
+          "doc": "Truncates floating-point value toward zero as 64-bit Int."
         },
         {
           "name": "toLong",
@@ -3217,7 +3263,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Long",
           "signature": "def toLong: Long",
-          "doc": "Converts numeric value to signed 64-bit Long."
+          "doc": "Truncates floating-point value toward zero as signed 64-bit Long."
         },
         {
           "name": "toByte",
@@ -3233,7 +3279,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def toUInt: Int",
-          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
+          "doc": "Masks truncated integer value to unsigned 32-bit range as Int."
         },
         {
           "name": "toULong",
@@ -3241,31 +3287,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "ULong",
           "signature": "def toULong: ULong",
-          "doc": "Reinterprets/converts numeric value to unsigned 64-bit ULong."
-        },
-        {
-          "name": "toUnsignedString",
-          "is_method": false,
-          "params": "",
-          "return_type": "String",
-          "signature": "def toUnsignedString: String",
-          "doc": "Formats 64-bit integer as unsigned base-10 decimal String."
-        },
-        {
-          "name": "toHexString",
-          "is_method": false,
-          "params": "",
-          "return_type": "String",
-          "signature": "def toHexString: String",
-          "doc": "Formats 64-bit integer as unsigned lowercase hexadecimal String."
-        },
-        {
-          "name": "toBinaryString",
-          "is_method": false,
-          "params": "",
-          "return_type": "String",
-          "signature": "def toBinaryString: String",
-          "doc": "Formats 64-bit integer as unsigned base-2 binary String."
+          "doc": "Converts non-negative floating-point value to unsigned 64-bit ULong."
         },
         {
           "name": "toDouble",
@@ -3273,15 +3295,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Double",
           "signature": "def toDouble: Double",
-          "doc": "Converts numeric value to 64-bit Double."
-        },
-        {
-          "name": "toChar",
-          "is_method": false,
-          "params": "",
-          "return_type": "Char",
-          "signature": "def toChar: Char",
-          "doc": "Converts Unicode code point to Char."
+          "doc": "Returns this 64-bit Double value."
         },
         {
           "name": "toString",
@@ -3289,7 +3303,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "()",
           "return_type": "String",
           "signature": "def toString(): String",
-          "doc": "Formats number as decimal String."
+          "doc": "Formats floating-point number as decimal String."
         }
       ]
     },
@@ -3407,7 +3421,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def length: Int",
-          "doc": "Returns the UTF-8 byte length of the string."
+          "doc": "Returns the O(1) UTF-8 byte length of the string (e.g. \"é\".length == 2; use .runeCount for Unicode scalar count)."
+        },
+        {
+          "name": "byteLength",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def byteLength: Int",
+          "doc": "Returns the O(1) UTF-8 byte length of the string (alias for length)."
         },
         {
           "name": "size",
@@ -3415,7 +3437,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def size: Int",
-          "doc": "Returns the number of characters in the string."
+          "doc": "Returns the O(1) UTF-8 byte length of the string (use .runeCount for Unicode scalar count)."
+        },
+        {
+          "name": "runeCount",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def runeCount: Int",
+          "doc": "Counts the number of decoded UTF-8 Unicode scalar values (Chars) in the string (e.g. \"é\".runeCount == 1)."
         },
         {
           "name": "isEmpty",
@@ -3423,7 +3453,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Boolean",
           "signature": "def isEmpty: Boolean",
-          "doc": "Returns true if the string has length 0."
+          "doc": "Returns true if the string has byte length 0."
         },
         {
           "name": "nonEmpty",
@@ -3564,18 +3594,18 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "slice",
           "is_method": true,
-          "params": "(start: Int, endExclusive: Int)",
+          "params": "(start: Int, endExclusive: Int = this.length)",
           "return_type": "String",
-          "signature": "def slice(start: Int, endExclusive: Int): String",
-          "doc": "Extracts substring [start, endExclusive)."
+          "signature": "def slice(start: Int, endExclusive: Int = this.length): String",
+          "doc": "Extracts UTF-8 byte range [start, endExclusive) (or [start, length) when endExclusive is omitted)."
         },
         {
           "name": "substring",
           "is_method": true,
-          "params": "(start: Int, endExclusive: Int)",
+          "params": "(start: Int, endExclusive: Int = this.length)",
           "return_type": "String",
-          "signature": "def substring(start: Int, endExclusive: Int): String",
-          "doc": "Extracts substring [start, endExclusive)."
+          "signature": "def substring(start: Int, endExclusive: Int = this.length): String",
+          "doc": "Extracts UTF-8 byte range [start, endExclusive) (or [start, length) when endExclusive is omitted)."
         },
         {
           "name": "take",
@@ -3860,7 +3890,7 @@ stock bundle app.st -o my_app</code></pre>
           "instance_type": "",
           "creation": {
             "kind": "module_singleton",
-            "how_to_create": "Path.join(a, b), Path.normalize(p), Path.basename(p), ..."
+            "how_to_create": "Path.join(a, b), Path.normalize(p), Path.base(p), Path.dir(p), ..."
           }
         }
       ]
@@ -4207,7 +4237,7 @@ stock bundle app.st -o my_app</code></pre>
           "instance_type": "",
           "creation": {
             "kind": "module_singleton",
-            "how_to_create": "Time.nowMillis(), Time.nowNanos(), Time.sleep(ms), or Time.measure(fn)"
+            "how_to_create": "Time.unixMillis(), Time.monoNanos(), Time.nowUtc(), Time.sleep(ms), or Time.measure(fn)"
           }
         },
         {
@@ -4753,7 +4783,7 @@ stock bundle app.st -o my_app</code></pre>
           "instance_type": "",
           "creation": {
             "kind": "module_singleton",
-            "how_to_create": "Signal.trap(sig), Signal.onSignal(sig, fn), Signal.poll(), or Signal.wait(timeoutMs)"
+            "how_to_create": "Signal.trap(sig), Signal.on(sig, fn), Signal.poll(), or Signal.wait(timeoutMs)"
           }
         }
       ]
@@ -6141,9 +6171,33 @@ stock bundle app.st -o my_app</code></pre>
       "doc": "Comptime-safe lexical path joining, normalization, parent/basename extraction, and glob matching.",
       "creation": {
         "kind": "module_singleton",
-        "how_to_create": "Path.join(a, b), Path.normalize(p), Path.basename(p), ..."
+        "how_to_create": "Path.join(a, b), Path.normalize(p), Path.base(p), Path.dir(p), ..."
       },
       "module_members": [
+        {
+          "name": "separator",
+          "is_method": false,
+          "params": "",
+          "return_type": "Char",
+          "signature": "val separator: Char",
+          "doc": "Host OS path separator character ('/' or '\\\\')."
+        },
+        {
+          "name": "separatorStr",
+          "is_method": false,
+          "params": "",
+          "return_type": "String",
+          "signature": "val separatorStr: String",
+          "doc": "Host OS path separator as a 1-character String."
+        },
+        {
+          "name": "listSeparator",
+          "is_method": false,
+          "params": "",
+          "return_type": "Char",
+          "signature": "val listSeparator: Char",
+          "doc": "Host OS PATH-list separator character (':' or ';')."
+        },
         {
           "name": "join",
           "is_method": true,
@@ -6158,30 +6212,46 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(path: String)",
           "return_type": "String",
           "signature": "def normalize(path: String): String",
-          "doc": "Cleans redundant '.' and '..' segments from path."
+          "doc": "Cleans redundant '.' and '..' segments from path (alias: clean)."
         },
         {
-          "name": "dirname",
+          "name": "clean",
           "is_method": true,
           "params": "(path: String)",
           "return_type": "String",
-          "signature": "def dirname(path: String): String",
-          "doc": "Returns the parent directory portion of path."
+          "signature": "def clean(path: String): String",
+          "doc": "Cleans redundant '.' and '..' segments from path."
+        },
+        {
+          "name": "dir",
+          "is_method": true,
+          "params": "(path: String)",
+          "return_type": "String",
+          "signature": "def dir(path: String): String",
+          "doc": "Returns the parent directory portion of path (alias: parent)."
         },
         {
           "name": "parent",
           "is_method": true,
           "params": "(path: String)",
-          "return_type": "Option[String]",
-          "signature": "def parent(path: String): Option[String]",
-          "doc": "Returns Some(parent) directory of path, or None at root."
+          "return_type": "String",
+          "signature": "def parent(path: String): String",
+          "doc": "Returns the parent directory portion of path."
         },
         {
-          "name": "basename",
+          "name": "base",
           "is_method": true,
           "params": "(path: String)",
           "return_type": "String",
-          "signature": "def basename(path: String): String",
+          "signature": "def base(path: String): String",
+          "doc": "Returns the final filename component of path (alias: fileName)."
+        },
+        {
+          "name": "fileName",
+          "is_method": true,
+          "params": "(path: String)",
+          "return_type": "String",
+          "signature": "def fileName(path: String): String",
           "doc": "Returns the final filename component of path."
         },
         {
@@ -6198,6 +6268,14 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(path: String)",
           "return_type": "String",
           "signature": "def ext(path: String): String",
+          "doc": "Returns the file extension (including leading '.') or empty string (alias: extension)."
+        },
+        {
+          "name": "extension",
+          "is_method": true,
+          "params": "(path: String)",
+          "return_type": "String",
+          "signature": "def extension(path: String): String",
           "doc": "Returns the file extension (including leading '.') or empty string."
         },
         {
@@ -6209,28 +6287,52 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "Replaces the extension of path with ext."
         },
         {
+          "name": "split",
+          "is_method": true,
+          "params": "(path: String)",
+          "return_type": "(String, String)",
+          "signature": "def split(path: String): (String, String)",
+          "doc": "Splits path into (dir, fileName)."
+        },
+        {
           "name": "isAbs",
           "is_method": true,
           "params": "(path: String)",
           "return_type": "Boolean",
           "signature": "def isAbs(path: String): Boolean",
+          "doc": "Returns true if path is absolute (alias: isAbsolute)."
+        },
+        {
+          "name": "isAbsolute",
+          "is_method": true,
+          "params": "(path: String)",
+          "return_type": "Boolean",
+          "signature": "def isAbsolute(path: String): Boolean",
           "doc": "Returns true if path is absolute."
         },
         {
           "name": "relative",
           "is_method": true,
           "params": "(base: String, target: String)",
-          "return_type": "String",
-          "signature": "def relative(base: String, target: String): String",
+          "return_type": "Result[String, String]",
+          "signature": "def relative(base: String, target: String): Result[String, String]",
+          "doc": "Computes a relative path from base to target (alias: rel)."
+        },
+        {
+          "name": "rel",
+          "is_method": true,
+          "params": "(base: String, target: String)",
+          "return_type": "Result[String, String]",
+          "signature": "def rel(base: String, target: String): Result[String, String]",
           "doc": "Computes a relative path from base to target."
         },
         {
-          "name": "matchesGlob",
+          "name": "match",
           "is_method": true,
-          "params": "(path: String, pattern: String)",
+          "params": "(pattern: String, path: String)",
           "return_type": "Boolean",
-          "signature": "def matchesGlob(path: String, pattern: String): Boolean",
-          "doc": "Tests whether path matches a lexical glob pattern."
+          "signature": "def match(pattern: String, path: String): Boolean",
+          "doc": "Tests whether path matches lexical glob pattern."
         }
       ],
       "extra_instance_members": [],
@@ -6250,41 +6352,41 @@ stock bundle app.st -o my_app</code></pre>
           "name": "empty",
           "is_method": true,
           "params": "()",
-          "return_type": "Any",
-          "signature": "def empty(): Collection",
-          "doc": "Creates an empty collection instance."
+          "return_type": "List[T]",
+          "signature": "def empty[T](): List[T]",
+          "doc": "Creates an empty immutable List[T]."
         },
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any*)",
-          "return_type": "Any",
-          "signature": "def of(elems: T*): Collection[T]",
-          "doc": "Creates a collection containing the given elements."
+          "params": "(elems: T*)",
+          "return_type": "List[T]",
+          "signature": "def of[T](elems: T*): List[T]",
+          "doc": "Creates a List[T] containing the given elements."
         },
         {
           "name": "fromSeq",
           "is_method": true,
-          "params": "(seq: Seq[Any])",
-          "return_type": "Any",
-          "signature": "def fromSeq(seq: Seq[T]): Collection[T]",
-          "doc": "Constructs a collection from an existing sequence of elements or pairs."
+          "params": "(seq: Seq[T])",
+          "return_type": "List[T]",
+          "signature": "def fromSeq[T](seq: Seq[T]): List[T]",
+          "doc": "Constructs a List[T] from an existing sequence."
         },
         {
           "name": "fill",
           "is_method": true,
           "params": "(n: Int, elem: T)",
           "return_type": "List[T]",
-          "signature": "def fill[T](n: Int, elem: T): Collection[T]",
-          "doc": "Creates a collection of length n filled with elem."
+          "signature": "def fill[T](n: Int, elem: T): List[T]",
+          "doc": "Creates a List[T] of length n filled with elem."
         },
         {
           "name": "range",
           "is_method": true,
-          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
+          "params": "(start: Int, endExclusive: Int)",
           "return_type": "List[Int]",
-          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]",
-          "doc": "Creates an integer sequence from start up to endExclusive."
+          "signature": "def range(start: Int, endExclusive: Int): List[Int]",
+          "doc": "Creates a List[Int] from start up to endExclusive."
         }
       ],
       "extra_instance_members": [],
@@ -6359,7 +6461,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "List[T]",
           "signature": "def tail: List[T]",
-          "doc": "Returns all elements after the first."
+          "doc": "Returns a new List[T] containing all elements after the first."
         },
         {
           "name": "take",
@@ -6367,7 +6469,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(n: Int)",
           "return_type": "List[T]",
           "signature": "def take(n: Int): List[T]",
-          "doc": "Returns up to the first n elements."
+          "doc": "Returns up to the first n elements as a List[T]."
         },
         {
           "name": "drop",
@@ -6375,7 +6477,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(n: Int)",
           "return_type": "List[T]",
           "signature": "def drop(n: Int): List[T]",
-          "doc": "Returns remaining elements after skipping the first n."
+          "doc": "Returns remaining elements after skipping the first n as a List[T]."
         },
         {
           "name": "slice",
@@ -6383,7 +6485,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(from: Int, until: Int)",
           "return_type": "List[T]",
           "signature": "def slice(from: Int, until: Int): List[T]",
-          "doc": "Extracts elements in index range [from, until)."
+          "doc": "Extracts elements in index range [from, until) as a List[T]."
         },
         {
           "name": "reverse",
@@ -6391,7 +6493,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "List[T]",
           "signature": "def reverse: List[T]",
-          "doc": "Returns a new sequence with elements in reverse order."
+          "doc": "Returns a new List[T] with elements in reverse order."
         },
         {
           "name": "contains",
@@ -6415,7 +6517,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(fn: T => U)",
           "return_type": "List[U]",
           "signature": "def map[U](fn: T => U): List[U]",
-          "doc": "Transforms every element using fn."
+          "doc": "Transforms every element using fn into a new List[U]."
         },
         {
           "name": "flatMap",
@@ -6423,7 +6525,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(fn: T => Seq[U])",
           "return_type": "List[U]",
           "signature": "def flatMap[U](fn: T => Seq[U]): List[U]",
-          "doc": "Maps fn over elements and concatenates the resulting sequences."
+          "doc": "Maps fn over elements and concatenates the results into a List[U]."
         },
         {
           "name": "filter",
@@ -6431,7 +6533,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(pred: T => Boolean)",
           "return_type": "List[T]",
           "signature": "def filter(pred: T => Boolean): List[T]",
-          "doc": "Retains elements satisfying pred."
+          "doc": "Retains elements satisfying pred in a new List[T]."
         },
         {
           "name": "filterNot",
@@ -6439,7 +6541,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(pred: T => Boolean)",
           "return_type": "List[T]",
           "signature": "def filterNot(pred: T => Boolean): List[T]",
-          "doc": "Retains elements for which pred returns false."
+          "doc": "Retains elements for which pred returns false in a new List[T]."
         },
         {
           "name": "find",
@@ -6511,7 +6613,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(other: Seq[U])",
           "return_type": "List[(T, U)]",
           "signature": "def zip[U](other: Seq[U]): List[(T, U)]",
-          "doc": "Pairs elements with corresponding elements of other."
+          "doc": "Pairs elements with corresponding elements of other into a List[(T, U)]."
         },
         {
           "name": "zipWithIndex",
@@ -6519,7 +6621,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "List[(T, Int)]",
           "signature": "def zipWithIndex: List[(T, Int)]",
-          "doc": "Pairs each element with its 0-based index."
+          "doc": "Pairs each element with its 0-based index into a List[(T, Int)]."
         },
         {
           "name": "mkString",
@@ -6535,7 +6637,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "List[T]",
           "signature": "def sorted: List[T]",
-          "doc": "Returns elements sorted in natural ascending order."
+          "doc": "Returns elements sorted in natural ascending order (or sorted(ord: Ordering[T])) as a List[T]."
         },
         {
           "name": "sortBy",
@@ -6543,7 +6645,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(keyFn: T => K)",
           "return_type": "List[T]",
           "signature": "def sortBy[K](keyFn: T => K): List[T]",
-          "doc": "Sorts elements by comparing keyFn(elem)."
+          "doc": "Sorts elements by comparing keyFn(elem) into a new List[T]."
         },
         {
           "name": "sortWith",
@@ -6551,7 +6653,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(lt: (T, T) => Boolean)",
           "return_type": "List[T]",
           "signature": "def sortWith(lt: (T, T) => Boolean): List[T]",
-          "doc": "Sorts elements using custom strict-less-than comparator lt."
+          "doc": "Sorts elements using custom strict-less-than comparator lt into a new List[T]."
         },
         {
           "name": "distinct",
@@ -6559,7 +6661,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "List[T]",
           "signature": "def distinct: List[T]",
-          "doc": "Removes duplicate elements while preserving first-seen order."
+          "doc": "Removes duplicate elements while preserving first-seen order in a new List[T]."
         },
         {
           "name": "groupBy",
@@ -6575,7 +6677,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(pred: T => Boolean)",
           "return_type": "(List[T], List[T])",
           "signature": "def partition(pred: T => Boolean): (List[T], List[T])",
-          "doc": "Splits sequence into (matching, nonMatching) lists."
+          "doc": "Splits sequence into (matching, nonMatching) List[T] pairs."
         },
         {
           "name": "sum",
@@ -6622,8 +6724,8 @@ stock bundle app.st -o my_app</code></pre>
           "is_method": true,
           "params": "(other: Seq[T])",
           "return_type": "List[T]",
-          "signature": "def concat(other: Iterable[T]): Seq[T]",
-          "doc": "Concatenates this sequence with other (also available as ++)."
+          "signature": "def concat(other: Iterable[T]): List[T]",
+          "doc": "Concatenates this sequence with other into a List[T] (also available as ++)."
         }
       ]
     },
@@ -6641,41 +6743,41 @@ stock bundle app.st -o my_app</code></pre>
           "name": "empty",
           "is_method": true,
           "params": "()",
-          "return_type": "Any",
-          "signature": "def empty(): Collection",
-          "doc": "Creates an empty collection instance."
+          "return_type": "Array[T]",
+          "signature": "def empty[T](): Array[T]",
+          "doc": "Creates an empty Array[T]."
         },
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any*)",
-          "return_type": "Any",
-          "signature": "def of(elems: T*): Collection[T]",
-          "doc": "Creates a collection containing the given elements."
+          "params": "(elems: T*)",
+          "return_type": "Array[T]",
+          "signature": "def of[T](elems: T*): Array[T]",
+          "doc": "Creates a contiguous Array[T] containing the given elements."
         },
         {
           "name": "fromSeq",
           "is_method": true,
-          "params": "(seq: Seq[Any])",
-          "return_type": "Any",
-          "signature": "def fromSeq(seq: Seq[T]): Collection[T]",
-          "doc": "Constructs a collection from an existing sequence of elements or pairs."
+          "params": "(seq: Seq[T])",
+          "return_type": "Array[T]",
+          "signature": "def fromSeq[T](seq: Seq[T]): Array[T]",
+          "doc": "Constructs an Array[T] from an existing sequence."
         },
         {
           "name": "fill",
           "is_method": true,
           "params": "(n: Int, elem: T)",
-          "return_type": "List[T]",
-          "signature": "def fill[T](n: Int, elem: T): Collection[T]",
-          "doc": "Creates a collection of length n filled with elem."
+          "return_type": "Array[T]",
+          "signature": "def fill[T](n: Int, elem: T): Array[T]",
+          "doc": "Creates an Array[T] of length n filled with elem."
         },
         {
           "name": "range",
           "is_method": true,
-          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
-          "return_type": "List[Int]",
-          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]",
-          "doc": "Creates an integer sequence from start up to endExclusive."
+          "params": "(start: Int, endExclusive: Int)",
+          "return_type": "Array[Int]",
+          "signature": "def range(start: Int, endExclusive: Int): Array[Int]",
+          "doc": "Creates an Array[Int] from start up to endExclusive."
         }
       ],
       "extra_instance_members": [],
@@ -6686,7 +6788,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def length: Int",
-          "doc": "Returns the number of elements in the sequence."
+          "doc": "Returns the number of elements in the array."
         },
         {
           "name": "size",
@@ -6694,7 +6796,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def size: Int",
-          "doc": "Returns the number of elements in the sequence."
+          "doc": "Returns the number of elements in the array."
         },
         {
           "name": "isEmpty",
@@ -6702,7 +6804,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Boolean",
           "signature": "def isEmpty: Boolean",
-          "doc": "Returns true if the sequence contains 0 elements."
+          "doc": "Returns true if the array contains 0 elements."
         },
         {
           "name": "nonEmpty",
@@ -6710,7 +6812,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Boolean",
           "signature": "def nonEmpty: Boolean",
-          "doc": "Returns true if the sequence contains at least 1 element."
+          "doc": "Returns true if the array contains at least 1 element."
         },
         {
           "name": "head",
@@ -6748,41 +6850,41 @@ stock bundle app.st -o my_app</code></pre>
           "name": "tail",
           "is_method": false,
           "params": "",
-          "return_type": "List[T]",
-          "signature": "def tail: List[T]",
-          "doc": "Returns all elements after the first."
+          "return_type": "Array[T]",
+          "signature": "def tail: Array[T]",
+          "doc": "Returns a new Array[T] containing all elements after the first."
         },
         {
           "name": "take",
           "is_method": true,
           "params": "(n: Int)",
-          "return_type": "List[T]",
-          "signature": "def take(n: Int): List[T]",
-          "doc": "Returns up to the first n elements."
+          "return_type": "Array[T]",
+          "signature": "def take(n: Int): Array[T]",
+          "doc": "Returns up to the first n elements as a new Array[T]."
         },
         {
           "name": "drop",
           "is_method": true,
           "params": "(n: Int)",
-          "return_type": "List[T]",
-          "signature": "def drop(n: Int): List[T]",
-          "doc": "Returns remaining elements after skipping the first n."
+          "return_type": "Array[T]",
+          "signature": "def drop(n: Int): Array[T]",
+          "doc": "Returns remaining elements after skipping the first n as a new Array[T]."
         },
         {
           "name": "slice",
           "is_method": true,
           "params": "(from: Int, until: Int)",
-          "return_type": "List[T]",
-          "signature": "def slice(from: Int, until: Int): List[T]",
-          "doc": "Extracts elements in index range [from, until)."
+          "return_type": "Array[T]",
+          "signature": "def slice(from: Int, until: Int): Array[T]",
+          "doc": "Extracts elements in index range [from, until) as a new Array[T]."
         },
         {
           "name": "reverse",
           "is_method": false,
           "params": "",
-          "return_type": "List[T]",
-          "signature": "def reverse: List[T]",
-          "doc": "Returns a new sequence with elements in reverse order."
+          "return_type": "Array[T]",
+          "signature": "def reverse: Array[T]",
+          "doc": "Returns a new Array[T] with elements in reverse order."
         },
         {
           "name": "contains",
@@ -6804,33 +6906,33 @@ stock bundle app.st -o my_app</code></pre>
           "name": "map",
           "is_method": true,
           "params": "(fn: T => U)",
-          "return_type": "List[U]",
-          "signature": "def map[U](fn: T => U): List[U]",
-          "doc": "Transforms every element using fn."
+          "return_type": "Array[U]",
+          "signature": "def map[U](fn: T => U): Array[U]",
+          "doc": "Transforms every element using fn, preserving Array[U]."
         },
         {
           "name": "flatMap",
           "is_method": true,
           "params": "(fn: T => Seq[U])",
-          "return_type": "List[U]",
-          "signature": "def flatMap[U](fn: T => Seq[U]): List[U]",
-          "doc": "Maps fn over elements and concatenates the resulting sequences."
+          "return_type": "Array[U]",
+          "signature": "def flatMap[U](fn: T => Seq[U]): Array[U]",
+          "doc": "Maps fn over elements and concatenates the results into a new Array[U]."
         },
         {
           "name": "filter",
           "is_method": true,
           "params": "(pred: T => Boolean)",
-          "return_type": "List[T]",
-          "signature": "def filter(pred: T => Boolean): List[T]",
-          "doc": "Retains elements satisfying pred."
+          "return_type": "Array[T]",
+          "signature": "def filter(pred: T => Boolean): Array[T]",
+          "doc": "Retains elements satisfying pred in a new Array[T]."
         },
         {
           "name": "filterNot",
           "is_method": true,
           "params": "(pred: T => Boolean)",
-          "return_type": "List[T]",
-          "signature": "def filterNot(pred: T => Boolean): List[T]",
-          "doc": "Retains elements for which pred returns false."
+          "return_type": "Array[T]",
+          "signature": "def filterNot(pred: T => Boolean): Array[T]",
+          "doc": "Retains elements for which pred returns false in a new Array[T]."
         },
         {
           "name": "find",
@@ -6886,7 +6988,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(op: (T, T) => T)",
           "return_type": "T",
           "signature": "def reduce(op: (T, T) => T): T",
-          "doc": "Reduces non-empty sequence using binary operator op."
+          "doc": "Reduces non-empty array using binary operator op."
         },
         {
           "name": "foreach",
@@ -6900,17 +7002,17 @@ stock bundle app.st -o my_app</code></pre>
           "name": "zip",
           "is_method": true,
           "params": "(other: Seq[U])",
-          "return_type": "List[(T, U)]",
-          "signature": "def zip[U](other: Seq[U]): List[(T, U)]",
-          "doc": "Pairs elements with corresponding elements of other."
+          "return_type": "Array[(T, U)]",
+          "signature": "def zip[U](other: Seq[U]): Array[(T, U)]",
+          "doc": "Pairs elements with corresponding elements of other into an Array[(T, U)]."
         },
         {
           "name": "zipWithIndex",
           "is_method": false,
           "params": "",
-          "return_type": "List[(T, Int)]",
-          "signature": "def zipWithIndex: List[(T, Int)]",
-          "doc": "Pairs each element with its 0-based index."
+          "return_type": "Array[(T, Int)]",
+          "signature": "def zipWithIndex: Array[(T, Int)]",
+          "doc": "Pairs each element with its 0-based index into an Array[(T, Int)]."
         },
         {
           "name": "mkString",
@@ -6924,33 +7026,33 @@ stock bundle app.st -o my_app</code></pre>
           "name": "sorted",
           "is_method": false,
           "params": "",
-          "return_type": "List[T]",
-          "signature": "def sorted: List[T]",
-          "doc": "Returns elements sorted in natural ascending order."
+          "return_type": "Array[T]",
+          "signature": "def sorted: Array[T]",
+          "doc": "Returns elements sorted in natural ascending order (or sorted(ord: Ordering[T])) as a new Array[T]."
         },
         {
           "name": "sortBy",
           "is_method": true,
           "params": "(keyFn: T => K)",
-          "return_type": "List[T]",
-          "signature": "def sortBy[K](keyFn: T => K): List[T]",
-          "doc": "Sorts elements by comparing keyFn(elem)."
+          "return_type": "Array[T]",
+          "signature": "def sortBy[K](keyFn: T => K): Array[T]",
+          "doc": "Sorts elements by comparing keyFn(elem) into a new Array[T]."
         },
         {
           "name": "sortWith",
           "is_method": true,
           "params": "(lt: (T, T) => Boolean)",
-          "return_type": "List[T]",
-          "signature": "def sortWith(lt: (T, T) => Boolean): List[T]",
-          "doc": "Sorts elements using custom strict-less-than comparator lt."
+          "return_type": "Array[T]",
+          "signature": "def sortWith(lt: (T, T) => Boolean): Array[T]",
+          "doc": "Sorts elements using custom strict-less-than comparator lt into a new Array[T]."
         },
         {
           "name": "distinct",
           "is_method": false,
           "params": "",
-          "return_type": "List[T]",
-          "signature": "def distinct: List[T]",
-          "doc": "Removes duplicate elements while preserving first-seen order."
+          "return_type": "Array[T]",
+          "signature": "def distinct: Array[T]",
+          "doc": "Removes duplicate elements while preserving first-seen order in a new Array[T]."
         },
         {
           "name": "groupBy",
@@ -6964,9 +7066,9 @@ stock bundle app.st -o my_app</code></pre>
           "name": "partition",
           "is_method": true,
           "params": "(pred: T => Boolean)",
-          "return_type": "(List[T], List[T])",
-          "signature": "def partition(pred: T => Boolean): (List[T], List[T])",
-          "doc": "Splits sequence into (matching, nonMatching) lists."
+          "return_type": "(Array[T], Array[T])",
+          "signature": "def partition(pred: T => Boolean): (Array[T], Array[T])",
+          "doc": "Splits array into (matching, nonMatching) Array[T] pairs."
         },
         {
           "name": "sum",
@@ -6974,7 +7076,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "T",
           "signature": "def sum: T",
-          "doc": "Sums numeric elements in the sequence."
+          "doc": "Sums numeric elements in the array."
         },
         {
           "name": "toList",
@@ -6982,7 +7084,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "List[T]",
           "signature": "def toList: List[T]",
-          "doc": "Converts sequence into an immutable List[T]."
+          "doc": "Converts array into an immutable List[T]."
         },
         {
           "name": "toArray",
@@ -6990,7 +7092,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Array[T]",
           "signature": "def toArray: Array[T]",
-          "doc": "Copies sequence into a contiguous Array[T]."
+          "doc": "Copies elements into a contiguous Array[T]."
         },
         {
           "name": "iterator",
@@ -6998,7 +7100,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Iterator[T]",
           "signature": "def iterator: Iterator[T]",
-          "doc": "Returns a lazy O(1)-memory Iterator[T] over this sequence."
+          "doc": "Returns a lazy O(1)-memory Iterator[T] over this array."
         },
         {
           "name": "view",
@@ -7006,15 +7108,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Iterator[T]",
           "signature": "def view: Iterator[T]",
-          "doc": "Returns a lazy streaming view (Iterator[T]) over this sequence."
+          "doc": "Returns a lazy streaming view (Iterator[T]) over this array."
         },
         {
           "name": "concat",
           "is_method": true,
           "params": "(other: Seq[T])",
-          "return_type": "List[T]",
-          "signature": "def concat(other: Iterable[T]): Seq[T]",
-          "doc": "Concatenates this sequence with other (also available as ++)."
+          "return_type": "Array[T]",
+          "signature": "def concat(other: Iterable[T]): Array[T]",
+          "doc": "Concatenates this array with other into a new Array[T] (also available as ++)."
         }
       ]
     },
@@ -7032,41 +7134,33 @@ stock bundle app.st -o my_app</code></pre>
           "name": "empty",
           "is_method": true,
           "params": "()",
-          "return_type": "Any",
-          "signature": "def empty(): Collection",
-          "doc": "Creates an empty collection instance."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def empty[T](): ArrayBuffer[T]",
+          "doc": "Creates an empty growable ArrayBuffer[T]."
         },
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any*)",
-          "return_type": "Any",
-          "signature": "def of(elems: T*): Collection[T]",
-          "doc": "Creates a collection containing the given elements."
+          "params": "(elems: T*)",
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def of[T](elems: T*): ArrayBuffer[T]",
+          "doc": "Creates an ArrayBuffer[T] containing the given elements."
         },
         {
           "name": "fromSeq",
           "is_method": true,
-          "params": "(seq: Seq[Any])",
-          "return_type": "Any",
-          "signature": "def fromSeq(seq: Seq[T]): Collection[T]",
-          "doc": "Constructs a collection from an existing sequence of elements or pairs."
+          "params": "(seq: Seq[T])",
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def fromSeq[T](seq: Seq[T]): ArrayBuffer[T]",
+          "doc": "Constructs an ArrayBuffer[T] from an existing sequence."
         },
         {
           "name": "fill",
           "is_method": true,
           "params": "(n: Int, elem: T)",
-          "return_type": "List[T]",
-          "signature": "def fill[T](n: Int, elem: T): Collection[T]",
-          "doc": "Creates a collection of length n filled with elem."
-        },
-        {
-          "name": "range",
-          "is_method": true,
-          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
-          "return_type": "List[Int]",
-          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]",
-          "doc": "Creates an integer sequence from start up to endExclusive."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def fill[T](n: Int, elem: T): ArrayBuffer[T]",
+          "doc": "Creates an ArrayBuffer[T] of length n filled with elem."
         }
       ],
       "extra_instance_members": [
@@ -7076,7 +7170,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(elem: T)",
           "return_type": "Unit",
           "signature": "def append(elem: T): Unit",
-          "doc": "Appends elem to the end of the ArrayBuffer."
+          "doc": "Appends elem in place (non-mutating combinators like map, filter, distinct, sorted return a new ArrayBuffer[T], preserving collection type)."
         },
         {
           "name": "push",
@@ -7087,12 +7181,28 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "Appends elem to the end of the ArrayBuffer."
         },
         {
+          "name": "prepend",
+          "is_method": true,
+          "params": "(elem: T)",
+          "return_type": "Unit",
+          "signature": "def prepend(elem: T): Unit",
+          "doc": "Prepends elem to the front of the ArrayBuffer."
+        },
+        {
+          "name": "appendAll",
+          "is_method": true,
+          "params": "(elems: Seq[T])",
+          "return_type": "Unit",
+          "signature": "def appendAll(elems: Seq[T]): Unit",
+          "doc": "Appends all elements from elems in place."
+        },
+        {
           "name": "pop",
           "is_method": true,
           "params": "()",
-          "return_type": "T",
-          "signature": "def pop(): T",
-          "doc": "Removes and returns the last element."
+          "return_type": "Option[T]",
+          "signature": "def pop(): Option[T]",
+          "doc": "Removes and returns Some(last), or None if empty."
         },
         {
           "name": "insert",
@@ -7126,7 +7236,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def length: Int",
-          "doc": "Returns the number of elements in the sequence."
+          "doc": "Returns the number of elements currently in the ArrayBuffer."
         },
         {
           "name": "size",
@@ -7134,7 +7244,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def size: Int",
-          "doc": "Returns the number of elements in the sequence."
+          "doc": "Returns the number of elements currently in the ArrayBuffer."
         },
         {
           "name": "isEmpty",
@@ -7142,7 +7252,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Boolean",
           "signature": "def isEmpty: Boolean",
-          "doc": "Returns true if the sequence contains 0 elements."
+          "doc": "Returns true if the ArrayBuffer contains 0 elements."
         },
         {
           "name": "nonEmpty",
@@ -7150,7 +7260,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Boolean",
           "signature": "def nonEmpty: Boolean",
-          "doc": "Returns true if the sequence contains at least 1 element."
+          "doc": "Returns true if the ArrayBuffer contains at least 1 element."
         },
         {
           "name": "head",
@@ -7188,41 +7298,41 @@ stock bundle app.st -o my_app</code></pre>
           "name": "tail",
           "is_method": false,
           "params": "",
-          "return_type": "List[T]",
-          "signature": "def tail: List[T]",
-          "doc": "Returns all elements after the first."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def tail: ArrayBuffer[T]",
+          "doc": "Returns a new ArrayBuffer[T] containing all elements after the first."
         },
         {
           "name": "take",
           "is_method": true,
           "params": "(n: Int)",
-          "return_type": "List[T]",
-          "signature": "def take(n: Int): List[T]",
-          "doc": "Returns up to the first n elements."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def take(n: Int): ArrayBuffer[T]",
+          "doc": "Returns up to the first n elements as a new ArrayBuffer[T]."
         },
         {
           "name": "drop",
           "is_method": true,
           "params": "(n: Int)",
-          "return_type": "List[T]",
-          "signature": "def drop(n: Int): List[T]",
-          "doc": "Returns remaining elements after skipping the first n."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def drop(n: Int): ArrayBuffer[T]",
+          "doc": "Returns remaining elements after skipping the first n as a new ArrayBuffer[T]."
         },
         {
           "name": "slice",
           "is_method": true,
           "params": "(from: Int, until: Int)",
-          "return_type": "List[T]",
-          "signature": "def slice(from: Int, until: Int): List[T]",
-          "doc": "Extracts elements in index range [from, until)."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def slice(from: Int, until: Int): ArrayBuffer[T]",
+          "doc": "Extracts elements in index range [from, until) as a new ArrayBuffer[T]."
         },
         {
           "name": "reverse",
           "is_method": false,
           "params": "",
-          "return_type": "List[T]",
-          "signature": "def reverse: List[T]",
-          "doc": "Returns a new sequence with elements in reverse order."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def reverse: ArrayBuffer[T]",
+          "doc": "Returns a new ArrayBuffer[T] with elements in reverse order."
         },
         {
           "name": "contains",
@@ -7244,33 +7354,33 @@ stock bundle app.st -o my_app</code></pre>
           "name": "map",
           "is_method": true,
           "params": "(fn: T => U)",
-          "return_type": "List[U]",
-          "signature": "def map[U](fn: T => U): List[U]",
-          "doc": "Transforms every element using fn."
+          "return_type": "ArrayBuffer[U]",
+          "signature": "def map[U](fn: T => U): ArrayBuffer[U]",
+          "doc": "Transforms every element using fn into a new ArrayBuffer[U], preserving collection type."
         },
         {
           "name": "flatMap",
           "is_method": true,
           "params": "(fn: T => Seq[U])",
-          "return_type": "List[U]",
-          "signature": "def flatMap[U](fn: T => Seq[U]): List[U]",
-          "doc": "Maps fn over elements and concatenates the resulting sequences."
+          "return_type": "ArrayBuffer[U]",
+          "signature": "def flatMap[U](fn: T => Seq[U]): ArrayBuffer[U]",
+          "doc": "Maps fn over elements and concatenates the results into a new ArrayBuffer[U]."
         },
         {
           "name": "filter",
           "is_method": true,
           "params": "(pred: T => Boolean)",
-          "return_type": "List[T]",
-          "signature": "def filter(pred: T => Boolean): List[T]",
-          "doc": "Retains elements satisfying pred."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def filter(pred: T => Boolean): ArrayBuffer[T]",
+          "doc": "Retains elements satisfying pred in a new ArrayBuffer[T], preserving collection type."
         },
         {
           "name": "filterNot",
           "is_method": true,
           "params": "(pred: T => Boolean)",
-          "return_type": "List[T]",
-          "signature": "def filterNot(pred: T => Boolean): List[T]",
-          "doc": "Retains elements for which pred returns false."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def filterNot(pred: T => Boolean): ArrayBuffer[T]",
+          "doc": "Retains elements for which pred returns false in a new ArrayBuffer[T]."
         },
         {
           "name": "find",
@@ -7326,7 +7436,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(op: (T, T) => T)",
           "return_type": "T",
           "signature": "def reduce(op: (T, T) => T): T",
-          "doc": "Reduces non-empty sequence using binary operator op."
+          "doc": "Reduces non-empty ArrayBuffer using binary operator op."
         },
         {
           "name": "foreach",
@@ -7340,17 +7450,17 @@ stock bundle app.st -o my_app</code></pre>
           "name": "zip",
           "is_method": true,
           "params": "(other: Seq[U])",
-          "return_type": "List[(T, U)]",
-          "signature": "def zip[U](other: Seq[U]): List[(T, U)]",
-          "doc": "Pairs elements with corresponding elements of other."
+          "return_type": "ArrayBuffer[(T, U)]",
+          "signature": "def zip[U](other: Seq[U]): ArrayBuffer[(T, U)]",
+          "doc": "Pairs elements with corresponding elements of other into a new ArrayBuffer[(T, U)]."
         },
         {
           "name": "zipWithIndex",
           "is_method": false,
           "params": "",
-          "return_type": "List[(T, Int)]",
-          "signature": "def zipWithIndex: List[(T, Int)]",
-          "doc": "Pairs each element with its 0-based index."
+          "return_type": "ArrayBuffer[(T, Int)]",
+          "signature": "def zipWithIndex: ArrayBuffer[(T, Int)]",
+          "doc": "Pairs each element with its 0-based index into a new ArrayBuffer[(T, Int)]."
         },
         {
           "name": "mkString",
@@ -7364,33 +7474,33 @@ stock bundle app.st -o my_app</code></pre>
           "name": "sorted",
           "is_method": false,
           "params": "",
-          "return_type": "List[T]",
-          "signature": "def sorted: List[T]",
-          "doc": "Returns elements sorted in natural ascending order."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def sorted: ArrayBuffer[T]",
+          "doc": "Returns elements sorted in natural ascending order (or sorted(ord: Ordering[T])) as a new ArrayBuffer[T]."
         },
         {
           "name": "sortBy",
           "is_method": true,
           "params": "(keyFn: T => K)",
-          "return_type": "List[T]",
-          "signature": "def sortBy[K](keyFn: T => K): List[T]",
-          "doc": "Sorts elements by comparing keyFn(elem)."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def sortBy[K](keyFn: T => K): ArrayBuffer[T]",
+          "doc": "Sorts elements by comparing keyFn(elem) into a new ArrayBuffer[T]."
         },
         {
           "name": "sortWith",
           "is_method": true,
           "params": "(lt: (T, T) => Boolean)",
-          "return_type": "List[T]",
-          "signature": "def sortWith(lt: (T, T) => Boolean): List[T]",
-          "doc": "Sorts elements using custom strict-less-than comparator lt."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def sortWith(lt: (T, T) => Boolean): ArrayBuffer[T]",
+          "doc": "Sorts elements using custom strict-less-than comparator lt into a new ArrayBuffer[T]."
         },
         {
           "name": "distinct",
           "is_method": false,
           "params": "",
-          "return_type": "List[T]",
-          "signature": "def distinct: List[T]",
-          "doc": "Removes duplicate elements while preserving first-seen order."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def distinct: ArrayBuffer[T]",
+          "doc": "Removes duplicate elements while preserving first-seen order in a new ArrayBuffer[T]."
         },
         {
           "name": "groupBy",
@@ -7404,9 +7514,9 @@ stock bundle app.st -o my_app</code></pre>
           "name": "partition",
           "is_method": true,
           "params": "(pred: T => Boolean)",
-          "return_type": "(List[T], List[T])",
-          "signature": "def partition(pred: T => Boolean): (List[T], List[T])",
-          "doc": "Splits sequence into (matching, nonMatching) lists."
+          "return_type": "(ArrayBuffer[T], ArrayBuffer[T])",
+          "signature": "def partition(pred: T => Boolean): (ArrayBuffer[T], ArrayBuffer[T])",
+          "doc": "Splits ArrayBuffer into (matching, nonMatching) ArrayBuffer[T] pairs."
         },
         {
           "name": "sum",
@@ -7414,7 +7524,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "T",
           "signature": "def sum: T",
-          "doc": "Sums numeric elements in the sequence."
+          "doc": "Sums numeric elements in the ArrayBuffer."
         },
         {
           "name": "toList",
@@ -7422,7 +7532,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "List[T]",
           "signature": "def toList: List[T]",
-          "doc": "Converts sequence into an immutable List[T]."
+          "doc": "Snapshots this ArrayBuffer into an immutable List[T]."
         },
         {
           "name": "toArray",
@@ -7430,7 +7540,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Array[T]",
           "signature": "def toArray: Array[T]",
-          "doc": "Copies sequence into a contiguous Array[T]."
+          "doc": "Copies elements into a contiguous Array[T]."
         },
         {
           "name": "iterator",
@@ -7438,7 +7548,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Iterator[T]",
           "signature": "def iterator: Iterator[T]",
-          "doc": "Returns a lazy O(1)-memory Iterator[T] over this sequence."
+          "doc": "Returns a lazy O(1)-memory Iterator[T] over this ArrayBuffer."
         },
         {
           "name": "view",
@@ -7446,15 +7556,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Iterator[T]",
           "signature": "def view: Iterator[T]",
-          "doc": "Returns a lazy streaming view (Iterator[T]) over this sequence."
+          "doc": "Returns a lazy streaming view (Iterator[T]) over this ArrayBuffer."
         },
         {
           "name": "concat",
           "is_method": true,
           "params": "(other: Seq[T])",
-          "return_type": "List[T]",
-          "signature": "def concat(other: Iterable[T]): Seq[T]",
-          "doc": "Concatenates this sequence with other (also available as ++)."
+          "return_type": "ArrayBuffer[T]",
+          "signature": "def concat(other: Iterable[T]): ArrayBuffer[T]",
+          "doc": "Concatenates this ArrayBuffer with other into a new ArrayBuffer[T] (also available as ++)."
         }
       ]
     },
@@ -7472,41 +7582,33 @@ stock bundle app.st -o my_app</code></pre>
           "name": "empty",
           "is_method": true,
           "params": "()",
-          "return_type": "Any",
-          "signature": "def empty(): Collection",
-          "doc": "Creates an empty collection instance."
+          "return_type": "Deque[T]",
+          "signature": "def empty[T](): Deque[T]",
+          "doc": "Creates an empty double-ended Deque[T]."
         },
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any*)",
-          "return_type": "Any",
-          "signature": "def of(elems: T*): Collection[T]",
-          "doc": "Creates a collection containing the given elements."
+          "params": "(elems: T*)",
+          "return_type": "Deque[T]",
+          "signature": "def of[T](elems: T*): Deque[T]",
+          "doc": "Creates a Deque[T] containing the given elements."
         },
         {
           "name": "fromSeq",
           "is_method": true,
-          "params": "(seq: Seq[Any])",
-          "return_type": "Any",
-          "signature": "def fromSeq(seq: Seq[T]): Collection[T]",
-          "doc": "Constructs a collection from an existing sequence of elements or pairs."
+          "params": "(seq: Seq[T])",
+          "return_type": "Deque[T]",
+          "signature": "def fromSeq[T](seq: Seq[T]): Deque[T]",
+          "doc": "Constructs a Deque[T] from an existing sequence."
         },
         {
           "name": "fill",
           "is_method": true,
           "params": "(n: Int, elem: T)",
-          "return_type": "List[T]",
-          "signature": "def fill[T](n: Int, elem: T): Collection[T]",
-          "doc": "Creates a collection of length n filled with elem."
-        },
-        {
-          "name": "range",
-          "is_method": true,
-          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
-          "return_type": "List[Int]",
-          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]",
-          "doc": "Creates an integer sequence from start up to endExclusive."
+          "return_type": "Deque[T]",
+          "signature": "def fill[T](n: Int, elem: T): Deque[T]",
+          "doc": "Creates a Deque[T] of length n filled with elem."
         }
       ],
       "extra_instance_members": [],
@@ -7679,41 +7781,49 @@ stock bundle app.st -o my_app</code></pre>
           "name": "empty",
           "is_method": true,
           "params": "()",
-          "return_type": "Any",
-          "signature": "def empty(): Collection",
-          "doc": "Creates an empty collection instance."
+          "return_type": "PriorityQueue[T]",
+          "signature": "def empty[T](): PriorityQueue[T]",
+          "doc": "Creates an empty min-heap PriorityQueue[T]."
         },
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any*)",
-          "return_type": "Any",
-          "signature": "def of(elems: T*): Collection[T]",
-          "doc": "Creates a collection containing the given elements."
+          "params": "(elems: T*)",
+          "return_type": "PriorityQueue[T]",
+          "signature": "def of[T](elems: T*): PriorityQueue[T]",
+          "doc": "Creates a min-heap PriorityQueue[T] containing elems."
+        },
+        {
+          "name": "min",
+          "is_method": true,
+          "params": "(elems: T*)",
+          "return_type": "PriorityQueue[T]",
+          "signature": "def min[T](elems: T*): PriorityQueue[T]",
+          "doc": "Creates a min-heap PriorityQueue[T] (usable with or without arguments)."
+        },
+        {
+          "name": "max",
+          "is_method": true,
+          "params": "(elems: T*)",
+          "return_type": "PriorityQueue[T]",
+          "signature": "def max[T](elems: T*): PriorityQueue[T]",
+          "doc": "Creates a max-heap PriorityQueue[T] (usable with or without arguments)."
+        },
+        {
+          "name": "withComparator",
+          "is_method": true,
+          "params": "(cmp: (T, T) => Int)",
+          "return_type": "PriorityQueue[T]",
+          "signature": "def withComparator[T](cmp: (T, T) => Int): PriorityQueue[T]",
+          "doc": "Creates an empty PriorityQueue[T] ordered by comparator cmp (alias: by)."
         },
         {
           "name": "fromSeq",
           "is_method": true,
-          "params": "(seq: Seq[Any])",
-          "return_type": "Any",
-          "signature": "def fromSeq(seq: Seq[T]): Collection[T]",
-          "doc": "Constructs a collection from an existing sequence of elements or pairs."
-        },
-        {
-          "name": "fill",
-          "is_method": true,
-          "params": "(n: Int, elem: T)",
-          "return_type": "List[T]",
-          "signature": "def fill[T](n: Int, elem: T): Collection[T]",
-          "doc": "Creates a collection of length n filled with elem."
-        },
-        {
-          "name": "range",
-          "is_method": true,
-          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
-          "return_type": "List[Int]",
-          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]",
-          "doc": "Creates an integer sequence from start up to endExclusive."
+          "params": "(seq: Seq[T])",
+          "return_type": "PriorityQueue[T]",
+          "signature": "def fromSeq[T](seq: Seq[T]): PriorityQueue[T]",
+          "doc": "Constructs a min-heap PriorityQueue[T] from seq."
         }
       ],
       "extra_instance_members": [],
@@ -7822,41 +7932,25 @@ stock bundle app.st -o my_app</code></pre>
           "name": "empty",
           "is_method": true,
           "params": "()",
-          "return_type": "Any",
-          "signature": "def empty(): Collection",
-          "doc": "Creates an empty collection instance."
+          "return_type": "Map[K, V]",
+          "signature": "def empty[K, V](): Map[K, V]",
+          "doc": "Creates an empty immutable Map[K, V]."
         },
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any*)",
-          "return_type": "Any",
-          "signature": "def of(elems: T*): Collection[T]",
-          "doc": "Creates a collection containing the given elements."
+          "params": "(entries: (K, V)*)",
+          "return_type": "Map[K, V]",
+          "signature": "def of[K, V](entries: (K, V)*): Map[K, V]",
+          "doc": "Creates an immutable Map[K, V] from key-value pairs."
         },
         {
           "name": "fromSeq",
           "is_method": true,
-          "params": "(seq: Seq[Any])",
-          "return_type": "Any",
-          "signature": "def fromSeq(seq: Seq[T]): Collection[T]",
-          "doc": "Constructs a collection from an existing sequence of elements or pairs."
-        },
-        {
-          "name": "fill",
-          "is_method": true,
-          "params": "(n: Int, elem: T)",
-          "return_type": "List[T]",
-          "signature": "def fill[T](n: Int, elem: T): Collection[T]",
-          "doc": "Creates a collection of length n filled with elem."
-        },
-        {
-          "name": "range",
-          "is_method": true,
-          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
-          "return_type": "List[Int]",
-          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]",
-          "doc": "Creates an integer sequence from start up to endExclusive."
+          "params": "(seq: Seq[(K, V)])",
+          "return_type": "Map[K, V]",
+          "signature": "def fromSeq[K, V](seq: Seq[(K, V)]): Map[K, V]",
+          "doc": "Constructs an immutable Map[K, V] from a sequence of (key, value) pairs."
         }
       ],
       "extra_instance_members": [],
@@ -7989,41 +8083,25 @@ stock bundle app.st -o my_app</code></pre>
           "name": "empty",
           "is_method": true,
           "params": "()",
-          "return_type": "Any",
-          "signature": "def empty(): Collection",
-          "doc": "Creates an empty collection instance."
+          "return_type": "MutableMap[K, V]",
+          "signature": "def empty[K, V](): MutableMap[K, V]",
+          "doc": "Creates an empty in-place MutableMap[K, V]."
         },
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any*)",
-          "return_type": "Any",
-          "signature": "def of(elems: T*): Collection[T]",
-          "doc": "Creates a collection containing the given elements."
+          "params": "(entries: (K, V)*)",
+          "return_type": "MutableMap[K, V]",
+          "signature": "def of[K, V](entries: (K, V)*): MutableMap[K, V]",
+          "doc": "Creates a MutableMap[K, V] from key-value pairs."
         },
         {
           "name": "fromSeq",
           "is_method": true,
-          "params": "(seq: Seq[Any])",
-          "return_type": "Any",
-          "signature": "def fromSeq(seq: Seq[T]): Collection[T]",
-          "doc": "Constructs a collection from an existing sequence of elements or pairs."
-        },
-        {
-          "name": "fill",
-          "is_method": true,
-          "params": "(n: Int, elem: T)",
-          "return_type": "List[T]",
-          "signature": "def fill[T](n: Int, elem: T): Collection[T]",
-          "doc": "Creates a collection of length n filled with elem."
-        },
-        {
-          "name": "range",
-          "is_method": true,
-          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
-          "return_type": "List[Int]",
-          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]",
-          "doc": "Creates an integer sequence from start up to endExclusive."
+          "params": "(seq: Seq[(K, V)])",
+          "return_type": "MutableMap[K, V]",
+          "signature": "def fromSeq[K, V](seq: Seq[(K, V)]): MutableMap[K, V]",
+          "doc": "Constructs a MutableMap[K, V] from a sequence of (key, value) pairs."
         }
       ],
       "extra_instance_members": [
@@ -8197,41 +8275,25 @@ stock bundle app.st -o my_app</code></pre>
           "name": "empty",
           "is_method": true,
           "params": "()",
-          "return_type": "Any",
-          "signature": "def empty(): Collection",
-          "doc": "Creates an empty collection instance."
+          "return_type": "Set[T]",
+          "signature": "def empty[T](): Set[T]",
+          "doc": "Creates an empty immutable Set[T]."
         },
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any*)",
-          "return_type": "Any",
-          "signature": "def of(elems: T*): Collection[T]",
-          "doc": "Creates a collection containing the given elements."
+          "params": "(elems: T*)",
+          "return_type": "Set[T]",
+          "signature": "def of[T](elems: T*): Set[T]",
+          "doc": "Creates an immutable Set[T] from elements."
         },
         {
           "name": "fromSeq",
           "is_method": true,
-          "params": "(seq: Seq[Any])",
-          "return_type": "Any",
-          "signature": "def fromSeq(seq: Seq[T]): Collection[T]",
-          "doc": "Constructs a collection from an existing sequence of elements or pairs."
-        },
-        {
-          "name": "fill",
-          "is_method": true,
-          "params": "(n: Int, elem: T)",
-          "return_type": "List[T]",
-          "signature": "def fill[T](n: Int, elem: T): Collection[T]",
-          "doc": "Creates a collection of length n filled with elem."
-        },
-        {
-          "name": "range",
-          "is_method": true,
-          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
-          "return_type": "List[Int]",
-          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]",
-          "doc": "Creates an integer sequence from start up to endExclusive."
+          "params": "(seq: Seq[T])",
+          "return_type": "Set[T]",
+          "signature": "def fromSeq[T](seq: Seq[T]): Set[T]",
+          "doc": "Constructs an immutable Set[T] from a sequence of elements."
         }
       ],
       "extra_instance_members": [],
@@ -8356,41 +8418,25 @@ stock bundle app.st -o my_app</code></pre>
           "name": "empty",
           "is_method": true,
           "params": "()",
-          "return_type": "Any",
-          "signature": "def empty(): Collection",
-          "doc": "Creates an empty collection instance."
+          "return_type": "MutableSet[T]",
+          "signature": "def empty[T](): MutableSet[T]",
+          "doc": "Creates an empty in-place MutableSet[T]."
         },
         {
           "name": "of",
           "is_method": true,
-          "params": "(elems: Any*)",
-          "return_type": "Any",
-          "signature": "def of(elems: T*): Collection[T]",
-          "doc": "Creates a collection containing the given elements."
+          "params": "(elems: T*)",
+          "return_type": "MutableSet[T]",
+          "signature": "def of[T](elems: T*): MutableSet[T]",
+          "doc": "Creates a MutableSet[T] from elements."
         },
         {
           "name": "fromSeq",
           "is_method": true,
-          "params": "(seq: Seq[Any])",
-          "return_type": "Any",
-          "signature": "def fromSeq(seq: Seq[T]): Collection[T]",
-          "doc": "Constructs a collection from an existing sequence of elements or pairs."
-        },
-        {
-          "name": "fill",
-          "is_method": true,
-          "params": "(n: Int, elem: T)",
-          "return_type": "List[T]",
-          "signature": "def fill[T](n: Int, elem: T): Collection[T]",
-          "doc": "Creates a collection of length n filled with elem."
-        },
-        {
-          "name": "range",
-          "is_method": true,
-          "params": "(start: Int, endExclusive: Int, step: Int = 1)",
-          "return_type": "List[Int]",
-          "signature": "def range(start: Int, endExclusive: Int, step: Int = 1): List[Int]",
-          "doc": "Creates an integer sequence from start up to endExclusive."
+          "params": "(seq: Seq[T])",
+          "return_type": "MutableSet[T]",
+          "signature": "def fromSeq[T](seq: Seq[T]): MutableSet[T]",
+          "doc": "Constructs a MutableSet[T] from a sequence of elements."
         }
       ],
       "extra_instance_members": [],
@@ -9349,20 +9395,36 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "Constructs a mutable StringBuilder, optionally initialized with init."
         },
         {
+          "name": "of",
+          "is_method": true,
+          "params": "(init: String = \"\")",
+          "return_type": "StringBuilder",
+          "signature": "def of(init: String = \"\"): StringBuilder",
+          "doc": "Creates a StringBuilder optionally initialized with init."
+        },
+        {
+          "name": "empty",
+          "is_method": true,
+          "params": "()",
+          "return_type": "StringBuilder",
+          "signature": "def empty(): StringBuilder",
+          "doc": "Creates an empty mutable StringBuilder."
+        },
+        {
           "name": "new",
           "is_method": true,
           "params": "(capacity: Int = 0)",
           "return_type": "StringBuilder",
           "signature": "def new(capacity: Int = 0): StringBuilder",
-          "doc": "Creates a new empty mutable StringBuilder."
+          "doc": "Creates a new empty mutable StringBuilder with preallocated byte capacity."
         },
         {
-          "name": "fromString",
+          "name": "withCapacity",
           "is_method": true,
-          "params": "(init: String)",
+          "params": "(capacity: Int)",
           "return_type": "StringBuilder",
-          "signature": "def fromString(init: String): StringBuilder",
-          "doc": "Creates a StringBuilder initialized with init."
+          "signature": "def withCapacity(capacity: Int): StringBuilder",
+          "doc": "Creates an empty StringBuilder with preallocated byte capacity."
         }
       ],
       "extra_instance_members": [],
@@ -9443,7 +9505,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def length: Int",
-          "doc": "Returns the UTF-8 byte length of the string."
+          "doc": "Returns the O(1) UTF-8 byte length of the string (e.g. \"é\".length == 2; use .runeCount for Unicode scalar count)."
+        },
+        {
+          "name": "byteLength",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def byteLength: Int",
+          "doc": "Returns the O(1) UTF-8 byte length of the string (alias for length)."
         },
         {
           "name": "size",
@@ -9451,7 +9521,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def size: Int",
-          "doc": "Returns the number of characters in the string."
+          "doc": "Returns the O(1) UTF-8 byte length of the string (use .runeCount for Unicode scalar count)."
+        },
+        {
+          "name": "runeCount",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def runeCount: Int",
+          "doc": "Counts the number of decoded UTF-8 Unicode scalar values (Chars) in the string (e.g. \"é\".runeCount == 1)."
         },
         {
           "name": "isEmpty",
@@ -9459,7 +9537,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Boolean",
           "signature": "def isEmpty: Boolean",
-          "doc": "Returns true if the string has length 0."
+          "doc": "Returns true if the string has byte length 0."
         },
         {
           "name": "nonEmpty",
@@ -9600,18 +9678,18 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "slice",
           "is_method": true,
-          "params": "(start: Int, endExclusive: Int)",
+          "params": "(start: Int, endExclusive: Int = this.length)",
           "return_type": "String",
-          "signature": "def slice(start: Int, endExclusive: Int): String",
-          "doc": "Extracts substring [start, endExclusive)."
+          "signature": "def slice(start: Int, endExclusive: Int = this.length): String",
+          "doc": "Extracts UTF-8 byte range [start, endExclusive) (or [start, length) when endExclusive is omitted)."
         },
         {
           "name": "substring",
           "is_method": true,
-          "params": "(start: Int, endExclusive: Int)",
+          "params": "(start: Int, endExclusive: Int = this.length)",
           "return_type": "String",
-          "signature": "def substring(start: Int, endExclusive: Int): String",
-          "doc": "Extracts substring [start, endExclusive)."
+          "signature": "def substring(start: Int, endExclusive: Int = this.length): String",
+          "doc": "Extracts UTF-8 byte range [start, endExclusive) (or [start, length) when endExclusive is omitted)."
         },
         {
           "name": "take",
@@ -10254,34 +10332,42 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "abs",
           "is_method": true,
-          "params": "(x: Double)",
-          "return_type": "Double",
-          "signature": "def abs(x: Int | Double): Int | Double",
-          "doc": "Returns the absolute value of x."
+          "params": "(x: T)",
+          "return_type": "T",
+          "signature": "def abs[T <: Numeric](x: T): T",
+          "doc": "Returns the absolute value of x, preserving Int, Long, or Double."
+        },
+        {
+          "name": "signum",
+          "is_method": true,
+          "params": "(x: T)",
+          "return_type": "T",
+          "signature": "def signum[T <: Numeric](x: T): T",
+          "doc": "Returns the sign of x (-1, 0, or 1), preserving Int, Long, or Double (alias: sign)."
         },
         {
           "name": "min",
           "is_method": true,
-          "params": "(a: Double, b: Double)",
-          "return_type": "Double",
-          "signature": "def min(a: T, b: T): T",
-          "doc": "Returns the smaller of a and b."
+          "params": "(a: T, b: T)",
+          "return_type": "T",
+          "signature": "def min[T <: Numeric](a: T, b: T): T",
+          "doc": "Returns the smaller of a and b, preserving Int, Long, or Double."
         },
         {
           "name": "max",
           "is_method": true,
-          "params": "(a: Double, b: Double)",
-          "return_type": "Double",
-          "signature": "def max(a: T, b: T): T",
-          "doc": "Returns the larger of a and b."
+          "params": "(a: T, b: T)",
+          "return_type": "T",
+          "signature": "def max[T <: Numeric](a: T, b: T): T",
+          "doc": "Returns the larger of a and b, preserving Int, Long, or Double."
         },
         {
           "name": "clamp",
           "is_method": true,
-          "params": "(x: Double, lo: Double, hi: Double)",
-          "return_type": "Double",
-          "signature": "def clamp(x: T, lo: T, hi: T): T",
-          "doc": "Clamps x to the closed interval [lo, hi]."
+          "params": "(x: T, lo: T, hi: T)",
+          "return_type": "T",
+          "signature": "def clamp[T <: Numeric](x: T, lo: T, hi: T): T",
+          "doc": "Clamps x to the closed interval [lo, hi], preserving Int, Long, or Double."
         },
         {
           "name": "sqrt",
@@ -10314,6 +10400,14 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Double",
           "signature": "def pow(base: Double, exp: Double): Double",
           "doc": "Raises base to the power exp."
+        },
+        {
+          "name": "powInt",
+          "is_method": true,
+          "params": "(base: Int, exp: Int)",
+          "return_type": "Int",
+          "signature": "def powInt(base: Int, exp: Int): Int",
+          "doc": "Raises integer base to non-negative integer power exp."
         },
         {
           "name": "exp",
@@ -10618,7 +10712,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def abs: T",
-          "doc": "Absolute value of this number."
+          "doc": "Absolute value of this integer, preserving Int, Long, or ULong."
+        },
+        {
+          "name": "signum",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def signum: T",
+          "doc": "Sign of this integer (-1, 0, or 1), preserving Int, Long, or ULong (alias: sign)."
         },
         {
           "name": "toInt",
@@ -10999,11 +11101,35 @@ stock bundle app.st -o my_app</code></pre>
           "doc": "Captured standard error text."
         },
         {
+          "name": "stdoutBytes",
+          "is_method": false,
+          "params": "",
+          "return_type": "Bytes",
+          "signature": "val stdoutBytes: Bytes",
+          "doc": "Captured raw standard output bytes."
+        },
+        {
+          "name": "stderrBytes",
+          "is_method": false,
+          "params": "",
+          "return_type": "Bytes",
+          "signature": "val stderrBytes: Bytes",
+          "doc": "Captured raw standard error bytes."
+        },
+        {
           "name": "ok",
           "is_method": false,
           "params": "",
           "return_type": "Boolean",
-          "signature": "def ok: Boolean",
+          "signature": "val ok: Boolean",
+          "doc": "True when exitCode == 0 (alias: success)."
+        },
+        {
+          "name": "success",
+          "is_method": false,
+          "params": "",
+          "return_type": "Boolean",
+          "signature": "val success: Boolean",
           "doc": "True when exitCode == 0."
         }
       ]
@@ -11125,32 +11251,88 @@ stock bundle app.st -o my_app</code></pre>
       "doc": "Monotonic high-resolution timers, Unix epoch clocks, Time.measure / measureDuration, and thread sleep.",
       "creation": {
         "kind": "module_singleton",
-        "how_to_create": "Time.nowMillis(), Time.nowNanos(), Time.sleep(ms), or Time.measure(fn)"
+        "how_to_create": "Time.unixMillis(), Time.monoNanos(), Time.nowUtc(), Time.sleep(ms), or Time.measure(fn)"
       },
       "module_members": [
         {
-          "name": "nowMillis",
+          "name": "unixMillis",
           "is_method": true,
           "params": "()",
           "return_type": "Int",
-          "signature": "def nowMillis(): Int",
-          "doc": "Returns current Unix epoch time in milliseconds."
+          "signature": "def unixMillis(): Int",
+          "doc": "Returns current Unix epoch time in milliseconds (callable with or without ())."
         },
         {
-          "name": "nowNanos",
+          "name": "unixSeconds",
           "is_method": true,
           "params": "()",
           "return_type": "Int",
-          "signature": "def nowNanos(): Int",
-          "doc": "Returns a monotonic high-resolution timestamp in nanoseconds."
+          "signature": "def unixSeconds(): Int",
+          "doc": "Returns current Unix epoch time in whole seconds (callable with or without ())."
         },
         {
-          "name": "monotonicMillis",
+          "name": "unixNanos",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Int",
+          "signature": "def unixNanos(): Int",
+          "doc": "Returns current Unix epoch time in nanoseconds (callable with or without ())."
+        },
+        {
+          "name": "monoMillis",
           "is_method": true,
           "params": "()",
           "return_type": "Double",
-          "signature": "def monotonicMillis(): Double",
-          "doc": "Returns a monotonic timestamp in fractional milliseconds."
+          "signature": "def monoMillis(): Double",
+          "doc": "Returns a monotonic high-resolution timestamp in fractional milliseconds."
+        },
+        {
+          "name": "monoNanos",
+          "is_method": true,
+          "params": "()",
+          "return_type": "Int",
+          "signature": "def monoNanos(): Int",
+          "doc": "Returns a monotonic high-resolution timestamp in nanoseconds."
+        },
+        {
+          "name": "nowUtc",
+          "is_method": true,
+          "params": "()",
+          "return_type": "DateTime",
+          "signature": "def nowUtc(): DateTime",
+          "doc": "Returns the current UTC DateTime."
+        },
+        {
+          "name": "nowLocal",
+          "is_method": true,
+          "params": "()",
+          "return_type": "DateTime",
+          "signature": "def nowLocal(): DateTime",
+          "doc": "Returns the current local-timezone DateTime."
+        },
+        {
+          "name": "fromUnixMillis",
+          "is_method": true,
+          "params": "(ms: Int, offsetMinutes: Int = 0)",
+          "return_type": "DateTime",
+          "signature": "def fromUnixMillis(ms: Int, offsetMinutes: Int = 0): DateTime",
+          "doc": "Constructs a DateTime from Unix epoch milliseconds."
+        },
+        {
+          "name": "fromUnixSeconds",
+          "is_method": true,
+          "params": "(sec: Int, offsetMinutes: Int = 0)",
+          "return_type": "DateTime",
+          "signature": "def fromUnixSeconds(sec: Int, offsetMinutes: Int = 0): DateTime",
+          "doc": "Constructs a DateTime from Unix epoch seconds."
+        },
+        {
+          "name": "parseIso8601",
+          "is_method": true,
+          "params": "(text: String)",
+          "return_type": "Result[DateTime, String]",
+          "signature": "def parseIso8601(text: String): Result[DateTime, String]",
+          "doc": "Parses an ISO-8601 date or timestamp string."
         },
         {
           "name": "sleep",
@@ -11159,6 +11341,22 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "Unit",
           "signature": "def sleep(millisOrDuration: Int | Duration): Unit",
           "doc": "Suspends the current thread for millis milliseconds or a Duration."
+        },
+        {
+          "name": "sleepMs",
+          "is_method": true,
+          "params": "(millis: Int)",
+          "return_type": "Unit",
+          "signature": "def sleepMs(millis: Int): Unit",
+          "doc": "Suspends the current thread for millis milliseconds."
+        },
+        {
+          "name": "sleepNanos",
+          "is_method": true,
+          "params": "(nanos: Int)",
+          "return_type": "Unit",
+          "signature": "def sleepNanos(nanos: Int): Unit",
+          "doc": "Suspends the current thread for nanos nanoseconds."
         },
         {
           "name": "measure",
@@ -14112,6 +14310,14 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "CliSpec",
           "signature": "def spec(name: String, description: String = \"\"): CliSpec",
           "doc": "Creates a declarative CLI parser specification builder."
+        },
+        {
+          "name": "app",
+          "is_method": true,
+          "params": "(name: String, description: String = \"\")",
+          "return_type": "CliSpec",
+          "signature": "def app(name: String, description: String = \"\"): CliSpec",
+          "doc": "Alias for Cli.spec(name, description)."
         }
       ],
       "extra_instance_members": [],
@@ -14150,6 +14356,14 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "CliSpec",
           "signature": "def spec(name: String, description: String = \"\"): CliSpec",
           "doc": "Creates a declarative CLI parser specification builder."
+        },
+        {
+          "name": "app",
+          "is_method": true,
+          "params": "(name: String, description: String = \"\")",
+          "return_type": "CliSpec",
+          "signature": "def app(name: String, description: String = \"\"): CliSpec",
+          "doc": "Alias for Cli.spec(name, description)."
         }
       ],
       "extra_instance_members": [],
@@ -14191,6 +14405,30 @@ stock bundle app.st -o my_app</code></pre>
           "return_type": "CliSpec",
           "signature": "def version(ver: String): CliSpec",
           "doc": "Sets version string enabled via --version / -V."
+        },
+        {
+          "name": "description",
+          "is_method": true,
+          "params": "(desc: String)",
+          "return_type": "CliSpec",
+          "signature": "def description(desc: String): CliSpec",
+          "doc": "Sets or updates the command summary description."
+        },
+        {
+          "name": "alias",
+          "is_method": true,
+          "params": "(names: String*)",
+          "return_type": "CliSpec",
+          "signature": "def alias(names: String*): CliSpec",
+          "doc": "Registers one or more alternate subcommand names (e.g. .alias(\"a\", \"new\")) that resolve to this spec's canonical name."
+        },
+        {
+          "name": "aliases",
+          "is_method": true,
+          "params": "(names: String*)",
+          "return_type": "CliSpec",
+          "signature": "def aliases(names: String*): CliSpec",
+          "doc": "Registers one or more alternate subcommand names (or a Seq[String]) for this command."
         },
         {
           "name": "flag",
@@ -14262,7 +14500,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "(sub: CliSpec)",
           "return_type": "CliSpec",
           "signature": "def subcommand(sub: CliSpec): CliSpec",
-          "doc": "Registers a subcommand with its own CliSpec."
+          "doc": "Registers a subcommand with its own CliSpec (unrecognized subcommands return Err when no parent positionals are declared)."
         },
         {
           "name": "helpText",
@@ -15286,7 +15524,7 @@ stock bundle app.st -o my_app</code></pre>
       "doc": "Async-signal-safe OS signal trapping, callback registration, polling, waiting, and delivery (SIGINT, SIGTERM, SIGHUP, SIGUSR1, SIGUSR2, ...).",
       "creation": {
         "kind": "module_singleton",
-        "how_to_create": "Signal.trap(sig), Signal.onSignal(sig, fn), Signal.poll(), or Signal.wait(timeoutMs)"
+        "how_to_create": "Signal.trap(sig), Signal.on(sig, fn), Signal.poll(), or Signal.wait(timeoutMs)"
       },
       "module_members": [
         {
@@ -16385,7 +16623,15 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def abs: T",
-          "doc": "Absolute value of this number."
+          "doc": "Absolute value of this integer, preserving Int, Long, or ULong."
+        },
+        {
+          "name": "signum",
+          "is_method": false,
+          "params": "",
+          "return_type": "Int",
+          "signature": "def signum: T",
+          "doc": "Sign of this integer (-1, 0, or 1), preserving Int, Long, or ULong (alias: sign)."
         },
         {
           "name": "toInt",
@@ -16493,9 +16739,17 @@ stock bundle app.st -o my_app</code></pre>
           "name": "abs",
           "is_method": false,
           "params": "",
-          "return_type": "Int",
-          "signature": "def abs: T",
-          "doc": "Absolute value of this number."
+          "return_type": "Double",
+          "signature": "def abs: Double",
+          "doc": "Absolute value of this floating-point number."
+        },
+        {
+          "name": "signum",
+          "is_method": false,
+          "params": "",
+          "return_type": "Double",
+          "signature": "def signum: Double",
+          "doc": "Sign of this floating-point number (-1.0, 0.0, or 1.0; alias: sign)."
         },
         {
           "name": "toInt",
@@ -16503,7 +16757,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def toInt: Int",
-          "doc": "Converts numeric value to 64-bit Int."
+          "doc": "Truncates floating-point value toward zero as 64-bit Int."
         },
         {
           "name": "toLong",
@@ -16511,7 +16765,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Long",
           "signature": "def toLong: Long",
-          "doc": "Converts numeric value to signed 64-bit Long."
+          "doc": "Truncates floating-point value toward zero as signed 64-bit Long."
         },
         {
           "name": "toByte",
@@ -16527,7 +16781,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Int",
           "signature": "def toUInt: Int",
-          "doc": "Masks numeric value to unsigned 32-bit range (0..4294967295) as Int."
+          "doc": "Masks truncated integer value to unsigned 32-bit range as Int."
         },
         {
           "name": "toULong",
@@ -16535,31 +16789,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "ULong",
           "signature": "def toULong: ULong",
-          "doc": "Reinterprets/converts numeric value to unsigned 64-bit ULong."
-        },
-        {
-          "name": "toUnsignedString",
-          "is_method": false,
-          "params": "",
-          "return_type": "String",
-          "signature": "def toUnsignedString: String",
-          "doc": "Formats 64-bit integer as unsigned base-10 decimal String."
-        },
-        {
-          "name": "toHexString",
-          "is_method": false,
-          "params": "",
-          "return_type": "String",
-          "signature": "def toHexString: String",
-          "doc": "Formats 64-bit integer as unsigned lowercase hexadecimal String."
-        },
-        {
-          "name": "toBinaryString",
-          "is_method": false,
-          "params": "",
-          "return_type": "String",
-          "signature": "def toBinaryString: String",
-          "doc": "Formats 64-bit integer as unsigned base-2 binary String."
+          "doc": "Converts non-negative floating-point value to unsigned 64-bit ULong."
         },
         {
           "name": "toDouble",
@@ -16567,15 +16797,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "",
           "return_type": "Double",
           "signature": "def toDouble: Double",
-          "doc": "Converts numeric value to 64-bit Double."
-        },
-        {
-          "name": "toChar",
-          "is_method": false,
-          "params": "",
-          "return_type": "Char",
-          "signature": "def toChar: Char",
-          "doc": "Converts Unicode code point to Char."
+          "doc": "Returns this 64-bit Double value."
         },
         {
           "name": "toString",
@@ -16583,7 +16805,7 @@ stock bundle app.st -o my_app</code></pre>
           "params": "()",
           "return_type": "String",
           "signature": "def toString(): String",
-          "doc": "Formats number as decimal String."
+          "doc": "Formats floating-point number as decimal String."
         }
       ]
     },

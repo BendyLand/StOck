@@ -414,6 +414,8 @@ ast_scan_tailrec_calls :: proc(
 		for el in e.Elems {
 			ast_scan_tailrec_calls(el, target_name, shadowed, false, has_defer, tail_calls, nontail_calls, first_nontail_pos, nontail_defer_out, arena)
 		}
+	case ast.StTypeAscription:
+		ast_scan_tailrec_calls(e.Expr, target_name, shadowed, in_tail, has_defer, tail_calls, nontail_calls, first_nontail_pos, nontail_defer_out, arena)
 	case ast.StRange:
 		ast_scan_tailrec_calls(e.Start, target_name, shadowed, false, has_defer, tail_calls, nontail_calls, first_nontail_pos, nontail_defer_out, arena)
 		ast_scan_tailrec_calls(e.End, target_name, shadowed, false, has_defer, tail_calls, nontail_calls, first_nontail_pos, nontail_defer_out, arena)
@@ -2487,10 +2489,31 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 			ot := infer_concrete_expr_type(c, fs, e.Object, emit_diagnostics)
 			return infer_iterator_type_from_source(c, fs, ot)
 		}
-		if e.Member == "lines" || e.Member == "linesIterator" || e.Member == "linesIter" {
+		if e.Member == "linesIterator" || e.Member == "linesIter" {
 			targs := make([]^ast.StType, 1, c.arena)
 			targs[0] = make_named_type("String", nil, c.arena)
 			return make_named_type("Iterator", targs, c.arena)
+		}
+		if e.Member == "lines" {
+			ot_lines := infer_concrete_expr_type(c, fs, e.Object, emit_diagnostics)
+			if ot_lines != nil {
+				ot_lr := resolve_type_alias(c, fs.pkg_id, fs.file_imports, ot_lines)
+				if ot_lr != nil {
+					if lnt, is_lnt := ot_lr^.(ast.StNamedType); is_lnt {
+						lhead := canonicalize_type_head(c, fs, lnt.Name)
+						if lhead == "String" {
+							targs := make([]^ast.StType, 1, c.arena)
+							targs[0] = make_named_type("String", nil, c.arena)
+							return make_named_type("List", targs, c.arena)
+						}
+						if lhead == "File" {
+							targs := make([]^ast.StType, 1, c.arena)
+							targs[0] = make_named_type("String", nil, c.arena)
+							return make_named_type("Iterator", targs, c.arena)
+						}
+					}
+				}
+			}
 		}
 		if e.Member == "charsIter" {
 			targs := make([]^ast.StType, 1, c.arena)
@@ -2635,6 +2658,11 @@ infer_concrete_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StEx
 		out := new(ast.StType, c.arena)
 		out^ = ast.StTupleType{ElemTypes = elems}
 		return out
+	case ast.StTypeAscription:
+		if emit_diagnostics {
+			check_type_assignable(c, fs, e.Type, e.Expr, "type ascription")
+		}
+		return resolve_type_alias(c, fs.pkg_id, fs.file_imports, e.Type)
 	case ast.StIdent:
 		if e.Name == "this" && fs.has_this {
 			this_owner := fs.enclosing_class if fs.enclosing_class != "" else (fs.enclosing_object if fs.enclosing_object != "" else fs.enclosing_enum)
@@ -4311,6 +4339,18 @@ infer_stdlib_module_call_type :: proc(
 		}
 	case "Math#Module":
 		switch member {
+		case "abs", "signum", "sign", "min", "max", "clamp":
+			return infer_polymorphic_math_numeric_type(c, fs, call.Args, emit_diagnostics)
+		case "powInt", "round", "floorDiv", "floorMod", "gcd", "lcm",
+		     "bitCount", "leadingZeros", "trailingZeros", "highestOneBit", "lowestOneBit", "nextPowerOfTwo",
+		     "randomInt", "randomBetween", "MaxInt", "MinInt":
+			return make_named_type("Int", nil, c.arena)
+		case "MaxLong", "MinLong":
+			return make_named_type("Long", nil, c.arena)
+		case "isNaN", "isInfinite", "isFinite":
+			return make_named_type("Boolean", nil, c.arena)
+		case "setSeed":
+			return make_named_type("Unit", nil, c.arena)
 		case "shuffle":
 			if len(call.TypeArgs) == 1 {
 				return make_named_type("List", call.TypeArgs, c.arena)
@@ -4996,8 +5036,13 @@ infer_builtin_member_call_type :: proc(
 			return make_named_type("Int", nil, c.arena)
 		case "isEmpty", "nonEmpty", "contains", "exists", "forall", "startsWith", "endsWith":
 			return make_named_type("Boolean", nil, c.arena)
+		case "pop":
+			if head == "ArrayBuffer" {
+				return make_named_type("Option", elem_targs, c.arena)
+			}
+			return elem_t
 		case "head", "last", "apply", "min", "max", "sum", "reduce",
-		     "pop", "popFront", "popBack", "removeFirst", "removeLast", "removeAt", "dequeue", "peek", "peekFront", "peekBack":
+		     "popFront", "popBack", "removeFirst", "removeLast", "removeAt", "dequeue", "peek", "peekFront", "peekBack":
 			return elem_t
 		case "headOption", "headOpt", "lastOption", "lastOpt", "find", "minOpt", "maxOpt", "reduceOpt",
 		     "popOpt", "popFrontOpt", "popBackOpt", "peekOpt", "peekFrontOpt", "peekBackOpt", "dequeueOpt":
@@ -5128,10 +5173,26 @@ infer_builtin_member_call_type :: proc(
 				}
 			}
 			return make_named_type("Map", nil, c.arena)
-		case "foreach", "clear", "insert", "update", "push", "pushFront", "pushBack", "addFirst", "addLast", "enqueue", "addAll":
+		case "foreach", "clear", "insert", "update":
+			return make_named_type("Unit", nil, c.arena)
+		case "push", "pushFront", "pushBack", "addFirst", "addLast", "rotate":
+			if head == "Deque" {
+				return recv_r
+			}
+			if head == "PriorityQueue" && member == "push" {
+				return recv_r
+			}
+			return make_named_type("Unit", nil, c.arena)
+		case "enqueue", "add", "offer", "pushAll", "addAll":
+			if head == "PriorityQueue" {
+				return recv_r
+			}
 			return make_named_type("Unit", nil, c.arena)
 		case "append", "prepend":
-			if head == "ArrayBuffer" || head == "Deque" {
+			if head == "Deque" {
+				return recv_r
+			}
+			if head == "ArrayBuffer" {
 				return make_named_type("Unit", nil, c.arena)
 			}
 			return make_named_type(seq_out_head, elem_targs, c.arena)
@@ -5458,6 +5519,11 @@ infer_builtin_member_call_type :: proc(
 			return make_named_type("ULong", nil, c.arena)
 		}
 	}
+	if head == "Int" || head == "Long" || head == "Short" || head == "Byte" || head == "UInt" || head == "ULong" || head == "Double" || head == "Float" {
+		if member == "abs" || member == "sign" || member == "signum" {
+			return recv_r
+		}
+	}
 	if head == "Int" || head == "Long" || head == "Byte" || head == "UInt" || head == "ULong" {
 		switch member {
 		case "toULong":
@@ -5596,7 +5662,7 @@ infer_builtin_member_call_type :: proc(
 	}
 	if head == "CliSpec" {
 		switch member {
-		case "version", "description", "flag", "option", "requiredOption", "intOption", "doubleOption", "multiOption", "positional", "restPositionals", "subcommand":
+		case "version", "description", "alias", "aliases", "flag", "option", "requiredOption", "intOption", "doubleOption", "multiOption", "positional", "restPositionals", "subcommand":
 			return make_named_type("CliSpec", nil, c.arena)
 		case "parse", "parseSys":
 			return make_result_type("ParsedArgs", "String", c.arena)
@@ -5886,6 +5952,47 @@ infer_builtin_member_call_type :: proc(
 			return parsed_t
 		}
 	}
+	return nil
+}
+
+@(private = "file")
+infer_polymorphic_math_numeric_type :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	args: []^ast.StExpr,
+	emit_diagnostics: bool,
+) -> ^ast.StType {
+	saw_double := false
+	saw_ulong := false
+	saw_long := false
+	saw_int := false
+	for arg in args {
+		at := infer_concrete_expr_type(c, fs, arg, emit_diagnostics)
+		if at == nil do continue
+		at_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, at)
+		if at_r == nil do continue
+		if nt, is_nt := at_r^.(ast.StNamedType); is_nt {
+			if is_active_type_param(fs, nt.Name) {
+				if len(args) == 1 do return at_r
+				continue
+			}
+			head := canonicalize_type_head(c, fs, nt.Name)
+			switch head {
+			case "Double", "Float":
+				saw_double = true
+			case "ULong":
+				saw_ulong = true
+			case "Long":
+				saw_long = true
+			case "Int", "Short", "Byte", "UInt":
+				saw_int = true
+			}
+		}
+	}
+	if saw_double do return make_named_type("Double", nil, c.arena)
+	if saw_ulong do return make_named_type("ULong", nil, c.arena)
+	if saw_long do return make_named_type("Long", nil, c.arena)
+	if saw_int do return make_named_type("Int", nil, c.arena)
 	return nil
 }
 

@@ -66,6 +66,7 @@ SeqKind :: enum {
 HocOp :: enum u8 {
 	SeqMap,
 	SeqFilter,
+	SeqFilterNot,
 	SeqFlatMap,
 	SeqForeach,
 	SeqFoldLeft,

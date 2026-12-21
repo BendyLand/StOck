@@ -34,7 +34,12 @@ alloc_cli_spec_struct :: proc(
 	items_list: types.Data,
 	subs_list: types.Data,
 	allocator: mem.Allocator,
+	aliases_list: types.Data = {},
 ) -> types.Data {
+	eff_aliases := aliases_list
+	if eff_aliases.kind == nil {
+		eff_aliases = make_list_from_slice(vm, nil)
+	}
 	st := alloc_struct_raw(vm, "CliSpec")
 	st.has_refs = true
 	st.inline[0] = {"$fields", types.Data{kind = string, value = "name,description,version"}}
@@ -43,9 +48,16 @@ alloc_cli_spec_struct :: proc(
 	st.inline[3] = {"version", types.Data{kind = string, value = strings.clone(version, allocator)}}
 	st.inline[4] = {"items", items_list}
 	st.inline[5] = {"subcommands", subs_list}
-	st.count = 6
+	st.inline[6] = {"aliasNames", eff_aliases}
+	st.count = 7
 	id := alloc_heap_obj(vm, st)
 	return types.data(types.ref(id), nil)
+}
+
+extract_cli_spec_aliases :: proc(vm: ^VM, st: ^heap.Struct, allocator: mem.Allocator) -> []string {
+	ad, ok := heap.struct_get(st, "aliasNames")
+	if !ok do return nil
+	return extract_string_slice_from_seq(vm, ad, allocator)
 }
 
 make_cli_item_entry :: proc(
@@ -197,7 +209,12 @@ format_cli_help_text :: proc(vm: ^VM, st: ^heap.Struct, allocator: mem.Allocator
 		strings.write_string(&b, "\nCommands:\n")
 		for sub in subs {
 			sname, sdesc, _, _, _ := extract_cli_spec_defs(vm, sub, allocator)
-			fmt.sbprintf(&b, "  %-22s %s\n", sname, sdesc)
+			saliases := extract_cli_spec_aliases(vm, sub, allocator)
+			cmd_lbl := sname
+			if len(saliases) > 0 {
+				cmd_lbl = fmt.aprintf("%s (%s)", sname, strings.join(saliases, ", ", allocator), allocator = allocator)
+			}
+			fmt.sbprintf(&b, "  %-22s %s\n", cmd_lbl, sdesc)
 		}
 	}
 
@@ -303,9 +320,16 @@ parse_cli_with_spec :: proc(
 	}
 
 	sub_by_name := make(map[string]^heap.Struct, allocator = allocator)
+	sub_names_list := make([dynamic]string, 0, len(subs), allocator)
 	for sub in subs {
 		sname, _, _, _, _ := extract_cli_spec_defs(vm, sub, allocator)
 		sub_by_name[sname] = sub
+		append(&sub_names_list, sname)
+		for al in extract_cli_spec_aliases(vm, sub, allocator) {
+			if len(al) > 0 {
+				sub_by_name[al] = sub
+			}
+		}
 	}
 
 	flags_m, flags_ref := alloc_map_obj(vm, false)
@@ -505,15 +529,16 @@ parse_cli_with_spec :: proc(
 			continue
 		}
 
-		// Subcommand dispatch if first positional matches a registered subcommand!
+		// Subcommand dispatch if first positional matches a registered subcommand (or alias)!
 		if len(pos_vals) == 0 {
 			if sub_spec, is_sub := sub_by_name[tok]; is_sub {
+				canon_sname, _, _, _, _ := extract_cli_spec_defs(vm, sub_spec, allocator)
 				sub_parsed, sub_err, ok_sub := parse_cli_with_spec(vm, sub_spec, raw_args[i:], allocator)
 				if !ok_sub {
 					return types.Data{}, sub_err, false
 				}
 				gc_push_root(vm, sub_parsed)
-				subcmd_opt = alloc_some_variant(vm, types.Data{kind = string, value = strings.clone(tok, allocator)})
+				subcmd_opt = alloc_some_variant(vm, types.Data{kind = string, value = strings.clone(canon_sname, allocator)})
 				subargs_opt = alloc_some_variant(vm, sub_parsed)
 				// Propagate `--help` from subcommand if requested
 				if sub_st, ok_sst := heap_at(vm, i64(sub_parsed.value.(types.ref))).(^heap.Struct); ok_sst {
@@ -525,6 +550,14 @@ parse_cli_with_spec :: proc(
 					}
 				}
 				break
+			}
+			if len(subs) > 0 && len(pos_defs) == 0 && !has_rest && !help_req && !ver_req {
+				return types.Data{}, fmt.aprintf(
+					"Unknown subcommand '%s' (expected one of: %s)",
+					tok,
+					strings.join(sub_names_list[:], ", ", allocator),
+					allocator = allocator,
+				), false
 			}
 		}
 
@@ -728,7 +761,7 @@ handle_cli_module_invoke :: proc(
 	if arity == 0 {
 		return handle_cli_module_get_member(vm, tag, method_name, allocator)
 	}
-	if (method_name == "spec" || method_name == "command" || method_name == "apply" || method_name == "of") && (arity == 1 || arity == 2) {
+	if (method_name == "spec" || method_name == "app" || method_name == "command" || method_name == "apply" || method_name == "of") && (arity == 1 || arity == 2) {
 		name := utils.to_string(args[0].value)
 		desc := utils.to_string(args[1].value) if arity == 2 else ""
 		empty_items := make_list_from_slice(vm, nil)
@@ -805,17 +838,49 @@ handle_cli_spec_invoke :: proc(
 	ver_d, _ := heap.struct_get(st, "version")
 	items_d, _ := heap.struct_get(st, "items")
 	subs_d, _ := heap.struct_get(st, "subcommands")
+	aliases_d, has_al := heap.struct_get(st, "aliasNames")
+	if !has_al {
+		aliases_d = make_list_from_slice(vm, nil)
+	}
 
 	name := utils.to_string(name_d.value)
 	desc := utils.to_string(desc_d.value)
 	ver := utils.to_string(ver_d.value)
 
 	if method_name == "version" && arity == 1 {
-		push(vm, alloc_cli_spec_struct(vm, name, desc, utils.to_string(args[0].value), items_d, subs_d, allocator))
+		push(vm, alloc_cli_spec_struct(vm, name, desc, utils.to_string(args[0].value), items_d, subs_d, allocator, aliases_d))
 		return false, true
 	}
 	if method_name == "description" && arity == 1 {
-		push(vm, alloc_cli_spec_struct(vm, name, utils.to_string(args[0].value), ver, items_d, subs_d, allocator))
+		push(vm, alloc_cli_spec_struct(vm, name, utils.to_string(args[0].value), ver, items_d, subs_d, allocator, aliases_d))
+		return false, true
+	}
+	if (method_name == "alias" || method_name == "aliases") && arity >= 1 {
+		prev_al := extract_seq_slice(vm, aliases_d, allocator)
+		new_al := make([dynamic]types.Data, 0, len(prev_al) + arity, allocator)
+		for pa in prev_al {
+			append(&new_al, pa)
+		}
+		add_unique_alias :: proc(list: ^[dynamic]types.Data, raw: string, alloc: mem.Allocator) {
+			trimmed := strings.trim_space(raw)
+			if len(trimmed) == 0 do return
+			for existing in list^ {
+				if utils.to_string(existing.value) == trimmed do return
+			}
+			append(list, types.Data{kind = string, value = strings.clone(trimmed, alloc)})
+		}
+		if arity == 1 && args[0].kind == types.ref {
+			for s in extract_string_slice_from_seq(vm, args[0], allocator) {
+				add_unique_alias(&new_al, s, allocator)
+			}
+		} else {
+			for ai in 0 ..< arity {
+				s := args[ai].value.(string) if args[ai].kind == string else format_data(vm, args[ai], allocator)
+				add_unique_alias(&new_al, s, allocator)
+			}
+		}
+		new_aliases_list := make_list_from_slice(vm, new_al[:])
+		push(vm, alloc_cli_spec_struct(vm, name, desc, ver, items_d, subs_d, allocator, new_aliases_list))
 		return false, true
 	}
 	if method_name == "flag" && arity >= 1 && arity <= 3 {
@@ -824,7 +889,7 @@ handle_cli_spec_invoke :: proc(
 		hlp := utils.to_string(args[2].value) if arity >= 3 else ""
 		entry := make_cli_item_entry(vm, "flag", fn, sh, hlp, alloc_none_variant(vm), false, allocator)
 		new_items := append_list_elem(vm, items_d, entry, allocator)
-		push(vm, alloc_cli_spec_struct(vm, name, desc, ver, new_items, subs_d, allocator))
+		push(vm, alloc_cli_spec_struct(vm, name, desc, ver, new_items, subs_d, allocator, aliases_d))
 		return false, true
 	}
 	if (method_name == "option" || method_name == "intOption" || method_name == "doubleOption" ||
@@ -852,7 +917,7 @@ handle_cli_spec_invoke :: proc(
 		req := (method_name == "requiredOption") || (arity >= 5 && utils.to_bool(args[4].value))
 		entry := make_cli_item_entry(vm, kind, on, sh, hlp, def_opt, req, allocator)
 		new_items := append_list_elem(vm, items_d, entry, allocator)
-		push(vm, alloc_cli_spec_struct(vm, name, desc, ver, new_items, subs_d, allocator))
+		push(vm, alloc_cli_spec_struct(vm, name, desc, ver, new_items, subs_d, allocator, aliases_d))
 		return false, true
 	}
 	if method_name == "positional" && arity >= 1 && arity <= 3 {
@@ -861,7 +926,7 @@ handle_cli_spec_invoke :: proc(
 		req := utils.to_bool(args[2].value) if arity >= 3 else true
 		entry := make_cli_item_entry(vm, "pos", pn, "", hlp, alloc_none_variant(vm), req, allocator)
 		new_items := append_list_elem(vm, items_d, entry, allocator)
-		push(vm, alloc_cli_spec_struct(vm, name, desc, ver, new_items, subs_d, allocator))
+		push(vm, alloc_cli_spec_struct(vm, name, desc, ver, new_items, subs_d, allocator, aliases_d))
 		return false, true
 	}
 	if method_name == "restPositionals" && (arity == 1 || arity == 2) {
@@ -869,7 +934,7 @@ handle_cli_spec_invoke :: proc(
 		hlp := utils.to_string(args[1].value) if arity == 2 else ""
 		entry := make_cli_item_entry(vm, "rest", pn, "", hlp, alloc_none_variant(vm), false, allocator)
 		new_items := append_list_elem(vm, items_d, entry, allocator)
-		push(vm, alloc_cli_spec_struct(vm, name, desc, ver, new_items, subs_d, allocator))
+		push(vm, alloc_cli_spec_struct(vm, name, desc, ver, new_items, subs_d, allocator, aliases_d))
 		return false, true
 	}
 	if method_name == "subcommand" && arity == 1 {
@@ -877,7 +942,7 @@ handle_cli_spec_invoke :: proc(
 		sub_st, is_st := heap_at(vm, i64(args[0].value.(types.ref))).(^heap.Struct)
 		assert_msg(is_st && sub_st.type_name == "CliSpec", "CliSpec.subcommand expects a CliSpec", vm, allocator)
 		new_subs := append_list_elem(vm, subs_d, args[0], allocator)
-		push(vm, alloc_cli_spec_struct(vm, name, desc, ver, items_d, new_subs, allocator))
+		push(vm, alloc_cli_spec_struct(vm, name, desc, ver, items_d, new_subs, allocator, aliases_d))
 		return false, true
 	}
 	if method_name == "parse" && arity == 1 {

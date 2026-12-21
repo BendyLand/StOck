@@ -340,7 +340,16 @@ test_repl_docs_alias_and_language_construct_queries :: proc(t: ^testing.T) {
 		out_idx, ok_idx := format_repl_doc_query(ReplStateSnapshot{}, "syntax", false, context.temp_allocator)
 		testing.expect(t, ok_idx, "expected 'syntax' index lookup to succeed")
 		testing.expect(t, strings.contains(out_idx, "syntax — StOck Language Constructs & Keywords"), "expected syntax index header")
+		testing.expect(t, strings.contains(out_idx, "Reserved Lexer Keywords (39") && strings.contains(out_idx, "end"), "expected reserved keywords including 'end' in syntax index")
 		testing.expect(t, strings.contains(out_idx, "case class") && strings.contains(out_idx, "comptime"), "expected construct topics in syntax index")
+
+		out_kws, ok_kws := format_repl_doc_query(ReplStateSnapshot{}, "keywords", false, context.temp_allocator)
+		out_end, ok_end := format_repl_doc_query(ReplStateSnapshot{}, "end", false, context.temp_allocator)
+		testing.expect(t, ok_kws && ok_end && out_kws == out_end, "expected 'keywords' and 'end' doc queries to render reserved keywords card")
+		testing.expect(t, strings.contains(out_kws, "reference keywords") && strings.contains(out_kws, "val `end` = 100"), "expected reserved keywords card content")
+
+		out_ab, ok_ab := format_repl_doc_query(ReplStateSnapshot{}, "ArrayBuffer", false, context.temp_allocator)
+		testing.expect(t, ok_ab && strings.contains(out_ab, "def distinct: ArrayBuffer[T]") && strings.contains(out_ab, "def sorted: ArrayBuffer[T]") && strings.contains(out_ab, "def map[U](fn: T => U): ArrayBuffer[U]"), "expected ArrayBuffer doc to show ArrayBuffer return types on map/distinct/sorted")
 
 		out_match, ok_match := format_repl_doc_query(ReplStateSnapshot{}, "match", false, context.temp_allocator)
 		testing.expect(t, ok_match, "expected 'match' construct lookup to succeed")
