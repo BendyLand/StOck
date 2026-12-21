@@ -468,12 +468,13 @@
 
     .nav-list li a {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0.34rem 0.58rem;
+      align-items: baseline;
+      gap: 0.42rem;
+      padding: 0.36rem 0.58rem;
       border-radius: 6px;
       color: var(--text-muted);
-      font-size: 0.85rem;
+      font-size: 0.845rem;
+      line-height: 1.4;
       text-decoration: none;
       transition: background 0.12s, color 0.12s;
     }
@@ -487,6 +488,27 @@
       font-weight: 600;
     }
 
+    .nav-num {
+      width: 1.25rem;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--text-dim);
+      transition: color 0.12s;
+    }
+    .nav-list li a:hover .nav-num { color: var(--text-muted); }
+    .nav-list li a.active .nav-num { color: var(--accent); }
+
+    .nav-label {
+      flex: 1;
+      min-width: 0;
+    }
+    .nav-label code {
+      font-size: 0.82em;
+      padding: 0.04em 0.3em;
+    }
+
     .nav-list li.sub a {
       padding-left: 1.35rem;
       font-size: 0.78rem;
@@ -496,6 +518,9 @@
     .nav-list li.sub a.active { color: var(--accent); }
 
     .nav-pkg {
+      margin-left: auto;
+      flex-shrink: 0;
+      align-self: center;
       font-family: var(--font-mono);
       font-size: 0.67rem;
       color: var(--text-dim);
@@ -1318,21 +1343,21 @@
         <div class="nav-group">
           <div class="nav-group-title">Part 1 &middot; Getting Comfortable</div>
           <ul class="nav-list">
-            <li><a href="#guide-running">1. Running Scripts &amp; <code>@main</code></a></li>
-            <li><a href="#guide-basics">2. Variables, Types &amp; Strings</a></li>
-            <li><a href="#guide-control">3. Indentation &amp; Control Flow</a></li>
-            <li><a href="#guide-functions">4. Functions, Variadics &amp; Lambdas</a></li>
+            <li><a href="#guide-running"><span class="nav-num">1.</span><span class="nav-label">Running Scripts &amp; <code>@main</code></span></a></li>
+            <li><a href="#guide-basics"><span class="nav-num">2.</span><span class="nav-label">Variables, Types &amp; Strings</span></a></li>
+            <li><a href="#guide-control"><span class="nav-num">3.</span><span class="nav-label">Indentation &amp; Control Flow</span></a></li>
+            <li><a href="#guide-functions"><span class="nav-num">4.</span><span class="nav-label">Functions, Variadics &amp; Lambdas</span></a></li>
           </ul>
         </div>
 
         <div class="nav-group">
           <div class="nav-group-title">Part 2 &middot; Modeling &amp; Projects</div>
           <ul class="nav-list">
-            <li><a href="#guide-data">5. Records, Enums &amp; Classes</a></li>
-            <li><a href="#guide-matching">6. Pattern Matching (<code>match</code>)</a></li>
-            <li><a href="#guide-errors">7. Collections, Iterators, Errors &amp; <code>defer</code></a></li>
-            <li><a href="#guide-packages">8. Packages, <code>@test</code>, Bundle &amp; <code>comptime</code></a></li>
-            <li><a href="#guide-concurrency-ffi">9. Concurrency, Signals &amp; C FFI</a></li>
+            <li><a href="#guide-data"><span class="nav-num">5.</span><span class="nav-label">Records, Enums &amp; Classes</span></a></li>
+            <li><a href="#guide-matching"><span class="nav-num">6.</span><span class="nav-label">Pattern Matching (<code>match</code>)</span></a></li>
+            <li><a href="#guide-errors"><span class="nav-num">7.</span><span class="nav-label">Collections, Errors &amp; <code>defer</code></span></a></li>
+            <li><a href="#guide-packages"><span class="nav-num">8.</span><span class="nav-label">Packages, <code>@test</code> &amp; Bundling</span></a></li>
+            <li><a href="#guide-concurrency-ffi"><span class="nav-num">9.</span><span class="nav-label">Concurrency, Signals &amp; C FFI</span></a></li>
           </ul>
         </div>
 
@@ -17143,7 +17168,7 @@ stock bundle app.st -o my_app</code></pre>
           });
 
           sbHtml += '<div class="nav-group">' +
-            '<ul class="nav-list"><li><a href="#overview">Tooling, <code>.star</code> &amp; <code>comptime</code></a></li></ul>' +
+            '<ul class="nav-list"><li><a href="#overview"><span class="nav-label">Tooling, <code>.star</code> &amp; <code>comptime</code></span></a></li></ul>' +
           "</div>";
           sidebarPane.innerHTML = sbHtml;
         }
