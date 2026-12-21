@@ -147,8 +147,8 @@ dump_vm_profile :: proc(vm: ^VM, wall_ns: i64) {
 	}
 }
 
-@(private = "file")
-exec_comptime_protected :: #force_no_inline proc(vm: ^VM, allocator: mem.Allocator) {
+@(private = "file", optimization_mode = "none")
+exec_comptime_protected :: proc(vm: ^VM, allocator: mem.Allocator) {
 	jmp_env: libc.jmp_buf
 	prev_jmp := vm.comptime_jmp_buf
 	vm.comptime_jmp_buf = &jmp_env

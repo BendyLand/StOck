@@ -71,8 +71,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Minimal shim satisfying MSVC/Odin symbols (_fltused and x64 __chkstk -> MinGW ___chkstk_ms)
-# when linking Odin COFF objects via zig cc's MinGW CRT.
+# Minimal shim satisfying MSVC/Odin symbols (_fltused, x64 __chkstk -> MinGW ___chkstk_ms,
+# and UCRT _setjmp -> __intrinsic_setjmpex) when linking Odin COFF objects via zig cc's MinGW CRT.
 cat << 'EOF' > "$TMP_DIR/win_fltused.c"
 int _fltused = 0;
 #if defined(__x86_64__)
@@ -80,6 +80,9 @@ extern void ___chkstk_ms(void);
 __attribute__((naked)) void __chkstk(void) {
 	__asm__ volatile("jmp ___chkstk_ms");
 }
+__asm__(".globl _setjmp\n_setjmp:\n\tjmp __intrinsic_setjmpex\n");
+#elif defined(__aarch64__)
+__asm__(".globl _setjmp\n_setjmp:\n\tb __intrinsic_setjmpex\n");
 #endif
 EOF
 
