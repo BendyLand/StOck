@@ -314,8 +314,7 @@ handle_crypto_module_get_member :: proc(vm: ^VM, member: string, allocator: mem.
 		push(vm, types.Data{kind = string, value = generate_uuid_v7(allocator)})
 		return false
 	}
-	fmt.eprintfln("Unknown Crypto member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Crypto member '%s'", member)
 }
 
 generate_uuid_v4 :: proc(allocator: mem.Allocator) -> string {
@@ -826,6 +825,5 @@ handle_crypto_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Crypto method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Crypto method: %s/%d", method_name, arity)
 }

@@ -23,6 +23,10 @@ run_stdio_cli :: proc() -> int {
 }
 
 run_server_loop :: proc(s: ^LspServer) {
+	prev_lsp_mode := tok.is_lsp_non_fatal_mode()
+	tok.set_lsp_non_fatal_mode(true)
+	defer tok.set_lsp_non_fatal_mode(prev_lsp_mode)
+
 	req_arena := utils.make_arena()
 	defer {
 		virtual.arena_free_all(req_arena)

@@ -25,22 +25,19 @@ handle_seq_property :: proc(vm: ^VM, elems: []types.Data, kind: SeqKind, member:
 	case "head":
 		if n == 0 {
 			if comptime_abort(vm, "head on empty sequence") do return types.Data{}, true
-			fmt.eprintln("head on empty sequence")
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "head on empty sequence")
 		}
 		return elems[0], true
 	case "last":
 		if n == 0 {
 			if comptime_abort(vm, "last on empty sequence") do return types.Data{}, true
-			fmt.eprintln("last on empty sequence")
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "last on empty sequence")
 		}
 		return elems[n - 1], true
 	case "tail":
 		if n == 0 {
 			if comptime_abort(vm, "tail on empty sequence") do return types.Data{}, true
-			fmt.eprintln("tail on empty sequence")
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "tail on empty sequence")
 		}
 		return wrap_seq_slice(vm, elems[1:], kind), true
 	case "reverse":
@@ -60,8 +57,7 @@ handle_seq_property :: proc(vm: ^VM, elems: []types.Data, kind: SeqKind, member:
 	case "init":
 		if n == 0 {
 			if comptime_abort(vm, "init on empty sequence") do return types.Data{}, true
-			fmt.eprintln("init on empty sequence")
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "init on empty sequence")
 		}
 		return wrap_seq_slice(vm, elems[:n - 1], kind), true
 	}
@@ -382,8 +378,7 @@ invoke_extra_seq_method :: proc(
 			return wrap_seq_slice(vm, permute_elems(elems, perm, allocator), kind), true
 		case "min", "max":
 			if len(elems) == 0 {
-				fmt.eprintfln("%s on empty sequence", method_name)
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "%s on empty sequence", method_name)
 			}
 			best := elems[0]
 			for i in 1 ..< len(elems) {
@@ -535,8 +530,7 @@ invoke_extra_seq_method :: proc(
 			}
 			if method_name != "sortBy" {
 				if len(elems) == 0 {
-					fmt.eprintfln("%s on empty sequence", method_name)
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "%s on empty sequence", method_name)
 				}
 				best := 0
 				for i in 1 ..< len(elems) {
@@ -677,8 +671,7 @@ handle_array_buffer_invoke :: proc(
 	}
 	if vm.comptime_aborted || vm.test_failed do return false
 
-	fmt.eprintfln("Unknown ArrayBuffer method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown ArrayBuffer method: %s/%d", method_name, arity)
 }
 
 // ============================================================================

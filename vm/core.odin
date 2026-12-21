@@ -1,6 +1,7 @@
 package vm
 
 import "base:builtin"
+import "core:c/libc"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -167,6 +168,7 @@ VM :: struct {
 	comptime_mode:         bool,
 	comptime_aborted:      bool,
 	comptime_abort_reason: string,
+	comptime_jmp_buf:      ^libc.jmp_buf,
 	is_worker:             bool,
 	in_signal_handler:     bool,
 	comptime_step_limit:   int,

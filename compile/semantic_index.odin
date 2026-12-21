@@ -1932,8 +1932,7 @@ record_ident_ref :: proc(ctx: ^IndexWalkCtx, name: string, span: ast.ByteSpan) {
 	if fs.has_this {
 		owner := current_enclosing_owner(fs)
 		if owner != "" {
-			mid := sym_id_member(owner, name, ctx.arena)
-			if _, ok := ctx.snap.defs[mid]; ok {
+			if mid := resolve_inherited_member_sym_id(ctx.snap, c, owner, name, ctx.arena); mid != "" {
 				append(&ctx.ifile.refs, SymRef{span = span, target_id = mid})
 				return
 			}

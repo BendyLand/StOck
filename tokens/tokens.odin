@@ -17,6 +17,9 @@ lex_error :: proc(filepath: string, line, col: int, msg: string, byte_offset: in
 		record_diagnostic(filepath, line, col, msg, byte_offset, byte_len, .Error)
 		return
 	}
+	if lsp_non_fatal_mode {
+		return
+	}
 	if col > 0 {
 		fmt.eprintfln("%s:%d:%d: %s", filepath, line, col, msg)
 	} else {
@@ -232,6 +235,9 @@ lex_file :: proc(filepath: string, arena: mem.Allocator) -> ^[]Token {
 	if !ok {
 		if diagnostic_capture_enabled {
 			record_diagnostic(filepath, 1, 1, fmt.tprintf("Failed to read file '%s'", filepath))
+			return lex("", arena, filepath)
+		}
+		if lsp_non_fatal_mode {
 			return lex("", arena, filepath)
 		}
 		fmt.eprintfln("Failed to read file '%s'", filepath)

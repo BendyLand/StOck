@@ -1033,8 +1033,7 @@ handle_compress_archive_module_get_member :: proc(vm: ^VM, tag: string, member: 
 		push(vm, types.Data{kind = string, value = name})
 		return false
 	}
-	fmt.eprintfln("Unknown %s member '%s'", tag[:strings.index_byte(tag, '#')], member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s member '%s'", tag[:strings.index_byte(tag, '#')], member)
 }
 
 handle_compress_module_invoke :: proc(
@@ -1157,8 +1156,7 @@ handle_compress_module_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown %s method: %s/%d", mod_name, method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s method: %s/%d", mod_name, method_name, arity)
 }
 
 handle_tar_entry_module_invoke :: proc(
@@ -1206,8 +1204,7 @@ handle_tar_entry_module_invoke :: proc(
 		push(vm, alloc_tar_entry_struct(vm, name, nil, mode, mtime, true, allocator))
 		return false
 	}
-	fmt.eprintfln("Unknown TarEntry companion method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown TarEntry companion method: %s/%d", method_name, arity)
 }
 
 handle_zip_entry_module_invoke :: proc(
@@ -1254,8 +1251,7 @@ handle_zip_entry_module_invoke :: proc(
 		push(vm, alloc_zip_entry_struct(vm, name, nil, 0, 0, mode, true, allocator))
 		return false
 	}
-	fmt.eprintfln("Unknown ZipEntry companion method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown ZipEntry companion method: %s/%d", method_name, arity)
 }
 
 eval_archive_entry_extra_property :: proc(
@@ -1538,8 +1534,7 @@ handle_tar_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Tar method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Tar method: %s/%d", method_name, arity)
 }
 
 handle_zip_module_invoke :: proc(
@@ -1706,6 +1701,5 @@ handle_zip_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Zip method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Zip method: %s/%d", method_name, arity)
 }

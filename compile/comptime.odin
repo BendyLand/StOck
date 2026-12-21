@@ -278,6 +278,182 @@ has_nonlocal_exit :: proc(expr: ^ast.StExpr, in_loop: bool = false) -> bool {
 	return false
 }
 
+is_comptime_io_stdlib_owner :: proc(tag: string) -> bool {
+	if strings.has_prefix(tag, "IO#") {
+		return true
+	}
+	switch tag {
+	case "Fs#Module", "File#Module", "Process#Module", "Net#Module", "Http#Module",
+	     "Task#Module", "Future#Module", "Channel#Module", "Mutex#Module", "AtomicInt#Module",
+	     "Poll#Module", "Signal#Module", "Ffi#Module", "CPtr#Module", "Assert#Module":
+		return true
+	}
+	return false
+}
+
+// Checks whether any `case ident =>` bare pattern inside `expr` binds against an enclosing
+// runtime local or closure upvalue (see `resolve_variant_pattern_target`).
+find_runtime_pattern_const_ref :: proc(
+	c: ^StCompiler,
+	fs: ^FuncScope,
+	expr: ^ast.StExpr,
+	bound: map[string]bool,
+	arena: mem.Allocator,
+) -> (string, ^ast.StExpr, bool) {
+	if expr == nil do return "", nil, false
+
+	check_pat :: proc(c: ^StCompiler, fs: ^FuncScope, pat: ast.StPattern, bound: map[string]bool) -> (string, bool) {
+		switch p in pat {
+		case ast.StWildcardPattern, ast.StLitPattern:
+			return "", false
+		case ast.StTuplePattern:
+			for el in p.Elems {
+				if nm, hit := check_pat(c, fs, el, bound); hit do return nm, true
+			}
+		case ast.StConsPattern:
+			if p.Head != nil {
+				if nm, hit := check_pat(c, fs, p.Head^, bound); hit do return nm, true
+			}
+			if p.Tail != nil {
+				if nm, hit := check_pat(c, fs, p.Tail^, bound); hit do return nm, true
+			}
+		case ast.StListPattern:
+			for el in p.Elems {
+				if nm, hit := check_pat(c, fs, el, bound); hit do return nm, true
+			}
+		case ast.StOrPattern:
+			if p.Left != nil {
+				if nm, hit := check_pat(c, fs, p.Left^, bound); hit do return nm, true
+			}
+			if p.Right != nil {
+				if nm, hit := check_pat(c, fs, p.Right^, bound); hit do return nm, true
+			}
+		case ast.StVariantPattern:
+			if !p.HasParens && p.EnumName == "" && !bound[p.TagName] &&
+			   p.TagName != "Some" && p.TagName != "None" && p.TagName != "Ok" && p.TagName != "Err" {
+				any_enum_case := false
+				for _, emap in c.enums {
+					if _, has_c := emap[p.TagName]; has_c {
+						any_enum_case = true
+						break
+					}
+				}
+				if !any_enum_case {
+					if _, is_loc := lookup_local(fs, p.TagName); is_loc {
+						if _, is_ct := lookup_comptime_local(fs, p.TagName); !is_ct {
+							return p.TagName, true
+						}
+					}
+					if _, is_uv := fs.upvalues[p.TagName]; is_uv {
+						return p.TagName, true
+					}
+				}
+			}
+			for sub in p.SubPatterns {
+				if nm, hit := check_pat(c, fs, sub, bound); hit do return nm, true
+			}
+		}
+		return "", false
+	}
+
+	#partial switch e in expr^ {
+	case ast.StUnary:
+		return find_runtime_pattern_const_ref(c, fs, e.Operand, bound, arena)
+	case ast.StTry:
+		return find_runtime_pattern_const_ref(c, fs, e.Operand, bound, arena)
+	case ast.StBinary:
+		if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, e.Left, bound, arena); hit do return nm, nd, true
+		return find_runtime_pattern_const_ref(c, fs, e.Right, bound, arena)
+	case ast.StRange:
+		if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, e.Start, bound, arena); hit do return nm, nd, true
+		if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, e.End, bound, arena); hit do return nm, nd, true
+		return find_runtime_pattern_const_ref(c, fs, e.Step, bound, arena)
+	case ast.StTupleExpr:
+		for el in e.Elems {
+			if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, el, bound, arena); hit do return nm, nd, true
+		}
+	case ast.StTypeAscription:
+		return find_runtime_pattern_const_ref(c, fs, e.Expr, bound, arena)
+	case ast.StAssign:
+		if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, e.Target, bound, arena); hit do return nm, nd, true
+		return find_runtime_pattern_const_ref(c, fs, e.Value, bound, arena)
+	case ast.StMember:
+		return find_runtime_pattern_const_ref(c, fs, e.Object, bound, arena)
+	case ast.StCall:
+		if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, e.Callee, bound, arena); hit do return nm, nd, true
+		for arg in e.Args {
+			if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, arg, bound, arena); hit do return nm, nd, true
+		}
+	case ast.StNewArray:
+		return find_runtime_pattern_const_ref(c, fs, e.Size, bound, arena)
+	case ast.StIf:
+		if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, e.Cond, bound, arena); hit do return nm, nd, true
+		if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, e.ThenBranch, bound, arena); hit do return nm, nd, true
+		return find_runtime_pattern_const_ref(c, fs, e.ElseBranch, bound, arena)
+	case ast.StWhile:
+		if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, e.Cond, bound, arena); hit do return nm, nd, true
+		return find_runtime_pattern_const_ref(c, fs, e.Body, bound, arena)
+	case ast.StFor:
+		inner := clone_bool_map(bound, arena)
+		for cl in e.Clauses {
+			if cl.Pattern != nil {
+				if nm, hit := check_pat(c, fs, cl.Pattern^, inner); hit do return nm, expr, true
+			}
+			if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, cl.Expr, inner, arena); hit do return nm, nd, true
+			if cl.VarName != "" do inner[cl.VarName] = true
+			if cl.Pattern != nil do collect_pattern_bindings(cl.Pattern^, &inner)
+		}
+		return find_runtime_pattern_const_ref(c, fs, e.Body, inner, arena)
+	case ast.StMatch:
+		if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, e.Scrutinee, bound, arena); hit do return nm, nd, true
+		for mc in e.Cases {
+			if nm, hit := check_pat(c, fs, mc.Pattern, bound); hit do return nm, expr, true
+			inner := clone_bool_map(bound, arena)
+			collect_pattern_bindings(mc.Pattern, &inner)
+			if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, mc.Guard, inner, arena); hit do return nm, nd, true
+			if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, mc.Body, inner, arena); hit do return nm, nd, true
+		}
+	case ast.StLambda:
+		inner := clone_bool_map(bound, arena)
+		for p in e.Params do inner[p] = true
+		return find_runtime_pattern_const_ref(c, fs, e.Body, inner, arena)
+	case ast.StComptime:
+		return find_runtime_pattern_const_ref(c, fs, e.Body, bound, arena)
+	case ast.StReturn:
+		return find_runtime_pattern_const_ref(c, fs, e.Value, bound, arena)
+	case ast.StBlock:
+		inner := clone_bool_map(bound, arena)
+		for stmt in e.Stmts {
+			if ld, is_ld := stmt.(ast.StLocalDefStmt); is_ld do inner[ld.Method.Name] = true
+		}
+		for stmt in e.Stmts {
+			switch s in stmt {
+			case ast.StValVarStmt:
+				if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, s.Init, inner, arena); hit do return nm, nd, true
+				if s.Pattern != nil {
+					if nm, hit := check_pat(c, fs, s.Pattern^, inner); hit do return nm, expr, true
+					collect_pattern_bindings(s.Pattern^, &inner)
+				} else {
+					inner[s.Name] = true
+				}
+			case ast.StLocalDefStmt:
+				def_inner := clone_bool_map(inner, arena)
+				for p in s.Method.Params {
+					if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, p.Default, def_inner, arena); hit do return nm, nd, true
+					def_inner[p.Name] = true
+				}
+				if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, s.Method.Body, def_inner, arena); hit do return nm, nd, true
+			case ast.StTypeAliasStmt:
+			case ast.StDeferStmt:
+				if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, s.Body, inner, arena); hit do return nm, nd, true
+			case ast.StExprStmt:
+				if nm, nd, hit := find_runtime_pattern_const_ref(c, fs, s.Expr, inner, arena); hit do return nm, nd, true
+			}
+		}
+	}
+	return "", nil, false
+}
+
 check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExpr) -> (map[string]int, string, ^ast.StExpr, bool) {
 	if has_nonlocal_exit(expr) {
 		return nil, "performs early return from enclosing function", expr, false
@@ -293,49 +469,29 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 	if uses_mutable_pkg_var(c, fs, expr) {
 		return nil, "references runtime mutable package state", expr, false
 	}
+	if pat_nm, pat_nd, has_pat_rt := find_runtime_pattern_const_ref(c, fs, expr, empty_bound, c.arena); has_pat_rt {
+		return nil, fmt.aprintf("depends on runtime binding '%s'", pat_nm, allocator = c.arena), pat_nd, false
+	}
 
 	captured_consts := make(map[string]int, allocator = c.arena)
 
 	for name in mentions {
 		mnode := mention_nodes[name] if mention_nodes[name] != nil else expr
-		switch name {
-		case "println", "print", "printf", "eprintln", "eprint", "eprintf", "readLine",
-		     "StdIn", "StdOut", "StdErr", "Console", "Fs", "File", "Process", "Net", "Http",
-		     "Task", "Future", "Channel", "Mutex", "AtomicInt", "Poll", "Signal", "Ffi", "CPtr", "Assert",
-		     "assertEq", "assertNe", "assertApprox", "assertTrue", "assertFalse",
-		     "assertSome", "assertNone", "assertOk", "assertErr", "fail":
+		if name == "__str" {
+			continue
+		}
+		// Match `emit_ident_read` / `emit_call` lexical & scope resolution order so local
+		// bindings, upvalues, `this` members, and user declarations are never shadowed by
+		// wildcard-imported stdlib members (e.g. `import std.cli.*` bringing `Cli.spec`
+		// into `using_owners` while inside an `object` that defines its own `def spec()`).
+		if !is_shadowed(c, fs, name) && (name == "println" || name == "print") {
 			return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), mnode, false
 		}
-		if name == "__str" || name == "Math" || name == "ULong" || name == "List" || name == "Array" || name == "Some" || name == "None" ||
-		   name == "Ok" || name == "Err" || name == "Result" || name == "IoError" || name == "NetError" ||
-		   name == "Bytes" || name == "Map" || name == "MutableMap" || name == "Set" || name == "MutableSet" ||
-		   name == "ArrayBuffer" || name == "Deque" || name == "PriorityQueue" || name == "StringBuilder" ||
-		   name == "Iterator" || name == "View" || name == "Ordering" ||
-		   name == "Regex" || name == "Path" || name == "DateTime" || name == "Duration" || name == "Time" || name == "Sys" || name == "SeekFrom" ||
-		   name == "Crypto" || name == "Base64" || name == "Url" || name == "Json" || name == "Csv" || name == "Toml" || name == "Args" || name == "Cli" || name == "CliSpec" ||
-		   name == "Gzip" || name == "Zlib" || name == "Deflate" || name == "Tar" || name == "TarEntry" || name == "Zip" || name == "ZipEntry" || name == "HttpResponse" {
-			continue
-		}
-		if btag, is_bh := resolve_stdlib_module_handle(fs, name); is_bh && !strings.has_prefix(btag, "IO#") {
-			switch btag {
-			case "Fs#Module", "File#Module", "Process#Module", "Net#Module", "Http#Module",
-			     "Task#Module", "Future#Module", "Channel#Module", "Mutex#Module", "AtomicInt#Module",
-			     "Poll#Module", "Signal#Module", "Ffi#Module", "CPtr#Module", "Assert#Module":
-				return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), mnode, false
-			}
-			continue
-		}
-		if bowner, bmem, is_bm := resolve_imported_stdlib_member(fs, name); is_bm && !strings.has_prefix(bowner, "IO#") {
-			if bowner == "Math#Module" && (bmem == "random" || bmem == "randomInt" || bmem == "randomBetween" || bmem == "setSeed" || bmem == "shuffle" || bmem == "sample" || bmem == "choice") {
-				return nil, fmt.aprintf("performs non-deterministic PRNG ('%s')", name, allocator = c.arena), mnode, false
-			}
+		if cidx, is_ct := lookup_comptime_local(fs, name); is_ct {
+			captured_consts[name] = cidx
 			continue
 		}
 		if _, is_loc := lookup_local(fs, name); is_loc {
-			if cidx, is_ct := lookup_comptime_local(fs, name); is_ct {
-				captured_consts[name] = cidx
-				continue
-			}
 			return nil, fmt.aprintf("depends on runtime binding '%s'", name, allocator = c.arena), mnode, false
 		}
 		if _, is_uv := fs.upvalues[name]; is_uv {
@@ -352,12 +508,14 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		if _, is_pkg := resolve_import_alias(c, fs, name); is_pkg {
 			continue
 		}
-		if qvar, vd, is_tv := resolve_pkg_var(c, fs, name); is_tv {
-			if vd.IsVar {
-				return nil, fmt.aprintf("depends on mutable variable '%s'", name, allocator = c.arena), mnode, false
-			}
-			if _, has_ct := c.comptime_vars[qvar]; !has_ct {
-				return nil, fmt.aprintf("depends on runtime value '%s'", name, allocator = c.arena), mnode, false
+		if _, _, is_ec := resolve_imported_enum_case(c, fs, name); is_ec {
+			continue
+		}
+		if qowner, _, is_om := resolve_imported_obj_member(c, fs, name); is_om {
+			if obj_decl, ok := c.objects[qowner]; ok && len(obj_decl.Fields) > 0 {
+				if _, is_pure := c.pure_objects[qowner]; !is_pure {
+					return nil, fmt.aprintf("depends on stateful imported object '%s'", qowner, allocator = c.arena), mnode, false
+				}
 			}
 			continue
 		}
@@ -376,18 +534,49 @@ check_comptime_eligible :: proc(c: ^StCompiler, fs: ^FuncScope, expr: ^ast.StExp
 		if _, _, is_en := resolve_pkg_enum(c, fs, name); is_en {
 			continue
 		}
-		if _, _, is_ec := resolve_imported_enum_case(c, fs, name); is_ec {
-			continue
-		}
-		if qowner, _, is_om := resolve_imported_obj_member(c, fs, name); is_om {
-			if obj_decl, ok := c.objects[qowner]; ok && len(obj_decl.Fields) > 0 {
-				if _, is_pure := c.pure_objects[qowner]; !is_pure {
-					return nil, fmt.aprintf("depends on stateful imported object '%s'", qowner, allocator = c.arena), mnode, false
-				}
+		if qvar, vd, is_tv := resolve_pkg_var(c, fs, name); is_tv {
+			if vd.IsVar {
+				return nil, fmt.aprintf("depends on mutable variable '%s'", name, allocator = c.arena), mnode, false
+			}
+			if _, has_ct := c.comptime_vars[qvar]; !has_ct {
+				return nil, fmt.aprintf("depends on runtime value '%s'", name, allocator = c.arena), mnode, false
 			}
 			continue
 		}
 		if _, _, is_tf := resolve_pkg_func(c, fs, name); is_tf {
+			continue
+		}
+		switch name {
+		case "println", "print", "printf", "eprintln", "eprint", "eprintf", "readLine",
+		     "StdIn", "StdOut", "StdErr", "Console", "Fs", "File", "Process", "Net", "Http",
+		     "Task", "Future", "Channel", "Mutex", "AtomicInt", "Poll", "Signal", "Ffi", "CPtr", "Assert",
+		     "assertEq", "assertNe", "assertApprox", "assertTrue", "assertFalse",
+		     "assertSome", "assertNone", "assertOk", "assertErr", "fail":
+			return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), mnode, false
+		}
+		if btag, is_bh := resolve_stdlib_module_handle(fs, name); is_bh {
+			if is_comptime_io_stdlib_owner(btag) {
+				return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), mnode, false
+			}
+			continue
+		}
+		if bowner, bmem, is_bm := resolve_imported_stdlib_member(fs, name); is_bm {
+			if is_comptime_io_stdlib_owner(bowner) {
+				return nil, fmt.aprintf("performs runtime I/O ('%s')", name, allocator = c.arena), mnode, false
+			}
+			if bowner == "Math#Module" && (bmem == "random" || bmem == "randomInt" || bmem == "randomBetween" || bmem == "setSeed" || bmem == "shuffle" || bmem == "sample" || bmem == "choice") {
+				return nil, fmt.aprintf("performs non-deterministic PRNG ('%s')", name, allocator = c.arena), mnode, false
+			}
+			continue
+		}
+		if name == "assert" || name == "Math" || name == "ULong" || name == "List" || name == "Array" || name == "Some" || name == "None" ||
+		   name == "Ok" || name == "Err" || name == "Option" || name == "Result" || name == "IoError" || name == "NetError" ||
+		   name == "Bytes" || name == "Map" || name == "MutableMap" || name == "Set" || name == "MutableSet" ||
+		   name == "ArrayBuffer" || name == "Deque" || name == "PriorityQueue" || name == "StringBuilder" ||
+		   name == "Iterator" || name == "View" || name == "Ordering" ||
+		   name == "Regex" || name == "Path" || name == "DateTime" || name == "Duration" || name == "Time" || name == "Sys" || name == "SeekFrom" ||
+		   name == "Crypto" || name == "Base64" || name == "Url" || name == "Json" || name == "Csv" || name == "Toml" || name == "Args" || name == "Cli" || name == "CliSpec" ||
+		   name == "Gzip" || name == "Zlib" || name == "Deflate" || name == "Tar" || name == "TarEntry" || name == "Zip" || name == "ZipEntry" || name == "HttpResponse" {
 			continue
 		}
 		return nil, fmt.aprintf("undefined or non-comptime identifier '%s'", name, allocator = c.arena), mnode, false
@@ -433,7 +622,7 @@ try_eval_comptime_expr :: proc(
 	c.emitter = temp_emitter
 	c.in_comptime_eval = true
 
-	temp_fs := make_func_scope(c.arena, parent_fs.pkg_id, parent_fs.filepath, parent_fs.file_imports, "", "", "", false)
+	temp_fs := make_func_scope(c.arena, parent_fs.pkg_id, parent_fs.filepath, parent_fs.file_imports, "", "", parent_fs.enclosing_enum, false)
 	for k, cidx in captured_consts {
 		bind_comptime_local(&temp_fs, k, cidx)
 		if lb, has_lb := lookup_local(parent_fs, k); has_lb {

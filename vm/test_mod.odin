@@ -68,8 +68,7 @@ handle_assert_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		push(vm, types.Data{kind = string, value = "Assert"})
 		return false
 	}
-	fmt.eprintfln("Unknown Assert member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Assert member '%s'", member)
 }
 
 handle_assert_module_invoke :: proc(
@@ -211,6 +210,5 @@ handle_assert_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Assert method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Assert method: %s/%d", method_name, arity)
 }

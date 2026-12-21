@@ -1,6 +1,5 @@
 package vm
 
-import "core:fmt"
 import "core:mem"
 import "core:strconv"
 import "core:strings"
@@ -341,8 +340,7 @@ handle_string_builder_module_get_member :: proc(vm: ^VM, member: string) -> bool
 		push(vm, r)
 		return false
 	}
-	fmt.eprintfln("Unknown StringBuilder#Module member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown StringBuilder#Module member '%s'", member)
 }
 
 handle_string_builder_module_invoke :: proc(
@@ -385,8 +383,7 @@ handle_string_builder_module_invoke :: proc(
 			return false
 		}
 
-	fmt.eprintfln("Unknown StringBuilder#Module method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown StringBuilder#Module method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -497,7 +494,6 @@ handle_string_builder_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown StringBuilder method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown StringBuilder method: %s/%d", method_name, arity)
 }
 

@@ -1,5 +1,6 @@
 package vm
 
+import "core:c/libc"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -51,8 +52,11 @@ check_stack_limits :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 }
 
 raise_stack_overflow :: proc(vm: ^VM, kind: string, limit: int, allocator: mem.Allocator) -> bool {
-	if vm.comptime_mode {
+	if vm != nil && vm.comptime_mode {
 		_ = comptime_abort(vm, "maximum comptime call depth exceeded")
+		if vm.comptime_jmp_buf != nil {
+			libc.longjmp(vm.comptime_jmp_buf, 1)
+		}
 		return true
 	}
 	header: string
@@ -122,6 +126,8 @@ pretty_function_label :: proc(lbl: string, allocator: mem.Allocator) -> string {
 		return "<top-level>"
 	case "__entry_main":
 		return "<main>"
+	case "__comptime_entry":
+		return "<comptime>"
 	}
 	if strings.has_prefix(lbl, "__lambda_") {
 		return "<lambda>"
@@ -344,7 +350,13 @@ comptime_abort :: proc(vm: ^VM, msg: string) -> bool {
 
 // Terminates after a fatal runtime error: flushes buffered program output, prints a source
 // excerpt when available, then prints a StOck backtrace.
+// In `comptime_mode`, records a clean comptime abort and unwinds back to `run_vm` without exiting.
 vm_fatal_exit :: proc(vm: ^VM) -> ! {
+	if comptime_abort(vm, "runtime error during comptime evaluation") {
+		if vm.comptime_jmp_buf != nil {
+			libc.longjmp(vm.comptime_jmp_buf, 1)
+		}
+	}
 	if vm != nil && len(vm.frames) > 0 && vm.program != nil && len(vm.program) > 0 {
 		flush_all_vm_outputs(vm)
 		index := build_function_index(vm, context.temp_allocator)
@@ -357,8 +369,25 @@ vm_fatal_exit :: proc(vm: ^VM) -> ! {
 	os.exit(1)
 }
 
+// Formats a runtime error message and aborts cleanly in `comptime_mode` (suppressing stderr)
+// or prints to stderr + backtrace and exits in normal runtime mode.
+vm_fatal_error :: proc(vm: ^VM, format: string, args: ..any) -> ! {
+	msg := fmt.tprintf(format, ..args)
+	if comptime_abort(vm, msg) {
+		if vm.comptime_jmp_buf != nil {
+			libc.longjmp(vm.comptime_jmp_buf, 1)
+		}
+	}
+	flush_all_vm_outputs(vm)
+	fmt.eprintln(msg)
+	vm_fatal_exit(vm)
+}
+
 record_user_assertion_failure :: proc(vm: ^VM, msg: string, allocator: mem.Allocator) {
 	if comptime_abort(vm, msg) {
+		if vm.comptime_jmp_buf != nil {
+			libc.longjmp(vm.comptime_jmp_buf, 1)
+		}
 		return
 	}
 	if vm.test_mode {
@@ -378,6 +407,9 @@ assert_msg :: proc(cond: bool, msg: string, vm: ^VM, arena: mem.Allocator) {
 		return
 	}
 	if comptime_abort(vm, msg) {
+		if vm.comptime_jmp_buf != nil {
+			libc.longjmp(vm.comptime_jmp_buf, 1)
+		}
 		return
 	}
 	flush_all_vm_outputs(vm)

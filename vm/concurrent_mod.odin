@@ -1811,8 +1811,7 @@ handle_concurrent_module_get_member :: proc(vm: ^VM, tag: string, member: string
 		push(vm, types.data(nil, nil))
 		return false
 	}
-	fmt.eprintfln("Unknown %s member '%s'", tag, member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s member '%s'", tag, member)
 }
 
 handle_task_or_future_module_invoke :: proc(
@@ -1932,8 +1931,7 @@ handle_task_or_future_module_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown %s method: %s/%d", tag, method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s method: %s/%d", tag, method_name, arity)
 }
 
 wait_first_completed_future :: proc(
@@ -2090,8 +2088,7 @@ handle_channel_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Channel method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Channel method: %s/%d", method_name, arity)
 }
 
 handle_mutex_module_invoke :: proc(
@@ -2116,8 +2113,7 @@ handle_mutex_module_invoke :: proc(
 		push(vm, alloc_mutex_handle(vm))
 		return false
 	}
-	fmt.eprintfln("Unknown Mutex method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Mutex method: %s/%d", method_name, arity)
 }
 
 handle_atomic_int_module_invoke :: proc(
@@ -2143,8 +2139,7 @@ handle_atomic_int_module_invoke :: proc(
 		push(vm, alloc_atomic_int_handle(vm, init_v))
 		return false
 	}
-	fmt.eprintfln("Unknown AtomicInt method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown AtomicInt method: %s/%d", method_name, arity)
 }
 
 handle_poll_module_invoke :: proc(
@@ -2171,8 +2166,7 @@ handle_poll_module_invoke :: proc(
 		push(vm, poll_handles_internal(vm, seq, method_name == "writable", tms, allocator))
 		return false
 	}
-	fmt.eprintfln("Unknown Poll method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Poll method: %s/%d", method_name, arity)
 }
 
 eval_concurrent_handle_property :: proc(
@@ -2483,6 +2477,5 @@ handle_concurrent_handle_invoke :: proc(
 		// Handled by `http_server_mod.odin`
 	}
 
-	fmt.eprintfln("Unknown %v method: %s/%d", ch.kind, method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %v method: %s/%d", ch.kind, method_name, arity)
 }

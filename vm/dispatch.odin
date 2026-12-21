@@ -95,15 +95,13 @@ dispatch_builtin_module_get_member :: proc(
 			push(vm, sval)
 			return false, true
 		}
-		fmt.eprintfln("Unknown Sys member '%s'", member)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "Unknown Sys member '%s'", member)
 	case "Process#Module":
 		if member == "toString" {
 			push(vm, types.Data{kind = string, value = "Process"})
 			return false, true
 		}
-		fmt.eprintfln("Unknown Process member '%s'", member)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "Unknown Process member '%s'", member)
 	case "Time#Module", "DateTime#Module", "Duration#Module":
 		return handle_time_or_datetime_get_member(vm, tag, member, allocator), true
 	case "ULong#Module":
@@ -319,8 +317,7 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		}
 		emsg := fmt.aprintf("Struct %s does not define 'apply'", x.type_name, allocator = allocator)
 		if comptime_abort(vm, emsg) do return false
-		fmt.eprintln(emsg)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "%s", emsg)
 	case ^heap.Array:
 		if arity != 1 && comptime_abort(vm, "Array indexing expects 1 argument") do return false
 		assert_msg(arity == 1, "Array indexing expects 1 argument", vm, allocator)
@@ -329,8 +326,7 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		if idx < 0 || idx >= len(x) {
 			emsg := fmt.aprintf("Array index out of bounds: %d", idx, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
-			fmt.eprintln(emsg)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "%s", emsg)
 		}
 		push(vm, x[idx])
 		return false
@@ -342,8 +338,7 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		if idx < 0 || idx >= len(x) {
 			emsg := fmt.aprintf("List index out of bounds: %d", idx, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
-			fmt.eprintln(emsg)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "%s", emsg)
 		}
 		push(vm, x[idx])
 		return false
@@ -355,8 +350,7 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		if idx < 0 || idx >= len(x) {
 			emsg := fmt.aprintf("Bytes index out of bounds: %d", idx, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
-			fmt.eprintln(emsg)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "%s", emsg)
 		}
 		push(vm, types.data(i64(x[idx]), nil))
 		return false
@@ -368,8 +362,7 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		if idx < 0 || idx >= len(x.elems) {
 			emsg := fmt.aprintf("ArrayBuffer index out of bounds: %d", idx, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
-			fmt.eprintln(emsg)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "%s", emsg)
 		}
 		push(vm, x.elems[idx])
 		return false
@@ -398,8 +391,7 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		if idx < 0 || idx >= x.count {
 			emsg := fmt.aprintf("Deque index out of bounds: %d", idx, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
-			fmt.eprintln(emsg)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "%s", emsg)
 		}
 		push(vm, deque_get(x, idx))
 		return false
@@ -413,11 +405,9 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		if jumped, handled := dispatch_builtin_module_call_value(vm, x.tag, arity, allocator); handled {
 			return jumped
 		}
-		fmt.eprintln("CallValue unsupported variant object")
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "CallValue unsupported variant object")
 	case:
-		fmt.eprintln("CallValue unsupported heap object")
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "CallValue unsupported heap object")
 	}
 	return false
 }
@@ -681,8 +671,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 		}
 		emsg := fmt.aprintf("Unknown Variant member '%s' on Option", member, allocator = allocator)
 		if comptime_abort(vm, emsg) do return false
-		fmt.eprintln(emsg)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "%s", emsg)
 	}
 	if types.is_unboxed_result(receiver.kind) {
 		if member == "iterator" || member == "view" {
@@ -697,8 +686,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 		}
 		emsg := fmt.aprintf("Unknown Result member '%s'", member, allocator = allocator)
 		if comptime_abort(vm, emsg) do return false
-		fmt.eprintln(emsg)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "%s", emsg)
 	}
 	if conv, ok := convert_primitive_member(vm, receiver, member, allocator); ok {
 		push(vm, conv)
@@ -713,8 +701,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 			return false
 		}
-		fmt.eprintfln("Unknown Char member: %s", member)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "Unknown Char member: %s", member)
 	}
 	if receiver.kind == string {
 		s := utils.to_string(receiver.value)
@@ -747,8 +734,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 		}
 		emsg := fmt.aprintf("Unknown String member: %s", member, allocator = allocator)
 		if comptime_abort(vm, emsg) do return false
-		fmt.eprintln(emsg)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "%s", emsg)
 	}
 	if receiver.kind == types.ref {
 		ref := i64(receiver.value.(types.ref))
@@ -770,8 +756,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				}
 				return false
 			}
-			fmt.eprintfln("Unknown Iterator member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown Iterator member: %s", member)
 		case ^heap.List:
 			if member == "toString" {
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
@@ -781,8 +766,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				push(vm, val)
 				return false
 			}
-			fmt.eprintfln("Unknown List member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown List member: %s", member)
 		case ^heap.Array:
 			if member == "toString" {
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
@@ -792,15 +776,13 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				push(vm, val)
 				return false
 			}
-			fmt.eprintfln("Unknown Array member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown Array member: %s", member)
 		case ^heap.Bytes:
 			if val_b, ok_b := eval_bytes_property(vm, receiver, x, member, allocator); ok_b {
 				push(vm, val_b)
 				return false
 			}
-			fmt.eprintfln("Unknown Bytes member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown Bytes member: %s", member)
 		case ^heap.ArrayBuffer:
 			if member == "toString" {
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
@@ -810,8 +792,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				push(vm, val)
 				return false
 			}
-			fmt.eprintfln("Unknown ArrayBuffer member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown ArrayBuffer member: %s", member)
 		case ^heap.Map:
 			if val_m, ok_m := eval_map_property(vm, receiver, x, member, allocator); ok_m {
 				push(vm, val_m)
@@ -826,8 +807,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				push(vm, val_s)
 				return false
 			}
-			fmt.eprintfln("Unknown Set member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown Set member: %s", member)
 		case ^heap.Deque:
 			if val_dq, ok_dq := eval_deque_property(vm, receiver, x, member, allocator); ok_dq {
 				push(vm, val_dq)
@@ -838,30 +818,26 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				push(vm, val_s)
 				return false
 			}
-			fmt.eprintfln("Unknown Deque member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown Deque member: %s", member)
 		case ^heap.PriorityQueue:
 			if val_pq, ok_pq := eval_priority_queue_property(vm, receiver, x, member, allocator); ok_pq {
 				if vm.comptime_aborted do return false
 				push(vm, val_pq)
 				return false
 			}
-			fmt.eprintfln("Unknown PriorityQueue member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown PriorityQueue member: %s", member)
 		case ^heap.StringBuilder:
 			if val_sb, ok_sb := eval_string_builder_property(vm, x, member, allocator); ok_sb {
 				push(vm, val_sb)
 				return false
 			}
-			fmt.eprintfln("Unknown StringBuilder member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown StringBuilder member: %s", member)
 		case ^heap.Regex:
 			if val_re, ok_re := eval_regex_property(vm, receiver, x, member, allocator); ok_re {
 				push(vm, val_re)
 				return false
 			}
-			fmt.eprintfln("Unknown Regex member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown Regex member: %s", member)
 		case ^heap.FileHandle:
 			if member == "lines" || member == "linesIterator" {
 				push(vm, make_file_lines_iterator(vm, receiver, false))
@@ -871,22 +847,19 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				push(vm, val_fh)
 				return false
 			}
-			fmt.eprintfln("Unknown File member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown File member: %s", member)
 		case ^heap.ChildProcess:
 			if val_cp, ok_cp := eval_child_process_property(vm, receiver, x, member, allocator); ok_cp {
 				push(vm, val_cp)
 				return false
 			}
-			fmt.eprintfln("Unknown ChildProcess member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown ChildProcess member: %s", member)
 		case ^heap.NetSocket:
 			if val_ns, ok_ns := eval_net_socket_property(vm, receiver, x, member, allocator); ok_ns {
 				push(vm, val_ns)
 				return false
 			}
-			fmt.eprintfln("Unknown NetSocket member: %s", member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown NetSocket member: %s", member)
 		case ^heap.ConcurrentHandle:
 			if x.kind == .HttpServer {
 				if val_hs, ok_hs := eval_http_server_property(vm, receiver, x, member, allocator); ok_hs {
@@ -897,15 +870,13 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				push(vm, val_ch)
 				return false
 			}
-			fmt.eprintfln("Unknown %v member: %s", x.kind, member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown %v member: %s", x.kind, member)
 		case ^heap.FfiHandle:
 			if val_fh, ok_fh := eval_ffi_handle_property(vm, receiver, x, member, allocator); ok_fh {
 				push(vm, val_fh)
 				return false
 			}
-			fmt.eprintfln("Unknown %v member: %s", x.kind, member)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown %v member: %s", x.kind, member)
 		case ^heap.Struct:
 			if x.type_name == "Duration" {
 				if dval, ok_d := eval_duration_property(vm, x, member, allocator); ok_d {
@@ -963,8 +934,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			}
 			emsg := fmt.aprintf("Unknown member '%s' on %s", member, x.type_name, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
-			fmt.eprintln(emsg)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "%s", emsg)
 		case ^heap.Variant:
 			if is_ordering_instance_tag(x.tag) {
 				return handle_ordering_instance_get_member(vm, receiver, member)
@@ -974,8 +944,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 					push(vm, jval)
 					return false
 				}
-				fmt.eprintfln("Unknown Json member '%s' on %s", member, x.tag)
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "Unknown Json member '%s' on %s", member, x.tag)
 			}
 			if len(x.tag) > 7 && x.tag[len(x.tag) - 1] == 'e' && strings.has_suffix(x.tag, "#Module") {
 				if jumped, handled := dispatch_builtin_module_get_member(vm, x.tag, member, allocator); handled {
@@ -999,8 +968,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				}
 				emsg := fmt.aprintf("Unknown Result member '%s'", member, allocator = allocator)
 				if comptime_abort(vm, emsg) do return false
-				fmt.eprintln(emsg)
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "%s", emsg)
 			}
 			// 1. Tuple `._1`, `._2`, ...
 			if x.tag == "$Tuple" {
@@ -1055,8 +1023,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			}
 			emsg := fmt.aprintf("Unknown Variant member '%s' on %s", member, x.tag, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
-			fmt.eprintln(emsg)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "%s", emsg)
 		case:
 			if member == "toString" {
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
@@ -1064,8 +1031,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 			}
 			emsg := fmt.aprintf("Unsupported GetMember '%s'", member, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
-			fmt.eprintln(emsg)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "%s", emsg)
 		}
 	}
 	if member == "toString" {
@@ -1074,8 +1040,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 	}
 	emsg := fmt.aprintf("Cannot access member '%s' on '%v'", member, receiver.kind, allocator = allocator)
 	if comptime_abort(vm, emsg) do return false
-	fmt.eprintln(emsg)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "%s", emsg)
 }
 
 handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator: mem.Allocator) -> bool {
@@ -1189,8 +1154,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				vm.stack[rec_idx] = fn_val
 				return dispatch_call_value(vm, arity, allocator)
 			}
-			fmt.eprintfln("Unknown method '%s' on %s", method_name, x.type_name)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown method '%s' on %s", method_name, x.type_name)
 
 		case ^heap.Variant:
 			if is_ordering_instance_tag(x.tag) {
@@ -1254,8 +1218,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 				return false
 			}
-			fmt.eprintfln("Unknown Variant method '%s' on %s", method_name, x.tag)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown Variant method '%s' on %s", method_name, x.tag)
 
 		case ^heap.Iterator:
 			return handle_iterator_invoke_method(vm, receiver, method_name, arity, allocator)
@@ -1295,8 +1258,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				return false
 			}
 			if vm.comptime_aborted || vm.test_failed do return false
-			fmt.eprintfln("Unknown List method: %s/%d", method_name, arity)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown List method: %s/%d", method_name, arity)
 
 		case ^heap.Array:
 			args_buf: [8]types.Data
@@ -1313,8 +1275,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				return false
 			}
 			if vm.comptime_aborted || vm.test_failed do return false
-			fmt.eprintfln("Unknown Array method: %s/%d", method_name, arity)
-			vm_fatal_exit(vm)
+			vm_fatal_error(vm, "Unknown Array method: %s/%d", method_name, arity)
 
 		case ^heap.Bytes:
 			return handle_bytes_invoke_method(vm, receiver, x, method_name, arity, allocator)
@@ -1424,8 +1385,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 		if method_name == "charAt" && arity == 1 {
 			idx := int(utils.to_int(args[0].value))
 			if idx < 0 || idx >= len(s) {
-				fmt.eprintfln("String.charAt out of bounds: %d", idx)
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "String.charAt out of bounds: %d", idx)
 			}
 			push(vm, types.data(rune(s[idx]), nil))
 			return false
@@ -1435,8 +1395,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			if start_idx < 0 || end_idx < start_idx || end_idx > len(s) {
 				emsg := fmt.aprintf("String.%s out of bounds: [%d:%d] (length %d)", method_name, start_idx, end_idx, len(s), allocator = allocator)
 				if comptime_abort(vm, emsg) do return false
-				fmt.eprintln(emsg)
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "%s", emsg)
 			}
 			push(vm, types.Data{kind = string, value = s[start_idx:end_idx]})
 			return false
@@ -1471,8 +1430,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 		}
 		emsg := fmt.aprintf("Unknown String method: %s/%d", method_name, arity, allocator = allocator)
 		if comptime_abort(vm, emsg) do return false
-		fmt.eprintln(emsg)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "%s", emsg)
 	}
 
 	if rec.kind == i64 && arity == 1 && (method_name == "until" || method_name == "to") {
@@ -1493,7 +1451,6 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 
 	emsg := fmt.aprintf("Cannot invoke method '%s'/%d on '%v'", method_name, arity, rec.kind, allocator = allocator)
 	if comptime_abort(vm, emsg) do return false
-	fmt.eprintln(emsg)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "%s", emsg)
 }
 

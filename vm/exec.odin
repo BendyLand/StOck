@@ -1129,8 +1129,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			} else if neg_d, ok_n := try_eval_time_neg_op(vm, val); ok_n {
 				push(vm, neg_d)
 			} else {
-				fmt.eprintfln("Unsupported Neg on type '%v'", val.kind)
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "Unsupported Neg on type '%v'", val.kind)
 			}
 		case .Not:
 			val := pop(vm, allocator)
@@ -1191,8 +1190,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			is_mixed_num := (lhs.kind == i64 || lhs.kind == f64) && (rhs.kind == i64 || rhs.kind == f64) && lhs.kind != rhs.kind
 			is_both_opt := types.is_unboxed_option(lhs.kind) && types.is_unboxed_option(rhs.kind)
 			if lhs.kind != rhs.kind && !is_mixed_num && !is_both_opt {
-				fmt.eprintfln("Invalid comparison: '%v' (%v) and '%v' (%v)", lhs.value, lhs.kind, rhs.value, rhs.kind)
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "Invalid comparison: '%v' (%v) and '%v' (%v)", lhs.value, lhs.kind, rhs.value, rhs.kind)
 			}
 			result := false
 			if is_mixed_num || lhs.kind == f64 {
@@ -1243,8 +1241,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				case .Ge: result = cmp >= 0
 				}
 			} else {
-				fmt.eprintfln("Unsupported relational operation '%v' on type '%v'", op, lhs.kind)
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "Unsupported relational operation '%v' on type '%v'", op, lhs.kind)
 			}
 			push(vm, types.data(result, nil))
 		case .And:
@@ -1750,8 +1747,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				if index < 0 || index >= i64(len(x)) {
 					emsg := fmt.aprintf("Array index out of bounds: %d", index, allocator = allocator)
 					if comptime_abort(vm, emsg) do return true
-					fmt.eprintln(emsg)
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "%s", emsg)
 				}
 				push(vm, x[index])
 			case ^heap.List:
@@ -1759,14 +1755,12 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				if index < 0 || index >= i64(len(x)) {
 					emsg := fmt.aprintf("List index out of bounds: %d", index, allocator = allocator)
 					if comptime_abort(vm, emsg) do return true
-					fmt.eprintln(emsg)
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "%s", emsg)
 				}
 				push(vm, x[index])
 			case:
 				if comptime_abort(vm, "Invalid field access") do return true
-				fmt.eprintln("Invalid field access")
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "Invalid field access")
 			}
 		case .SetField:
 			value := pop(vm, allocator)
@@ -1786,8 +1780,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				assert_msg(ok, "SetField target is not a heap reference", vm, allocator)
 				obj, exists := heap_lookup(vm, ref)
 				if !exists {
-					fmt.eprintfln("Invalid heap reference: %d", ref)
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "Invalid heap reference: %d", ref)
 				}
 				#partial switch x in obj {
 				case ^heap.Map:
@@ -1801,13 +1794,11 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				case ^heap.Array:
 					index := utils.to_int(key_data.value)
 					if index < 0 || index >= i64(len(x)) {
-						fmt.eprintfln("Array index out of bounds: %d", index)
-						vm_fatal_exit(vm)
+						vm_fatal_error(vm, "Array index out of bounds: %d", index)
 					}
 					x[index] = value
 				case:
-					fmt.eprintfln("Object at %d does not support SetField", ref)
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "Object at %d does not support SetField", ref)
 				}
 			}
 		case .GetMember:
@@ -1861,8 +1852,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				if index < 0 || index >= len(s) {
 					emsg := fmt.aprintf("String index out of bounds: %d", index, allocator = allocator)
 					if comptime_abort(vm, emsg) do return true
-					fmt.eprintln(emsg)
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "%s", emsg)
 				}
 				push(vm, types.data(rune(s[index]), nil))
 			} else {
@@ -1877,40 +1867,35 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					if index < 0 || index >= len(x) {
 						emsg := fmt.aprintf("Array index out of bounds: %d", index, allocator = allocator)
 						if comptime_abort(vm, emsg) do return true
-						fmt.eprintln(emsg)
-						vm_fatal_exit(vm)
+						vm_fatal_error(vm, "%s", emsg)
 					}
 					push(vm, x[index])
 				case ^heap.List:
 					if index < 0 || index >= len(x) {
 						emsg := fmt.aprintf("List index out of bounds: %d", index, allocator = allocator)
 						if comptime_abort(vm, emsg) do return true
-						fmt.eprintln(emsg)
-						vm_fatal_exit(vm)
+						vm_fatal_error(vm, "%s", emsg)
 					}
 					push(vm, x[index])
 				case ^heap.Bytes:
 					if index < 0 || index >= len(x) {
 						emsg := fmt.aprintf("Bytes index out of bounds: %d", index, allocator = allocator)
 						if comptime_abort(vm, emsg) do return true
-						fmt.eprintln(emsg)
-						vm_fatal_exit(vm)
+						vm_fatal_error(vm, "%s", emsg)
 					}
 					push(vm, types.data(i64(x[index]), nil))
 				case ^heap.ArrayBuffer:
 					if index < 0 || index >= len(x.elems) {
 						emsg := fmt.aprintf("ArrayBuffer index out of bounds: %d", index, allocator = allocator)
 						if comptime_abort(vm, emsg) do return true
-						fmt.eprintln(emsg)
-						vm_fatal_exit(vm)
+						vm_fatal_error(vm, "%s", emsg)
 					}
 					push(vm, x.elems[index])
 				case ^heap.Deque:
 					if index < 0 || index >= x.count {
 						emsg := fmt.aprintf("Deque index out of bounds: %d", index, allocator = allocator)
 						if comptime_abort(vm, emsg) do return true
-						fmt.eprintln(emsg)
-						vm_fatal_exit(vm)
+						vm_fatal_error(vm, "%s", emsg)
 					}
 					push(vm, deque_get(x, index))
 				case ^heap.Set:
@@ -1918,8 +1903,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					if index < 0 || index >= len(x.elems) {
 						emsg := fmt.aprintf("Set index out of bounds: %d", index, allocator = allocator)
 						if comptime_abort(vm, emsg) do return true
-						fmt.eprintln(emsg)
-						vm_fatal_exit(vm)
+						vm_fatal_error(vm, "%s", emsg)
 					}
 					push(vm, x.elems[index].elem)
 				case ^heap.Map:
@@ -1927,14 +1911,12 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					if index < 0 || index >= len(x.entries) {
 						emsg := fmt.aprintf("Map index out of bounds: %d", index, allocator = allocator)
 						if comptime_abort(vm, emsg) do return true
-						fmt.eprintln(emsg)
-						vm_fatal_exit(vm)
+						vm_fatal_error(vm, "%s", emsg)
 					}
 					push(vm, alloc_tuple2(vm, x.entries[index].key, x.entries[index].value))
 				case:
 					if comptime_abort(vm, "GetIndex unsupported heap object") do return true
-					fmt.eprintln("GetIndex unsupported heap object")
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "GetIndex unsupported heap object")
 				}
 			}
 		case .SetIndex:
@@ -1948,29 +1930,25 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			case ^heap.Array:
 				index := int(utils.to_int(key_or_idx.value))
 				if index < 0 || index >= len(x) {
-					fmt.eprintfln("SetIndex array out of bounds: %d", index)
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "SetIndex array out of bounds: %d", index)
 				}
 				x[index] = value
 			case ^heap.ArrayBuffer:
 				index := int(utils.to_int(key_or_idx.value))
 				if index < 0 || index >= len(x.elems) {
-					fmt.eprintfln("SetIndex ArrayBuffer out of bounds: %d", index)
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "SetIndex ArrayBuffer out of bounds: %d", index)
 				}
 				x.elems[index] = value
 			case ^heap.Deque:
 				index := int(utils.to_int(key_or_idx.value))
 				if index < 0 || index >= x.count {
-					fmt.eprintfln("SetIndex Deque out of bounds: %d", index)
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "SetIndex Deque out of bounds: %d", index)
 				}
 				deque_set(x, index, value)
 			case ^heap.Bytes:
 				index := int(utils.to_int(key_or_idx.value))
 				if index < 0 || index >= len(x) {
-					fmt.eprintfln("SetIndex Bytes out of bounds: %d", index)
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "SetIndex Bytes out of bounds: %d", index)
 				}
 				x[index] = coerce_byte_val(value)
 			case ^heap.Map:
@@ -1983,12 +1961,10 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 						return true
 					}
 				} else {
-					fmt.eprintfln("Struct %s does not define 'update'", x.type_name)
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "Struct %s does not define 'update'", x.type_name)
 				}
 			case:
-				fmt.eprintln("SetIndex unsupported heap object")
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "SetIndex unsupported heap object")
 			}
 		case .Len:
 			target := pop(vm, allocator)
@@ -2031,19 +2007,16 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				case ^heap.Variant:
 					push(vm, types.data(i64(len(x.fields)), nil))
 				case:
-					fmt.eprintln("Len unsupported on heap object")
-					vm_fatal_exit(vm)
+					vm_fatal_error(vm, "Len unsupported on heap object")
 				}
 			} else {
-				fmt.eprintln("Len unsupported on value")
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "Len unsupported on value")
 			}
 		case .StrCharAt:
 			idx := int(utils.to_int(pop(vm, allocator).value))
 			s := utils.to_string(pop(vm, allocator).value)
 			if idx < 0 || idx >= len(s) {
-				fmt.eprintfln("StrCharAt index out of bounds: %d (len %d)", idx, len(s))
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "StrCharAt index out of bounds: %d (len %d)", idx, len(s))
 			}
 			push(vm, types.data(rune(s[idx]), nil))
 		case .StrSlice:
@@ -2051,8 +2024,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			start_idx := int(utils.to_int(pop(vm, allocator).value))
 			s := utils.to_string(pop(vm, allocator).value)
 			if start_idx < 0 || end_idx < start_idx || end_idx > len(s) {
-				fmt.eprintfln("StrSlice bounds error: [%d:%d] (len %d)", start_idx, end_idx, len(s))
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "StrSlice bounds error: [%d:%d] (len %d)", start_idx, end_idx, len(s))
 			}
 			push(vm, types.Data{kind = string, value = s[start_idx:end_idx]})
 		case .ToString:
@@ -2094,8 +2066,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				assert_msg(ok, "ToFloat invalid float string", vm, allocator)
 				res = parsed
 			case:
-				fmt.eprintfln("Cannot convert %v to float", val.kind)
-				vm_fatal_exit(vm)
+				vm_fatal_error(vm, "Cannot convert %v to float", val.kind)
 			}
 			push(vm, types.data(res, nil))
 		case .Noop:

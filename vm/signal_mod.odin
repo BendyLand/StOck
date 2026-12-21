@@ -328,8 +328,7 @@ handle_signal_module_get_member :: proc(vm: ^VM, member: string, allocator: mem.
 		}
 		return false
 	}
-	fmt.eprintfln("Unknown Signal member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Signal member '%s'", member)
 }
 
 handle_signal_module_invoke :: proc(
@@ -498,8 +497,7 @@ handle_signal_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Signal method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Signal method: %s/%d", method_name, arity)
 }
 
 try_handle_sys_signal_invoke :: proc(

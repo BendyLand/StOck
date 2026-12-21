@@ -1,6 +1,5 @@
 package vm
 
-import "core:fmt"
 import "core:mem"
 import "core:strconv"
 import "core:strings"
@@ -219,8 +218,7 @@ handle_bytes_module_get_member :: proc(vm: ^VM, member: string, allocator: mem.A
 		push(vm, types.Data{kind = string, value = "Bytes"})
 		return false
 	}
-	fmt.eprintfln("Unknown Bytes module member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Bytes module member '%s'", member)
 }
 
 handle_bytes_module_invoke :: proc(
@@ -299,8 +297,7 @@ handle_bytes_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Bytes module method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Bytes module method: %s/%d", method_name, arity)
 }
 
 eval_bytes_property :: proc(
@@ -680,8 +677,7 @@ handle_bytes_invoke_method :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown Bytes method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Bytes method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -770,8 +766,7 @@ handle_ulong_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		push(vm, types.Data{kind = string, value = "ULong"})
 		return false
 	}
-	fmt.eprintfln("Unknown ULong member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown ULong member '%s'", member)
 }
 
 handle_ulong_module_invoke :: proc(
@@ -886,6 +881,5 @@ handle_ulong_module_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown ULong method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown ULong method: %s/%d", method_name, arity)
 }

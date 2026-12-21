@@ -1,7 +1,6 @@
 package vm
 
 import "base:builtin"
-import "core:fmt"
 import "core:mem"
 import "core:strings"
 
@@ -38,8 +37,7 @@ handle_queues_module_get_member :: proc(vm: ^VM, tag: string, member: string) ->
 			return false
 		}
 	}
-	fmt.eprintfln("Unknown %s member '%s'", tag, member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s member '%s'", tag, member)
 }
 
 handle_queues_module_invoke :: proc(
@@ -132,8 +130,7 @@ handle_queues_module_invoke :: proc(
 
 	}
 
-	fmt.eprintfln("Unknown %s method: %s/%d", tag, method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s method: %s/%d", tag, method_name, arity)
 }
 
 // ============================================================================
@@ -288,8 +285,7 @@ handle_deque_invoke_method :: proc(
 	}
 	if vm.comptime_aborted || vm.test_failed do return false
 
-	fmt.eprintfln("Unknown Deque method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Deque method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -534,6 +530,5 @@ handle_priority_queue_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown PriorityQueue method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown PriorityQueue method: %s/%d", method_name, arity)
 }

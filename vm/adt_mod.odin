@@ -109,8 +109,7 @@ handle_option_invoke_method :: proc(
 	if comptime_abort(vm, emsg) {
 		return false
 	}
-	fmt.eprintln(emsg)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "%s", emsg)
 }
 
 eval_result_property :: proc(
@@ -239,8 +238,7 @@ handle_result_invoke_method :: proc(
 	if comptime_abort(vm, emsg) {
 		return false
 	}
-	fmt.eprintln(emsg)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "%s", emsg)
 }
 
 handle_error_variant_member :: proc(

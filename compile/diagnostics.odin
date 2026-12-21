@@ -52,6 +52,9 @@ compile_error_with_note :: proc(filepath: string, note: string, format: string, 
 		tok.record_diagnostic(filepath, line, col, full_msg, boff, blen, .Error)
 		return
 	}
+	if tok.is_lsp_non_fatal_mode() {
+		return
+	}
 	fmt.eprintfln("%s: %s", src_loc(filepath), msg)
 	if current_src_pos.line > 0 {
 		tok.print_source_excerpt(
@@ -86,6 +89,9 @@ loader_error_span :: proc(
 	if tok.is_diagnostic_capture_mode() {
 		full_msg := fmt.tprintf("%s (%s)", msg, note) if len(note) > 0 else msg
 		tok.record_diagnostic(filepath, max(line, 1), max(col, 1), full_msg, byte_offset, byte_len, .Error)
+		return
+	}
+	if tok.is_lsp_non_fatal_mode() {
 		return
 	}
 	if filepath != "" {

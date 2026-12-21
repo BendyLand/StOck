@@ -744,8 +744,7 @@ handle_cli_module_get_member :: proc(vm: ^VM, tag: string, member: string, alloc
 		push(vm, parse_cli_schemaless(vm, vm.program_args, allocator))
 		return false
 	}
-	fmt.eprintfln("Unknown %s member '%s'", tag, member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s member '%s'", tag, member)
 }
 
 handle_cli_module_invoke :: proc(
@@ -775,8 +774,7 @@ handle_cli_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown %s method: %s/%d", tag, method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s method: %s/%d", tag, method_name, arity)
 }
 
 eval_cli_spec_property :: proc(vm: ^VM, st: ^heap.Struct, member: string, allocator: mem.Allocator) -> (types.Data, bool) {
@@ -956,8 +954,7 @@ handle_cli_spec_invoke :: proc(
 		return false, true
 	}
 
-	fmt.eprintfln("Unknown CliSpec method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown CliSpec method: %s/%d", method_name, arity)
 }
 
 handle_parsed_args_invoke :: proc(
@@ -980,8 +977,7 @@ handle_parsed_args_invoke :: proc(
 			push(vm, fval)
 			return false, true
 		}
-		fmt.eprintfln("Unknown ParsedArgs method: %s/0", method_name)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "Unknown ParsedArgs method: %s/0", method_name)
 	}
 
 	flags_d, _ := heap.struct_get(st, "flags")
@@ -1098,6 +1094,5 @@ handle_parsed_args_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown ParsedArgs method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown ParsedArgs method: %s/%d", method_name, arity)
 }

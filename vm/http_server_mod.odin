@@ -171,8 +171,7 @@ handle_http_request_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown HttpRequest method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown HttpRequest method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -218,8 +217,7 @@ handle_http_response_module_get_member :: proc(vm: ^VM, member: string) -> bool 
 		push(vm, types.Data{kind = string, value = "HttpResponse"})
 		return false
 	}
-	fmt.eprintfln("Unknown HttpResponse companion member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown HttpResponse companion member '%s'", member)
 }
 
 handle_http_response_module_invoke :: proc(
@@ -337,8 +335,7 @@ handle_http_response_module_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown HttpResponse companion method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown HttpResponse companion method: %s/%d", method_name, arity)
 }
 
 try_handle_http_response_builder_invoke :: proc(
@@ -1045,8 +1042,7 @@ handle_http_server_invoke :: proc(
 			return false
 		}
 	}
-	fmt.eprintfln("Unknown HttpServer method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown HttpServer method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -1176,6 +1172,5 @@ try_handle_http_server_module_invoke :: proc(
 		return true
 	}
 
-	fmt.eprintfln("Unknown Http server method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Http server method: %s/%d", method_name, arity)
 }

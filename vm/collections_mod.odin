@@ -1,6 +1,5 @@
 package vm
 
-import "core:fmt"
 import "core:mem"
 import "core:strings"
 
@@ -55,8 +54,7 @@ handle_collection_module_get_member :: proc(vm: ^VM, tag: string, member: string
 		push(vm, types.Data{kind = string, value = name})
 		return false
 	}
-	fmt.eprintfln("Unknown %s member '%s'", tag, member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s member '%s'", tag, member)
 }
 
 handle_collection_module_invoke :: proc(
@@ -176,8 +174,7 @@ handle_collection_module_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown %s method: %s/%d", tag, method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s method: %s/%d", tag, method_name, arity)
 }
 
 // ============================================================================
@@ -403,8 +400,7 @@ handle_map_invoke_method :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown Map method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Map method: %s/%d", method_name, arity)
 }
 
 eval_set_property :: proc(
@@ -600,7 +596,6 @@ handle_set_invoke_method :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown Set method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Set method: %s/%d", method_name, arity)
 }
 

@@ -24,6 +24,7 @@ test_pretty_function_labels :: proc(t: ^testing.T) {
 	testing.expect_value(t, pretty_function_label("ctor$pkg$0$core/Point:2", alloc), "core.Point.<init>")
 	testing.expect_value(t, pretty_function_label("__lambda_17", alloc), "<lambda>")
 	testing.expect_value(t, pretty_function_label("__start_main", alloc), "<top-level>")
+	testing.expect_value(t, pretty_function_label("__comptime_entry", alloc), "<comptime>")
 	// Jump targets and alias labels are not function entries
 	testing.expect_value(t, pretty_function_label("L42", alloc), "")
 	testing.expect_value(t, pretty_function_label("test$0001$adds numbers", alloc), "")

@@ -1,7 +1,6 @@
 package vm
 
 import "base:intrinsics"
-import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:time"
@@ -145,8 +144,7 @@ handle_math_get_member :: proc(vm: ^VM, member: string, allocator: mem.Allocator
 		push(vm, val)
 		return false
 	}
-	fmt.eprintfln("Unknown Math member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Math member '%s'", member)
 }
 
 handle_math_invoke_method :: proc(
@@ -600,6 +598,5 @@ handle_math_invoke_method :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown Math method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Math method: %s/%d", method_name, arity)
 }

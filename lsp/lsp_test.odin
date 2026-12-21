@@ -542,3 +542,126 @@ test_lsp_references_rename_workspace_symbols_and_formatting :: proc(t: ^testing.
 		}
 	}
 }
+
+@(test)
+test_lsp_comptime_shadowing_and_nonfatal_resilience :: proc(t: ^testing.T) {
+	arena := utils.make_arena()
+	defer {
+		virtual.arena_free_all(arena)
+		virtual.arena_destroy(arena)
+		free(arena)
+	}
+	alloc := virtual.arena_allocator(arena)
+
+	// 1. Regression for `import std.cli.*` + `object App { def spec(): CliSpec; def run() = { val cli = spec() } }`
+	// (`spec` on `this` must shadow `Cli#Module.spec` during comptime eligibility checks and never abort LSP).
+	shadow_src := strings.concatenate({
+		"import std.cli.*\n",                                       // line 0
+		"object App:\n",                                            // line 1
+		"\tval version: String = \"0.1.0\"\n",                      // line 2
+		"\tdef spec(): CliSpec =\n",                                // line 3
+		"\t\tCliSpec(\"ledger\", \"finance tracker\").version(version)\n", // line 4
+		"\tdef run(argv: List[String]): String =\n",                // line 5
+		"\t\tval cli = spec()\n",                                   // line 6 (`spec` at char 12..16)
+		"\t\tcli.helpText\n",                                       // line 7
+	}, alloc)
+
+	// 2. Regression for speculative/explicit comptime VM runtime errors & unknown parent trait completions:
+	// - `(1: Any)(2)` (CallValue on non-ref i64)
+	// - `Bytes.alloc(-1)` (negative allocation assertion)
+	// - `class Broken extends MissingTrait` + `this.` completion + `import ""` definition query
+	hazard_src := strings.concatenate({
+		"import \"\"\n",                                            // line 0 (`""` at char 7..9)
+		"import std.bytes.*\n",                                     // line 1
+		"val badCall = (1: Any)(2)\n",                              // line 2
+		"val badBytes = Bytes.alloc(-1)\n",                         // line 3
+		"class Broken extends MissingTrait:\n",                     // line 4
+		"\tval knownField: Int = 7\n",                              // line 5
+		"\tdef probe(): Unit =\n",                                  // line 6
+		"\t\tthis.\n",                                              // line 7 (`this.` at char 7)
+	}, alloc)
+
+	shadow_uri := "file:///tmp/stock_lsp_cli_shadow.st"
+	hazard_uri := "file:///tmp/stock_lsp_comptime_hazard.st"
+
+	stream := strings.builder_make(alloc)
+	frame_rpc(&stream, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"file:///tmp"}}`)
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"%s","languageId":"stock","version":1,"text":%s}}}}}}`,
+		shadow_uri, json_escape_for_test(shadow_src, alloc), allocator = alloc,
+	))
+	// id 40: Go-to-Definition on `spec()` inside `App.run` -> must resolve to `App.spec` at line 3
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":40,"method":"textDocument/definition","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":6,"character":13}}}}}}`,
+		shadow_uri, allocator = alloc,
+	))
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"%s","languageId":"stock","version":1,"text":%s}}}}}}`,
+		hazard_uri, json_escape_for_test(hazard_src, alloc), allocator = alloc,
+	))
+	// id 41: Completion on `this.` inside `class Broken extends MissingTrait` -> must not exit on unknown parent trait
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":41,"method":"textDocument/completion","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":7,"character":7}}}}}}`,
+		hazard_uri, allocator = alloc,
+	))
+	// id 42: Definition on empty `import ""` -> must not exit via loader_error
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":42,"method":"textDocument/definition","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":0,"character":8}}}}}}`,
+		hazard_uri, allocator = alloc,
+	))
+	frame_rpc(&stream, `{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}`)
+	frame_rpc(&stream, `{"jsonrpc":"2.0","method":"exit","params":null}`)
+
+	msgs, exit_code := run_test_session(strings.to_string(stream), alloc)
+	testing.expect_value(t, exit_code, 0)
+
+	// Verify `shadow_uri` produced 0 diagnostics
+	found_shadow_diag := false
+	for m in msgs {
+		if obj, is_o := m.(json.Object); is_o {
+			if mname, _ := json_get_str(obj, "method"); mname == "textDocument/publishDiagnostics" {
+				p, _ := json_get_obj(obj, "params")
+				if u, _ := json_get_str(p, "uri"); u == shadow_uri {
+					darr, _ := json_get_arr(p, "diagnostics")
+					found_shadow_diag = true
+					testing.expect_value(t, len(darr), 0)
+				}
+			}
+		}
+	}
+	testing.expect(t, found_shadow_diag, "Expected publishDiagnostics for shadow_uri")
+
+	// Verify id 40 jumps to `def spec()` on line 3
+	if r40, ok40 := find_rpc_response(msgs, 40); ok40 {
+		loc, has_loc := json_get_obj(r40, "result")
+		testing.expect(t, has_loc, "Expected definition Location for spec()")
+		rng, _ := json_get_obj(loc, "range")
+		st, _ := json_get_obj(rng, "start")
+		ln, _ := json_get_int(st, "line")
+		testing.expect_value(t, ln, 3)
+	} else {
+		testing.expect(t, false, "Missing definition response for spec()")
+	}
+
+	// Verify id 41 returned `knownField` in completion items without crashing
+	if r41, ok41 := find_rpc_response(msgs, 41); ok41 {
+		res_obj, ok_r := json_get_obj(r41, "result")
+		items, ok_i := json_get_arr(res_obj, "items")
+		testing.expect(t, ok_r && ok_i, "Expected completion list on Broken.this.")
+		saw_field := false
+		for it in items {
+			if io, is_o := it.(json.Object); is_o {
+				if lbl, _ := json_get_str(io, "label"); lbl == "knownField" {
+					saw_field = true
+				}
+			}
+		}
+		testing.expect(t, saw_field, "Expected 'knownField' in Broken.this. completions")
+	} else {
+		testing.expect(t, false, "Missing completion response for Broken.this.")
+	}
+
+	// Verify id 42 returned cleanly (null) without crashing
+	_, ok42 := find_rpc_response(msgs, 42)
+	testing.expect(t, ok42, "Expected clean response for definition on empty import")
+}

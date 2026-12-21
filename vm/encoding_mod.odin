@@ -37,8 +37,7 @@ handle_base64_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		push(vm, types.Data{kind = string, value = "Base64"})
 		return false
 	}
-	fmt.eprintfln("Unknown Base64 member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Base64 member '%s'", member)
 }
 
 handle_base64_module_invoke :: proc(
@@ -98,8 +97,7 @@ handle_base64_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Base64 method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Base64 method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -326,8 +324,7 @@ handle_url_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		push(vm, types.Data{kind = string, value = "Url"})
 		return false
 	}
-	fmt.eprintfln("Unknown Url member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Url member '%s'", member)
 }
 
 handle_url_module_invoke :: proc(
@@ -419,8 +416,7 @@ handle_url_module_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown Url method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Url method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -1649,8 +1645,7 @@ handle_json_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		push(vm, types.Data{kind = string, value = "Json"})
 		return false
 	}
-	fmt.eprintfln("Unknown Json member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Json member '%s'", member)
 }
 
 handle_json_module_invoke :: proc(
@@ -1774,8 +1769,7 @@ handle_json_module_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown Json method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Json method: %s/%d", method_name, arity)
 }
 
 eval_json_variant_property :: proc(
@@ -2009,8 +2003,7 @@ handle_json_variant_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown Json method '%s'/%d on %s", method_name, arity, v.tag)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Json method '%s'/%d on %s", method_name, arity, v.tag)
 }
 
 // ============================================================================
@@ -2155,8 +2148,7 @@ handle_csv_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		push(vm, types.Data{kind = string, value = "Csv"})
 		return false
 	}
-	fmt.eprintfln("Unknown Csv member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Csv member '%s'", member)
 }
 
 handle_csv_module_invoke :: proc(
@@ -2289,8 +2281,7 @@ handle_csv_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Csv method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Csv method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -2987,8 +2978,7 @@ handle_toml_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		push(vm, types.Data{kind = string, value = "Toml"})
 		return false
 	}
-	fmt.eprintfln("Unknown Toml member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Toml member '%s'", member)
 }
 
 handle_toml_module_invoke :: proc(
@@ -3053,6 +3043,5 @@ handle_toml_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Toml method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Toml method: %s/%d", method_name, arity)
 }

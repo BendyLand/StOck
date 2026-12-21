@@ -24,6 +24,7 @@ CapturedDiagnostic :: struct {
 }
 
 @(thread_local) diagnostic_capture_enabled: bool
+@(thread_local) lsp_non_fatal_mode: bool
 @(thread_local) diagnostic_arena: mem.Allocator
 @(thread_local) captured_diagnostics: [dynamic]CapturedDiagnostic
 
@@ -188,6 +189,14 @@ end_diagnostic_capture :: proc() {
 
 is_diagnostic_capture_mode :: proc() -> bool {
 	return diagnostic_capture_enabled
+}
+
+set_lsp_non_fatal_mode :: proc(enabled: bool) {
+	lsp_non_fatal_mode = enabled
+}
+
+is_lsp_non_fatal_mode :: proc() -> bool {
+	return lsp_non_fatal_mode
 }
 
 get_captured_diagnostics :: proc() -> []CapturedDiagnostic {

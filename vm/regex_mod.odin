@@ -20,8 +20,7 @@ handle_regex_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		push(vm, types.Data{kind = string, value = "Regex"})
 		return false
 	}
-	fmt.eprintfln("Unknown Regex#Module member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Regex#Module member '%s'", member)
 }
 
 handle_regex_module_invoke :: proc(
@@ -80,8 +79,7 @@ handle_regex_module_invoke :: proc(
 			return false
 		}
 
-	fmt.eprintfln("Unknown Regex#Module method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Regex#Module method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -827,6 +825,5 @@ handle_regex_invoke_method :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown Regex method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Regex method: %s/%d", method_name, arity)
 }

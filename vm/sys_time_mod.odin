@@ -235,8 +235,7 @@ handle_sys_module_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown Sys method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Sys method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -772,8 +771,7 @@ handle_process_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Process method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Process method: %s/%d", method_name, arity)
 }
 
 eval_child_process_property :: proc(
@@ -1148,8 +1146,7 @@ handle_child_process_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown ChildProcess method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown ChildProcess method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -1489,8 +1486,7 @@ handle_time_or_datetime_get_member :: proc(vm: ^VM, tag: string, member: string,
 			return false
 		}
 	}
-	fmt.eprintfln("Unknown %s member '%s'", tag, member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s member '%s'", tag, member)
 }
 
 handle_time_or_datetime_invoke :: proc(
@@ -1612,8 +1608,7 @@ handle_time_or_datetime_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown %s method: %s/%d", tag, method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s method: %s/%d", tag, method_name, arity)
 }
 
 // ============================================================================
@@ -1860,8 +1855,7 @@ handle_duration_module_invoke_args :: proc(
 		push(vm, alloc_duration_struct(vm, (t2 - t1) * 1_000_000))
 		return false
 	}
-	fmt.eprintfln("Unknown Duration method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Duration method: %s/%d", method_name, arity)
 }
 
 eval_duration_property :: proc(
@@ -2014,8 +2008,7 @@ handle_duration_instance_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown Duration method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Duration method: %s/%d", method_name, arity)
 }
 
 is_gregorian_leap_year :: #force_inline proc(yr: i64) -> bool {
@@ -2609,8 +2602,7 @@ handle_datetime_instance_invoke :: proc(
 		}
 
 		// Not matched — restore stack shouldn't happen since DateTime is a closed builtin struct
-		fmt.eprintfln("Unknown DateTime method: %s/1", method_name)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "Unknown DateTime method: %s/1", method_name)
 	}
 
 	return false, false

@@ -1,6 +1,5 @@
 package vm
 
-import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:os"
@@ -708,8 +707,7 @@ handle_io_get_member :: proc(vm: ^VM, receiver: types.Data, v: ^heap.Variant, me
 			push(vm, val)
 			return false
 		}
-		fmt.eprintfln("Unknown StdIn member '%s'", member)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "Unknown StdIn member '%s'", member)
 
 	case "IO#StdOut", "IO#StdErr":
 		if val, ok := eval_stdout_property(vm, v, member, allocator); ok {
@@ -717,8 +715,7 @@ handle_io_get_member :: proc(vm: ^VM, receiver: types.Data, v: ^heap.Variant, me
 			push(vm, val)
 			return false
 		}
-		fmt.eprintfln("Unknown %s member '%s'", variant_short_tag(v.tag), member)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "Unknown %s member '%s'", variant_short_tag(v.tag), member)
 
 	case "IO#Console":
 		if cval, ok_c := eval_console_property(vm, member); ok_c {
@@ -726,8 +723,7 @@ handle_io_get_member :: proc(vm: ^VM, receiver: types.Data, v: ^heap.Variant, me
 			push(vm, cval)
 			return false
 		}
-		fmt.eprintfln("Unknown Console member '%s'", member)
-		vm_fatal_exit(vm)
+		vm_fatal_error(vm, "Unknown Console member '%s'", member)
 	}
 	return false
 }
@@ -1036,8 +1032,7 @@ invoke_stdin_method :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown StdIn method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown StdIn method: %s/%d", method_name, arity)
 }
 
 invoke_stdout_method :: proc(
@@ -1285,8 +1280,7 @@ invoke_stdout_method :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown %s method: %s/%d", variant_short_tag(v.tag), method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s method: %s/%d", variant_short_tag(v.tag), method_name, arity)
 }
 
 handle_io_invoke_method :: proc(
@@ -1335,6 +1329,5 @@ handle_io_invoke_method :: proc(
 			return invoke_stdout_method(vm, &tmp_out, method_name, arity, args, allocator)
 		}
 	}
-	fmt.eprintfln("Unknown IO method '%s'/%d on %s", method_name, arity, v.tag)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown IO method '%s'/%d on %s", method_name, arity, v.tag)
 }

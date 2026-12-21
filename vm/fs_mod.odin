@@ -116,8 +116,7 @@ handle_path_or_fs_module_get_member :: proc(vm: ^VM, tag: string, member: string
 			return false
 		}
 	}
-	fmt.eprintfln("Unknown %s member '%s'", tag, member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown %s member '%s'", tag, member)
 }
 
 handle_path_module_invoke :: proc(
@@ -256,8 +255,7 @@ handle_path_module_invoke :: proc(
 		}
 	}
 
-	fmt.eprintfln("Unknown Path method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Path method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -826,8 +824,7 @@ handle_file_invoke_method :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown File method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown File method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -1250,6 +1247,5 @@ handle_fs_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Fs method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Fs method: %s/%d", method_name, arity)
 }

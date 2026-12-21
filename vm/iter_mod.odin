@@ -835,8 +835,7 @@ handle_iterator_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		push(vm, types.Data{kind = string, value = "Iterator"})
 		return false
 	}
-	fmt.eprintfln("Unknown Iterator member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Iterator member '%s'", member)
 }
 
 handle_iterator_module_invoke :: proc(
@@ -951,8 +950,7 @@ handle_iterator_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Iterator factory method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Iterator factory method: %s/%d", method_name, arity)
 }
 
 eval_iterator_property :: proc(
@@ -1120,8 +1118,7 @@ handle_iterator_invoke_method :: proc(
 	if handle_iterator_invoke_inner(vm, receiver, method_name, arity, args, allocator) {
 		return false
 	}
-	fmt.eprintfln("Unknown Iterator method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Iterator method: %s/%d", method_name, arity)
 }
 
 handle_iterator_invoke_inner :: proc(
@@ -1431,8 +1428,7 @@ handle_ordering_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		push(vm, types.Data{kind = string, value = "Ordering"})
 		return false
 	}
-	fmt.eprintfln("Unknown Ordering member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Ordering member '%s'", member)
 }
 
 handle_ordering_module_invoke :: proc(
@@ -1471,8 +1467,7 @@ handle_ordering_module_invoke :: proc(
 			return false
 		}
 	}
-	fmt.eprintfln("Unknown Ordering method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Ordering method: %s/%d", method_name, arity)
 }
 
 handle_ordering_instance_get_member :: proc(vm: ^VM, receiver: types.Data, member: string) -> bool {
@@ -1485,8 +1480,7 @@ handle_ordering_instance_get_member :: proc(vm: ^VM, receiver: types.Data, membe
 		push(vm, types.Data{kind = string, value = "Ordering"})
 		return false
 	}
-	fmt.eprintfln("Unknown Ordering instance member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Ordering instance member '%s'", member)
 }
 
 handle_ordering_instance_invoke :: proc(
@@ -1545,8 +1539,7 @@ handle_ordering_instance_invoke :: proc(
 			return false
 		}
 	}
-	fmt.eprintfln("Unknown Ordering instance method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Ordering instance method: %s/%d", method_name, arity)
 }
 
 // ============================================================================

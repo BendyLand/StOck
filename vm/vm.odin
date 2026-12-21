@@ -1,5 +1,6 @@
 package vm
 
+import "core:c/libc"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -146,6 +147,17 @@ dump_vm_profile :: proc(vm: ^VM, wall_ns: i64) {
 	}
 }
 
+@(private = "file")
+exec_comptime_protected :: #force_no_inline proc(vm: ^VM, allocator: mem.Allocator) {
+	jmp_env: libc.jmp_buf
+	prev_jmp := vm.comptime_jmp_buf
+	vm.comptime_jmp_buf = &jmp_env
+	defer vm.comptime_jmp_buf = prev_jmp
+	if libc.setjmp(&jmp_env) == 0 {
+		exec_vm_until(vm, 0, len(vm.program), allocator)
+	}
+}
+
 run_vm :: proc(vm: ^VM, allocator: mem.Allocator) {
 	t_run := time.tick_now()
 	init_vm_core(vm)
@@ -160,8 +172,14 @@ run_vm :: proc(vm: ^VM, allocator: mem.Allocator) {
 	vm.executed_steps = 0
 	vm.effective_step_limit = vm.comptime_step_limit if vm.comptime_step_limit > 0 else 2_000_000
 
-	exec_vm_until(vm, 0, len(vm.program), allocator)
-	dispatch_pending_vm_signals(vm, allocator)
+	if vm.comptime_mode {
+		exec_comptime_protected(vm, allocator)
+	} else {
+		exec_vm_until(vm, 0, len(vm.program), allocator)
+	}
+	if !vm.comptime_aborted {
+		dispatch_pending_vm_signals(vm, allocator)
+	}
 }
 
 // ============================================================================

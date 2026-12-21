@@ -596,8 +596,7 @@ handle_net_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		push(vm, types.Data{kind = string, value = "Net"})
 		return false
 	}
-	fmt.eprintfln("Unknown Net member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Net member '%s'", member)
 }
 
 handle_net_module_invoke :: proc(
@@ -810,8 +809,7 @@ handle_net_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Net method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Net method: %s/%d", method_name, arity)
 }
 
 eval_net_socket_property :: proc(
@@ -1108,8 +1106,7 @@ handle_net_socket_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown socket method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown socket method: %s/%d", method_name, arity)
 }
 
 // ============================================================================
@@ -1436,8 +1433,7 @@ handle_http_module_get_member :: proc(vm: ^VM, member: string) -> bool {
 		push(vm, types.Data{kind = string, value = "Http"})
 		return false
 	}
-	fmt.eprintfln("Unknown Http member '%s'", member)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Http member '%s'", member)
 }
 
 handle_http_module_invoke :: proc(
@@ -1528,8 +1524,7 @@ handle_http_module_invoke :: proc(
 		return false
 	}
 
-	fmt.eprintfln("Unknown Http method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown Http method: %s/%d", method_name, arity)
 }
 
 handle_http_response_invoke :: proc(
@@ -1575,6 +1570,5 @@ handle_http_response_invoke :: proc(
 		return false, true
 	}
 
-	fmt.eprintfln("Unknown HttpResponse method: %s/%d", method_name, arity)
-	vm_fatal_exit(vm)
+	vm_fatal_error(vm, "Unknown HttpResponse method: %s/%d", method_name, arity)
 }
