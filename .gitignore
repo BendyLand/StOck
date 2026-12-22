@@ -13,4 +13,5 @@ test_results
 dist
 plan.txt
 test
-DESIGN.md
+*.md
+!README.md

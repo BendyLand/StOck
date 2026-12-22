@@ -123,6 +123,9 @@ format_repl_inferred_type :: proc(
 	if t == nil do return "Any"
 	switch x in t^ {
 	case ast.StNamedType:
+		if x.Name == "$BranchAny" {
+			return "Any"
+		}
 		base := short_qkey_display(x.Name)
 		raw := x.Name
 		if strings.has_prefix(raw, "object$") {
