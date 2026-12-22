@@ -130,6 +130,9 @@ is_stub_printable_type :: proc(
 	if t == nil do return false
 	switch x in t^ {
 	case ast.StNamedType:
+		if x.Name == "$BranchAny" || strings.has_prefix(x.Name, "object$") || strings.has_prefix(x.Name, "enum$") {
+			return false
+		}
 		if strings.has_prefix(x.Name, "pkg$") {
 			if slash := strings.index_byte(x.Name, '/'); slash > 0 {
 				pid := x.Name[:slash]

@@ -267,3 +267,79 @@ println(ok)
 """,
 		"Type error in type ascription: expected 'Int', got 'String'"
 	)
+
+@test("type checker rejects mismatched match/if branch types against return and binding annotations")
+def testRejectsMismatchedMatchAndIfBranchTypes(): Unit =
+	val exe = resolveStockCompiler()
+	val tmpDir = assertOk(Fs.createTempDir("stock-neg-branch-types-"))
+	defer Fs.removeAll(tmpDir)
+
+	// Unwrapping Result arms (`ParsedArgs` and `String`) when `Result[ParsedArgs, String]` is declared
+	expectCompileFailure(
+		exe, tmpDir, "bad_match_unwrapped_result.st",
+		"""import std.cli.{Cli, CliSpec, ParsedArgs}
+
+def spec(): CliSpec =
+	Cli.spec("demo").positional("file", "Input file")
+
+def parseArgs(): Result[ParsedArgs, String] =
+	spec().parseSys() match
+		case Ok(args) => args
+		case Err(e) => e
+
+@main def run(): Unit =
+	println(parseArgs())
+""",
+		"Type error in return type of 'parseArgs': expected 'Result[ParsedArgs, String]', got 'ParsedArgs'"
+	)
+
+	// Match arm returning `println(...)` (`Unit`) when `CliAction` is declared
+	expectCompileFailure(
+		exe, tmpDir, "bad_match_println_unit_arm.st",
+		"""sealed trait CliAction
+case class RunFile(path: String) extends CliAction
+case object ShowHelp extends CliAction
+
+def parseCli(res: Result[String, String]): CliAction =
+	res match
+		case Ok("help") => ShowHelp
+		case Ok(path)   => RunFile(path)
+		case other      => println(other)
+
+@main def run(): Unit =
+	println(parseCli(Ok("help")))
+""",
+		"Type error in return type of 'parseCli': expected 'CliAction', got 'Unit'"
+	)
+
+	// Unannotated `def` with heterogeneous `match` arms passed to typed binding
+	expectCompileFailure(
+		exe, tmpDir, "bad_unannotated_heterogeneous_match.st",
+		"""import std.cli.{Cli, CliSpec, ParsedArgs}
+
+def spec(): CliSpec =
+	Cli.spec("demo").positional("file", "Input file")
+
+def parseArgs() =
+	spec().parseSys() match
+		case Ok(args) => args
+		case Err(e) => e
+
+@main def run(): Unit =
+	val r: Result[ParsedArgs, String] = parseArgs()
+	println(r)
+""",
+		"Type error in declaration of 'r': expected 'Result[ParsedArgs, String]', got 'ParsedArgs | String'"
+	)
+
+	// Generic container branches with disagreeing element types (`List[Int]` vs `List[String]`)
+	expectCompileFailure(
+		exe, tmpDir, "bad_if_generic_branch_mismatch.st",
+		"""def pickNums(flag: Boolean): List[Int] =
+	if flag then List(1, 2) else List("not", "ints")
+
+@main def run(): Unit =
+	println(pickNums(true))
+""",
+		"Type error in return type of 'pickNums': expected 'Int', got 'String'"
+	)

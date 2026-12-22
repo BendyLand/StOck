@@ -3408,3 +3408,112 @@ def testSubdirSamePackageVisibility(): Unit =
 	})
 	testing.expectf(t, ok_star && sum_star.tests_passed == 4 && sum_star.tests_failed == 0, "Expected 4/4 sibling package tests in .star mode, got %v", sum_star)
 }
+
+@(test)
+test_match_and_if_branch_type_unification_and_diverging_arms :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	// 1. Both bugs from `bugs.md` plus related branch/or-pattern/prelude/enum/singleton mismatches fail cleanly
+	expect_compile_diag_substr(
+		t, &h, "match-unwrapped-result",
+		`import std.cli.{Cli, CliSpec, ParsedArgs}
+def spec(): CliSpec = Cli.spec("demo").positional("file", "Input file")
+def parseArgs(): Result[ParsedArgs, String] =
+	spec().parseSys() match
+		case Ok(args) => args
+		case Err(e) => e
+`,
+		"Type error in return type of 'parseArgs': expected 'Result[ParsedArgs, String]', got 'ParsedArgs'",
+	)
+	expect_compile_diag_substr(
+		t, &h, "match-println-unit-arm",
+		`sealed trait CliAction
+case class RunFile(path: String) extends CliAction
+case object ShowHelp extends CliAction
+
+def parseCli(res: Result[String, String]): CliAction =
+	res match
+		case Ok("help") => ShowHelp
+		case Ok(path)   => RunFile(path)
+		case other      => println(other)
+`,
+		"Type error in return type of 'parseCli': expected 'CliAction', got 'Unit'",
+	)
+	expect_compile_diag_substr(
+		t, &h, "unannotated-match-union-mismatch",
+		`def choose(flag: Boolean) =
+	if flag then 42 else "oops"
+val n: Int = choose(true)
+`,
+		"Type error in declaration of 'n': expected 'Int', got 'Int | String'",
+	)
+	expect_compile_diag_substr(
+		t, &h, "or-pattern-heterogeneous-binding",
+		`def badOr(r: Result[Int, String]): Int =
+	r match
+		case Ok(x) | Err(x) => x
+`,
+		"Type error in return type of 'badOr': expected 'Int', got 'Int | String'",
+	)
+	expect_compile_diag_substr(
+		t, &h, "generic-wrapper-branch-mismatch",
+		`case class Box[T](item: T)
+def badBox(flag: Boolean): Box[Int] =
+	Box(if flag then 1 else "nope")
+`,
+		"Type error in return type of 'badBox': expected 'Box[Int]', got 'Box[Int | String]'",
+	)
+	expect_compile_diag_substr(
+		t, &h, "enum-unit-case-type-mismatch",
+		`enum Mode:
+	case Fast, Safe
+def badMode(): Int = Mode.Fast
+`,
+		"Type error in return type of 'badMode': expected 'Int', got 'Mode'",
+	)
+	expect_compile_diag_substr(
+		t, &h, "singleton-obj-type-mismatch",
+		`object EmptyMarker
+def badMarker(): Int = EmptyMarker
+`,
+		"Type error in return type of 'badMarker': expected 'Int', got 'EmptyMarker'",
+	)
+
+	// 2. Valid sealed-trait multi-subtype branches, common-trait LUB, diverging `Sys.exit` / `return` arms, and `Any` targets compile and execute cleanly
+	valid_src := `sealed trait CliAction:
+	def label: String
+
+case class RunFile(path: String) extends CliAction:
+	override def label: String = s"run:$path"
+
+case object ShowHelp extends CliAction:
+	override def label: String = "help"
+
+def parseCli(res: Result[String, String]): CliAction =
+	res match
+		case Ok("help") => ShowHelp
+		case Ok(path)   => RunFile(path)
+		case Err(msg)   =>
+			eprintln(msg)
+			Sys.exit(2)
+
+def parseWithEarlyReturn(opt: Option[String]): CliAction =
+	val chosen = opt match
+		case Some("help") => ShowHelp
+		case Some(p)      => RunFile(p)
+		case None         => return ShowHelp
+	chosen
+
+val inferredTraitVal = if true then RunFile("app.st") else ShowHelp
+val widenedAny: Any = if false then 123 else "fallback"
+
+println(parseCli(Ok("main.st")).label)
+println(parseWithEarlyReturn(None).label)
+println(inferredTraitVal.label)
+println(widenedAny)
+`
+	out := run_stock_snippet(t, &h, "valid_branch_types.st", valid_src, via_star = true)
+	expected_out := "run:main.st\nhelp\nrun:app.st\nfallback"
+	testing.expect_value(t, strings.trim_space(out), expected_out)
+}

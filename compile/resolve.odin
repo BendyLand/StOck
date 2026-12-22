@@ -448,6 +448,9 @@ infer_static_type_qkey :: proc(c: ^StCompiler, fs: ^FuncScope, explicit_t: ^ast.
 		resolved := resolve_type_alias(c, fs.pkg_id, fs.file_imports, explicit_t)
 		if resolved != nil {
 			if nt, is_nt := resolved^.(ast.StNamedType); is_nt {
+				if strings.has_prefix(nt.Name, "object$") {
+					if _, ok := c.objects[nt.Name[7:]]; ok do return nt.Name[7:]
+				}
 				if _, ok := c.classes[nt.Name]; ok do return nt.Name
 				if _, ok := c.enums[nt.Name]; ok do return nt.Name
 				if _, ok := c.traits[nt.Name]; ok do return nt.Name
