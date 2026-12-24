@@ -1,3 +1,6 @@
+grammar:
+	cc -shared -fPIC -O2   -I editors/tree-sitter-stock/src   editors/tree-sitter-stock/src/parser.c   editors/tree-sitter-stock/src/scanner.c   -o ~/.config/helix/runtime/grammars/stock.so
+
 crash:
 	odin build . -debug -out:stock
 	gdb ./stock
