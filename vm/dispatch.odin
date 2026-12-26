@@ -335,12 +335,12 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 		assert_msg(arity == 1, "List indexing expects 1 argument", vm, allocator)
 		idx := int(utils.to_int(pop(vm, allocator).value))
 		_ = pop(vm, allocator)
-		if idx < 0 || idx >= len(x) {
+		if idx < 0 || idx >= len(x.elems) {
 			emsg := fmt.aprintf("List index out of bounds: %d", idx, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
 			vm_fatal_error(vm, "%s", emsg)
 		}
-		push(vm, x[idx])
+		push(vm, x.elems[idx])
 		return false
 	case ^heap.Bytes:
 		if arity != 1 && comptime_abort(vm, "Bytes indexing expects 1 argument") do return false
@@ -762,7 +762,7 @@ handle_get_member :: proc(vm: ^VM, receiver: types.Data, member: string, allocat
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 				return false
 			}
-			if val, ok_s := invoke_seq_method(vm, x[:], .List, member, 0, nil, allocator); ok_s {
+			if val, ok_s := invoke_seq_method(vm, x.elems, .List, member, 0, nil, allocator, receiver, x); ok_s {
 				push(vm, val)
 				return false
 			}
@@ -1250,10 +1250,10 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 				return false
 			}
-			if jumped_h, ok_h := try_start_seq_hoc(vm, x[:], .List, method_name, arity, args, allocator); ok_h {
+			if jumped_h, ok_h := try_start_seq_hoc(vm, x.elems, .List, method_name, arity, args, allocator, receiver); ok_h {
 				return jumped_h
 			}
-			if res, ok_s := invoke_seq_method(vm, x[:], .List, method_name, arity, args, allocator); ok_s {
+			if res, ok_s := invoke_seq_method(vm, x.elems, .List, method_name, arity, args, allocator, receiver, x); ok_s {
 				push(vm, res)
 				return false
 			}
@@ -1436,13 +1436,30 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 	if rec.kind == i64 && arity == 1 && (method_name == "until" || method_name == "to") {
 		start_v := utils.to_int(rec.value)
 		end_v := utils.to_int(args[0].value)
-		limit := end_v + 1 if method_name == "to" else end_v
-		cnt := limit - start_v
-		if cnt < 0 do cnt = 0
-		lst := new(heap.List)
-		lst^ = make(heap.List, int(cnt))
+		cnt: i64 = 0
+		if method_name == "to" {
+			if end_v >= start_v {
+				cnt = (end_v - start_v) + 1
+			}
+		} else {
+			if end_v > start_v {
+				cnt = end_v - start_v
+			}
+		}
+		if vm.comptime_mode {
+			if cnt > i64(vm.effective_step_limit) {
+				_ = comptime_abort(vm, "comptime step limit exceeded")
+				return false
+			}
+			vm.executed_steps += int(cnt)
+			if vm.executed_steps > vm.effective_step_limit {
+				_ = comptime_abort(vm, "comptime step limit exceeded")
+				return false
+			}
+		}
+		lst := alloc_list_uninit(vm, int(cnt))
 		for idx in 0 ..< int(cnt) {
-			lst[idx] = types.data(start_v + i64(idx), nil)
+			lst.elems[idx] = types.data(start_v + i64(idx), nil)
 		}
 		id := alloc_heap_obj(vm, lst)
 		push(vm, types.data(types.ref(id), nil))

@@ -3517,3 +3517,73 @@ println(widenedAny)
 	expected_out := "run:main.st\nhelp\nrun:app.st\nfallback"
 	testing.expect_value(t, strings.trim_space(out), expected_out)
 }
+
+@(test)
+test_list_slice_views_branching_cons_and_posix_spawn :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	src := `@tailrec
+def walkSum(xs: List[Int], acc: Long = 0L): Long =
+	xs match
+		case Nil => acc
+		case h :: tl => walkSum(tl, acc + h)
+
+@main def run(): Unit =
+	// 1. Branching persistence across shared ListBacking headroom (prepend, append, and interior slice views)
+	val base = 2 :: 3 :: Nil
+	val branchA = 1 :: base
+	val branchB = 99 :: base
+	assert(base == List(2, 3))
+	assert(branchA == List(1, 2, 3))
+	assert(branchB == List(99, 2, 3))
+
+	val tailView = branchA.tail
+	val prepOnTail = 77 :: tailView
+	assert(tailView == List(2, 3))
+	assert(prepOnTail == List(77, 2, 3))
+	assert(branchA == List(1, 2, 3))
+
+	val appBase = List.empty[Int].appended(10).appended(20)
+	val appA = appBase.appended(30)
+	val appB = appBase.appended(99)
+	val initView = appA.init
+	val appOnInit = initView.appended(88)
+	assert(appBase == List(10, 20))
+	assert(appA == List(10, 20, 30))
+	assert(appB == List(10, 20, 99))
+	assert(initView == List(10, 20))
+	assert(appOnInit == List(10, 20, 88))
+
+	// 2. O(1) tail/slice views + GC churn across 5,000-element list
+	val big = (1 to 5000).toList
+	assert(walkSum(big) == 12502500L)
+	assert(walkSum(big.drop(1000).take(3000)) == (1001 to 4000).toList.foldLeft(0L)(_ + _))
+
+	// 3. Process.run via posix_spawn with cwd, custom env, stdin pipe, and missing binary
+	val tmp = Fs.createTempDir("stock-spawn-test-") match
+		case Ok(d) => d
+		case Err(e) =>
+			println(e.message)
+			""
+	defer Fs.removeAll(tmp)
+
+	val envMap = Some(Map("STOCK_SPAWN_KEY" -> "ok_42"))
+	val res = Process.run(List("sh", "-c", "printf '%s|%s|' \"$STOCK_SPAWN_KEY\" \"$(basename \"$(pwd)\")\"; cat"), cwd = tmp, env = envMap, stdin = "piped")
+	res match
+		case Ok(r) =>
+			assert(r.exitCode == 0)
+			assert(r.stdout.startsWith("ok_42|stock-spawn-test-"))
+			assert(r.stdout.endsWith("|piped"))
+		case Err(e) => assert(false)
+
+	val missing = Process.run(List(Path.join(tmp, "definitely_missing_bin")))
+	assert(missing.isErr)
+	println("ALL_OK")
+`
+	out := run_stock_snippet(t, &h, "perf_opts_regression.st", src, via_star = false)
+	testing.expect_value(t, strings.trim_space(out), "ALL_OK")
+
+	out_star := run_stock_snippet(t, &h, "perf_opts_regression_star.st", src, via_star = true)
+	testing.expect_value(t, strings.trim_space(out_star), "ALL_OK")
+}

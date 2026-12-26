@@ -13,7 +13,14 @@ import "../utils"
 // Unified Sequence Operations (`List`, `Array`, `ArrayBuffer`) & Stable Sort
 // ============================================================================
 
-handle_seq_property :: proc(vm: ^VM, elems: []types.Data, kind: SeqKind, member: string) -> (types.Data, bool) {
+handle_seq_property :: proc(
+	vm: ^VM,
+	elems: []types.Data,
+	kind: SeqKind,
+	member: string,
+	receiver: types.Data = {},
+	src_list: ^heap.List = nil,
+) -> (types.Data, bool) {
 	n := len(elems)
 	switch member {
 	case "length", "size":
@@ -39,6 +46,9 @@ handle_seq_property :: proc(vm: ^VM, elems: []types.Data, kind: SeqKind, member:
 			if comptime_abort(vm, "tail on empty sequence") do return types.Data{}, true
 			vm_fatal_error(vm, "tail on empty sequence")
 		}
+		if src_list != nil {
+			return list_slice_view(vm, src_list, 1, n), true
+		}
 		return wrap_seq_slice(vm, elems[1:], kind), true
 	case "reverse":
 		rev := make([]types.Data, n, context.temp_allocator)
@@ -47,6 +57,9 @@ handle_seq_property :: proc(vm: ^VM, elems: []types.Data, kind: SeqKind, member:
 		}
 		return wrap_seq_slice(vm, rev, kind), true
 	case "toList":
+		if src_list != nil && receiver.kind == types.ref {
+			return receiver, true
+		}
 		return make_list_from_slice(vm, elems), true
 	case "toArray":
 		return make_array_from_slice(vm, elems), true
@@ -58,6 +71,9 @@ handle_seq_property :: proc(vm: ^VM, elems: []types.Data, kind: SeqKind, member:
 		if n == 0 {
 			if comptime_abort(vm, "init on empty sequence") do return types.Data{}, true
 			vm_fatal_error(vm, "init on empty sequence")
+		}
+		if src_list != nil {
+			return list_slice_view(vm, src_list, 0, n - 1), true
 		}
 		return wrap_seq_slice(vm, elems[:n - 1], kind), true
 	}
@@ -72,15 +88,87 @@ invoke_seq_method :: proc(
 	arity: int,
 	args: []types.Data,
 	allocator: mem.Allocator,
+	receiver: types.Data = {},
+	src_list: ^heap.List = nil,
 ) -> (types.Data, bool) {
-	// Snapshot input slice on arena in case closure mutates or reallocates
-	elems := make([]types.Data, len(elems_in), allocator)
-	copy(elems, elems_in)
-
 	if arity == 0 {
-		if val, ok_p := handle_seq_property(vm, elems, kind, method_name); ok_p {
+		if val, ok_p := handle_seq_property(vm, elems_in, kind, method_name, receiver, src_list); ok_p {
 			return val, true
 		}
+	}
+	if arity == 1 {
+		switch method_name {
+		case "apply":
+			idx := int(utils.to_int(args[0].value))
+			if idx < 0 || idx >= len(elems_in) {
+				if comptime_abort(vm, "Sequence index out of bounds") do return types.Data{}, true
+				assert_msg(false, "Sequence index out of bounds", vm, allocator)
+			}
+			return elems_in[idx], true
+		case "take":
+			k := clamp(int(utils.to_int(args[0].value)), 0, len(elems_in))
+			if src_list != nil {
+				return list_slice_view(vm, src_list, 0, k), true
+			}
+			return wrap_seq_slice(vm, elems_in[:k], kind), true
+		case "drop":
+			k := clamp(int(utils.to_int(args[0].value)), 0, len(elems_in))
+			if src_list != nil {
+				return list_slice_view(vm, src_list, k, len(elems_in)), true
+			}
+			return wrap_seq_slice(vm, elems_in[k:], kind), true
+		case "takeRight":
+			n := clamp(int(utils.to_int(args[0].value)), 0, len(elems_in))
+			if src_list != nil {
+				return list_slice_view(vm, src_list, len(elems_in) - n, len(elems_in)), true
+			}
+			return wrap_seq_slice(vm, elems_in[len(elems_in) - n:], kind), true
+		case "dropRight":
+			n := clamp(int(utils.to_int(args[0].value)), 0, len(elems_in))
+			if src_list != nil {
+				return list_slice_view(vm, src_list, 0, len(elems_in) - n), true
+			}
+			return wrap_seq_slice(vm, elems_in[:len(elems_in) - n], kind), true
+		case "appended":
+			if src_list != nil {
+				return list_appended_data(vm, src_list, args[0]), true
+			}
+			out := make([]types.Data, len(elems_in) + 1, allocator)
+			copy(out, elems_in)
+			out[len(elems_in)] = args[0]
+			return wrap_seq_slice(vm, out, kind), true
+		case "prepended":
+			if src_list != nil {
+				return list_cons_data(vm, args[0], src_list), true
+			}
+			out := make([]types.Data, len(elems_in) + 1, allocator)
+			out[0] = args[0]
+			copy(out[1:], elems_in)
+			return wrap_seq_slice(vm, out, kind), true
+		}
+	}
+	if arity == 2 && method_name == "slice" {
+		from_i := clamp(int(utils.to_int(args[0].value)), 0, len(elems_in))
+		until_i := clamp(int(utils.to_int(args[1].value)), from_i, len(elems_in))
+		if src_list != nil {
+			return list_slice_view(vm, src_list, from_i, until_i), true
+		}
+		return wrap_seq_slice(vm, elems_in[from_i:until_i], kind), true
+	}
+
+	// Immutable List backing cannot be mutated by user callbacks; only snapshot mutable sequences.
+	elems := elems_in
+	if src_list == nil && len(elems_in) > 0 {
+		elems = make([]types.Data, len(elems_in), allocator)
+		copy(elems, elems_in)
+	}
+	seq_rm := gc_mark_root_point(vm)
+	defer gc_restore_roots(vm, seq_rm)
+	if src_list != nil {
+		gc_push_root(vm, receiver)
+	}
+
+	if arity == 0 {
 		if method_name == "mkString" {
 			b := strings.builder_make(allocator)
 			for el in elems {
@@ -91,13 +179,6 @@ invoke_seq_method :: proc(
 	}
 	if arity == 1 {
 		switch method_name {
-		case "apply":
-			idx := int(utils.to_int(args[0].value))
-			if idx < 0 || idx >= len(elems) {
-				if comptime_abort(vm, "Sequence index out of bounds") do return types.Data{}, true
-				assert_msg(false, "Sequence index out of bounds", vm, allocator)
-			}
-			return elems[idx], true
 		case "contains":
 			for el in elems {
 				if data_equals(vm, el, args[0]) {
@@ -115,26 +196,6 @@ invoke_seq_method :: proc(
 				fmt.sbprint(&b, format_data(vm, el, allocator))
 			}
 			return types.Data{kind = string, value = strings.to_string(b)}, true
-		case "take":
-			k := int(utils.to_int(args[0].value))
-			if k < 0 do k = 0
-			if k > len(elems) do k = len(elems)
-			return wrap_seq_slice(vm, elems[:k], kind), true
-		case "drop":
-			k := int(utils.to_int(args[0].value))
-			if k < 0 do k = 0
-			if k > len(elems) do k = len(elems)
-			return wrap_seq_slice(vm, elems[k:], kind), true
-		case "appended":
-			out := make([]types.Data, len(elems) + 1, allocator)
-			copy(out, elems)
-			out[len(elems)] = args[0]
-			return wrap_seq_slice(vm, out, kind), true
-		case "prepended":
-			out := make([]types.Data, len(elems) + 1, allocator)
-			out[0] = args[0]
-			copy(out[1:], elems)
-			return wrap_seq_slice(vm, out, kind), true
 		case "map":
 			rm := gc_mark_root_point(vm)
 			defer gc_restore_roots(vm, rm)
@@ -166,7 +227,7 @@ invoke_seq_method :: proc(
 					if sobj, ex := heap_lookup(vm, i64(sub_val.value.(types.ref))); ex {
 						#partial switch sx in sobj {
 						case ^heap.List:
-							for item in sx {
+							for item in sx.elems {
 								append(&out, item)
 								gc_push_root(vm, item)
 							}
@@ -303,7 +364,7 @@ invoke_seq_method :: proc(
 			return acc, true
 		}
 	}
-	return invoke_extra_seq_method(vm, elems, kind, method_name, arity, args, allocator)
+	return invoke_extra_seq_method(vm, elems, kind, method_name, arity, args, allocator, src_list)
 }
 
 invoke_extra_seq_method :: proc(
@@ -314,6 +375,7 @@ invoke_extra_seq_method :: proc(
 	arity: int,
 	args: []types.Data,
 	allocator: mem.Allocator,
+	src_list: ^heap.List = nil,
 ) -> (types.Data, bool) {
 	if arity == 0 {
 		switch method_name {
@@ -360,7 +422,7 @@ invoke_extra_seq_method :: proc(
 					if sobj, ex := heap_lookup(vm, i64(el.value.(types.ref))); ex {
 						#partial switch sx in sobj {
 						case ^heap.List:
-							for item in sx do append(&out, item)
+							for item in sx.elems do append(&out, item)
 						case ^heap.Array:
 							for item in sx do append(&out, item)
 						case ^heap.ArrayBuffer:
@@ -458,6 +520,9 @@ invoke_extra_seq_method :: proc(
 				if !ok_c do return types.Data{}, false
 				if !utils.to_bool(keep.value) {
 					drop_idx = idx
+					if src_list != nil {
+						return list_slice_view(vm, src_list, drop_idx, len(elems)), true
+					}
 					return wrap_seq_slice(vm, elems[drop_idx:], kind), true
 				}
 			}
@@ -552,21 +617,7 @@ invoke_extra_seq_method :: proc(
 			perm := stable_sort_indices(&ctx)
 			if ctx.failed do return types.Data{}, false
 			return wrap_seq_slice(vm, permute_elems(elems, perm, allocator), kind), true
-		case "takeRight":
-			n := clamp(int(utils.to_int(args[0].value)), 0, len(elems))
-			return wrap_seq_slice(vm, elems[len(elems) - n:], kind), true
-		case "dropRight":
-			n := clamp(int(utils.to_int(args[0].value)), 0, len(elems))
-			return wrap_seq_slice(vm, elems[:len(elems) - n], kind), true
 		}
-	}
-
-	if arity == 2 && method_name == "slice" {
-		from_i := max(0, int(utils.to_int(args[0].value)))
-		until_i := min(len(elems), int(utils.to_int(args[1].value)))
-		if until_i < from_i do until_i = from_i
-		if from_i > len(elems) do from_i = len(elems)
-		return wrap_seq_slice(vm, elems[from_i:until_i], kind), true
 	}
 
 	if arity == 3 && method_name == "mkString" {

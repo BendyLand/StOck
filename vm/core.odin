@@ -21,6 +21,7 @@ import "../utils"
 STACK_LIMIT :: 4096
 VariantObj :: heap.Variant
 StructObj :: heap.Struct
+ListObj :: heap.List
 
 // Synthesized superinstruction opcodes (values >= 128; 0..81 mirror `ops.OpCode`).
 SUPER_STORE_LOCAL_MARK            :: u8(128)
@@ -100,6 +101,7 @@ HocState :: struct {
 	closure:     ^heap.Closure,
 	closure_ref: i64,
 	param_arity: int,
+	src_ref:     types.Data,
 	elems:       []types.Data,
 	out_slice:   []types.Data,
 	out_dyn:     [dynamic]types.Data,
@@ -208,6 +210,7 @@ VM :: struct {
 	pinned_refs:           [dynamic]i64,
 	variant_pool:          [dynamic]^VariantObj,
 	struct_pool:           [dynamic]^StructObj,
+	list_pool:             [dynamic]^ListObj,
 	gc_marked:             [dynamic]bool,
 	gc_worklist:           [dynamic]i64,
 	decoded:               []DecodedInst,
@@ -280,6 +283,29 @@ push :: #force_inline proc(vm: ^VM, val: types.Data) {
 		vm.stack[vm.sp] = val
 	}
 	vm.sp += 1
+}
+
+alloc_list_raw :: #force_inline proc(vm: ^VM) -> ^heap.List {
+	if n := len(vm.list_pool); n > 0 {
+		l := builtin.pop(&vm.list_pool)
+		l^ = {}
+		return l
+	}
+	return new(heap.List)
+}
+
+alloc_list_uninit :: #force_inline proc(vm: ^VM, count: int) -> ^heap.List {
+	l := alloc_list_raw(vm)
+	if count > 0 {
+		b := new(heap.ListBacking)
+		b.rc = 1
+		b.front_used = 0
+		b.back_used = count
+		b.buf = make([]types.Data, count)
+		l.backing = b
+		l.elems = b.buf
+	}
+	return l
 }
 
 alloc_struct_raw :: #force_inline proc(vm: ^VM, type_name: string) -> ^heap.Struct {

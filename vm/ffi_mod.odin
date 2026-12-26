@@ -868,7 +868,7 @@ parse_param_types_list :: proc(vm: ^VM, list_data: types.Data, allocator: mem.Al
 	elems: []types.Data
 	#partial switch x in obj {
 	case ^heap.List:
-		elems = x[:]
+		elems = x.elems
 	case ^heap.Array:
 		elems = x[:]
 	case ^heap.ArrayBuffer:
@@ -892,7 +892,7 @@ extract_seq_args :: proc(vm: ^VM, seq_data: types.Data) -> ([]types.Data, bool) 
 	if seq_data.kind != types.ref do return nil, false
 	obj := heap_at(vm, i64(seq_data.value.(types.ref)))
 	#partial switch x in obj {
-	case ^heap.List:        return x[:], true
+	case ^heap.List:        return x.elems, true
 	case ^heap.Array:       return x[:], true
 	case ^heap.ArrayBuffer: return x.elems[:], true
 	}

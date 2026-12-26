@@ -94,13 +94,12 @@ materialize_const_rec :: proc(
 		return res
 
 	case .List:
-		lst := new(heap.List)
-		lst^ = make(heap.List, len(e.elems))
+		lst := alloc_list_uninit(vm, len(e.elems))
 		id := alloc_heap_obj(vm, lst)
 		res := types.data(types.ref(id), nil)
 		materialized[const_idx] = res
 		for child_idx, i in e.elems {
-			lst[i] = materialize_const_rec(vm, child_idx, materialized, allocator)
+			lst.elems[i] = materialize_const_rec(vm, child_idx, materialized, allocator)
 		}
 		return res
 
@@ -277,8 +276,8 @@ serialize_value_rec :: proc(
 		return my_idx, true
 
 	case ^heap.List:
-		elems := make([]int, len(x), arena)
-		for item, i in x {
+		elems := make([]int, len(x.elems), arena)
+		for item, i in x.elems {
 			cidx, ok := serialize_value_rec(vm, item, pc_to_label, pool, visited, arena)
 			if !ok do return -1, false
 			elems[i] = cidx

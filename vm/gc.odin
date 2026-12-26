@@ -18,7 +18,7 @@ free_heap_object :: proc(obj: heap.Object) {
 		delete(x^)
 		free(x)
 	case ^heap.List:
-		delete(x^)
+		heap.release_list_backing(x)
 		free(x)
 	case ^heap.Bytes:
 		delete(x^)
@@ -219,6 +219,7 @@ collect_garbage :: proc(vm: ^VM) {
 		if hs.closure_ref > 0 {
 			mark_heap_id(vm, hs.closure_ref, marked, &vm.gc_worklist)
 		}
+		mark_data(vm, hs.src_ref, marked, &vm.gc_worklist)
 		mark_data(vm, hs.acc, marked, &vm.gc_worklist)
 		for el in hs.elems {
 			mark_data(vm, el, marked, &vm.gc_worklist)
@@ -264,7 +265,7 @@ collect_garbage :: proc(vm: ^VM) {
 				mark_data(vm, el, marked, &vm.gc_worklist)
 			}
 		case ^heap.List:
-			for el in x {
+			for el in x.elems {
 				mark_data(vm, el, marked, &vm.gc_worklist)
 			}
 		case ^heap.Bytes:
@@ -361,6 +362,10 @@ collect_garbage :: proc(vm: ^VM) {
 				st.has_refs = false
 				st.count = 0
 				append(&vm.struct_pool, st)
+			} else if lst, is_l := obj.(^heap.List); is_l {
+				heap.release_list_backing(lst)
+				lst^ = {}
+				append(&vm.list_pool, lst)
 			} else {
 				free_heap_object(obj)
 			}

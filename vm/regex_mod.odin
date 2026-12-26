@@ -166,11 +166,10 @@ alloc_regex_match_from_pos :: #force_inline proc(
 		matched = s[pos[0][0]:pos[0][1]]
 	}
 	sub_count := max(0, len(pos) - 1)
-	lst := new(heap.List)
-	lst^ = make(heap.List, sub_count)
+	lst := alloc_list_uninit(vm, sub_count)
 	for i in 0 ..< sub_count {
 		p := pos[i + 1]
-		lst[i] = types.Data{kind = string, value = s[p[0]:p[1]] if p[0] >= 0 && p[1] >= p[0] else ""}
+		lst.elems[i] = types.Data{kind = string, value = s[p[0]:p[1]] if p[0] >= 0 && p[1] >= p[0] else ""}
 	}
 	grp_id := alloc_heap_obj(vm, lst)
 
@@ -203,10 +202,9 @@ alloc_regex_match_struct :: proc(
 	}
 
 	sub_count := max(0, len(cap_res.groups) - 1)
-	lst := new(heap.List)
-	lst^ = make(heap.List, sub_count)
+	lst := alloc_list_uninit(vm, sub_count)
 	for i in 0 ..< sub_count {
-		lst[i] = types.Data{kind = string, value = cap_res.groups[i + 1]}
+		lst.elems[i] = types.Data{kind = string, value = cap_res.groups[i + 1]}
 	}
 	grp_id := alloc_heap_obj(vm, lst)
 

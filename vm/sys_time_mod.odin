@@ -253,10 +253,17 @@ extract_optional_cwd :: proc(vm: ^VM, d: types.Data) -> string {
 }
 
 build_merged_process_env :: proc(vm: ^VM, env_arg: types.Data, allocator: mem.Allocator) -> []string {
-	if env_arg.kind != types.ref {
+	target := env_arg
+	if is_opt, is_some, payload := inspect_option_data(vm, env_arg); is_opt {
+		if !is_some {
+			return nil
+		}
+		target = payload
+	}
+	if target.kind != types.ref {
 		return nil
 	}
-	m, is_m := heap_at(vm, i64(env_arg.value.(types.ref))).(^heap.Map)
+	m, is_m := heap_at(vm, i64(target.value.(types.ref))).(^heap.Map)
 	if !is_m || m.live_count == 0 {
 		return nil
 	}
@@ -312,136 +319,7 @@ exec_process_with_stdin :: proc(
 	stdin_bytes: []u8,
 	allocator: mem.Allocator,
 ) -> (state: os.Process_State, stdout: []u8, stderr: []u8, err: os.Error) {
-	if len(stdin_bytes) == 0 {
-		return os.process_exec(desc, allocator)
-	}
-
-	stdin_r, stdin_w := os.pipe() or_return
-	stdout_r, stdout_w := os.pipe() or_return
-	defer os.close(stdout_r)
-	stderr_r, stderr_w := os.pipe() or_return
-	defer os.close(stderr_r)
-
-	proc_handle: os.Process
-	{
-		defer os.close(stdin_r)
-		defer os.close(stdout_w)
-		defer os.close(stderr_w)
-		d := desc
-		d.stdin = stdin_r
-		d.stdout = stdout_w
-		d.stderr = stderr_w
-		proc_handle, err = os.process_start(d)
-		if err != nil {
-			_ = os.close(stdin_w)
-			return {}, nil, nil, err
-		}
-	}
-
-	// Write stdin in chunks while draining all ready stdout/stderr pipe bytes to avoid >64 KiB deadlock
-	stdout_b := make([dynamic]u8, 0, allocator)
-	stderr_b := make([dynamic]u8, 0, allocator)
-	in_off := 0
-	stdin_closed := false
-	stdout_done := false
-	stderr_done := false
-	buf: [8192]u8
-
-	for !stdin_closed || !stdout_done || !stderr_done {
-		did_io := false
-
-		// Drain all currently available stdout bytes first so child never blocks writing stdout
-		for !stdout_done {
-			has_d, perr := os.pipe_has_data(stdout_r)
-			if has_d || perr == .Broken_Pipe {
-				n, rerr := os.read(stdout_r, buf[:])
-				if n > 0 {
-					append(&stdout_b, ..buf[:n])
-					did_io = true
-				}
-				if rerr == .EOF || rerr == .Broken_Pipe || (perr == .Broken_Pipe && n == 0) {
-					stdout_done = true
-					break
-				} else if rerr != nil {
-					err = rerr
-					break
-				}
-				if !has_d {
-					break
-				}
-			} else if perr != nil {
-				stdout_done = true
-				break
-			} else {
-				break
-			}
-		}
-		if err != nil do break
-
-		// Drain all currently available stderr bytes
-		for !stderr_done {
-			has_d, perr := os.pipe_has_data(stderr_r)
-			if has_d || perr == .Broken_Pipe {
-				n, rerr := os.read(stderr_r, buf[:])
-				if n > 0 {
-					append(&stderr_b, ..buf[:n])
-					did_io = true
-				}
-				if rerr == .EOF || rerr == .Broken_Pipe || (perr == .Broken_Pipe && n == 0) {
-					stderr_done = true
-					break
-				} else if rerr != nil {
-					err = rerr
-					break
-				}
-				if !has_d {
-					break
-				}
-			} else if perr != nil {
-				stderr_done = true
-				break
-			} else {
-				break
-			}
-		}
-		if err != nil do break
-
-		if !stdin_closed {
-			chunk_end := min(len(stdin_bytes), in_off + 4096)
-			if in_off < chunk_end {
-				nw, werr := os.write(stdin_w, stdin_bytes[in_off:chunk_end])
-				if nw > 0 {
-					in_off += nw
-					did_io = true
-				}
-				if werr != nil || in_off >= len(stdin_bytes) {
-					_ = os.close(stdin_w)
-					stdin_closed = true
-				}
-			} else {
-				_ = os.close(stdin_w)
-				stdin_closed = true
-			}
-		} else if !did_io && (!stdout_done || !stderr_done) {
-			time.sleep(50 * time.Microsecond)
-		}
-	}
-
-	if !stdin_closed {
-		_ = os.close(stdin_w)
-	}
-
-	if err != nil {
-		st, _ := os.process_wait(proc_handle, 0)
-		if !st.exited {
-			_ = os.process_kill(proc_handle)
-			_, _ = os.process_wait(proc_handle)
-		}
-		return {}, nil, nil, err
-	}
-
-	state, err = os.process_wait(proc_handle)
-	return state, stdout_b[:], stderr_b[:], err
+	return os_process_exec(desc, stdin_bytes, allocator)
 }
 
 @(private = "file")
@@ -650,7 +528,7 @@ handle_process_module_invoke :: proc(
 			working_dir = cwd,
 			command     = shell_cmd,
 		}
-		st, out_b, err_b, perr := os.process_exec(desc, allocator)
+		st, out_b, err_b, perr := os_process_exec(desc, nil, allocator)
 		if perr != nil {
 			push(vm, alloc_err_variant(vm, os_err_to_io_error(vm, perr, cmd_str, allocator)))
 			return false
@@ -740,7 +618,7 @@ handle_process_module_invoke :: proc(
 			stdout      = stdout_w,
 			stderr      = stderr_w,
 		}
-		proc_h, serr := os.process_start(desc)
+		proc_h, serr := os_process_start(desc)
 		_ = os.close(stdin_r)
 		_ = os.close(stdout_w)
 		_ = os.close(stderr_w)

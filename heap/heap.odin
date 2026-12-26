@@ -8,7 +8,32 @@ import "../types"
 
 Bytes :: distinct [dynamic]u8
 Array :: distinct [dynamic]types.Data
-List :: distinct [dynamic]types.Data
+
+ListBacking :: struct {
+	rc:         int,
+	front_used: int,
+	back_used:  int,
+	buf:        []types.Data,
+}
+
+List :: struct {
+	backing: ^ListBacking,
+	elems:   []types.Data,
+}
+
+release_list_backing :: #force_inline proc(lst: ^List) {
+	if lst == nil || lst.backing == nil {
+		return
+	}
+	b := lst.backing
+	lst.backing = nil
+	lst.elems = nil
+	b.rc -= 1
+	if b.rc <= 0 {
+		delete(b.buf)
+		free(b)
+	}
+}
 
 ArrayBuffer :: struct {
 	elems: [dynamic]types.Data,

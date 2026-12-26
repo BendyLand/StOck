@@ -196,8 +196,8 @@ marshal_shared_node_rec :: proc(
 
 	switch x in obj {
 	case ^heap.List:
-		ch := make([]int, len(x), alloc)
-		for el, i in x {
+		ch := make([]int, len(x.elems), alloc)
+		for el, i in x.elems {
 			cidx, cerr, cok := marshal_shared_node_rec(vm, el, g, visited, allow_unshareable_skip)
 			if !cok do return -1, cerr, false
 			ch[i] = cidx
@@ -429,13 +429,12 @@ materialize_shared_node_rec :: proc(
 		return alloc_err_variant(vm, inner)
 
 	case .List:
-		lst := new(heap.List)
-		lst^ = make(heap.List, len(n.children))
+		lst := alloc_list_uninit(vm, len(n.children))
 		id := alloc_heap_obj(vm, lst)
 		res := types.data(types.ref(id), nil)
 		cache[idx] = res
 		for cidx, i in n.children {
-			lst[i] = materialize_shared_node_rec(vm, g, cidx, cache, dst_alloc)
+			lst.elems[i] = materialize_shared_node_rec(vm, g, cidx, cache, dst_alloc)
 		}
 		return res
 

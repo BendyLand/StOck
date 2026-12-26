@@ -3,6 +3,7 @@ package vm
 import "core:c/libc"
 import "core:fmt"
 import "core:mem"
+import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -41,6 +42,7 @@ init_vm_core :: proc(vm: ^VM) {
 	vm.pinned_refs = make([dynamic]i64, 0, 16)
 	vm.variant_pool = make([dynamic]^heap.Variant, 0, 64)
 	vm.struct_pool = make([dynamic]^heap.Struct, 0, 64)
+	vm.list_pool = make([dynamic]^heap.List, 0, 64)
 	if len(vm.const_pool) > 0 {
 		vm.const_cache = make([]types.Data, len(vm.const_pool))
 		vm.const_cached = make([]bool, len(vm.const_pool))
@@ -93,6 +95,10 @@ destroy_vm_state :: proc(vm: ^VM) {
 		free(s)
 	}
 	delete(vm.struct_pool)
+	for l in vm.list_pool {
+		free(l)
+	}
+	delete(vm.list_pool)
 	delete(vm.heap.slots)
 	delete(vm.heap.free_ids)
 	delete(vm.temp_roots)
@@ -111,6 +117,7 @@ destroy_vm_state :: proc(vm: ^VM) {
 	vm.gc_worklist = {}
 	vm.variant_pool = {}
 	vm.struct_pool = {}
+	vm.list_pool = {}
 	vm.symbols = {}
 	vm.heap.slots = {}
 	vm.heap.free_ids = {}
@@ -238,6 +245,10 @@ run_single_discovered_test :: proc(
 ) -> TestCaseOutcome {
 	t0 := time.tick_now()
 
+	test_arena := utils.make_arena()
+	test_alloc := virtual.arena_allocator(test_arena)
+	defer utils.destroy_arena(test_arena)
+
 	state := VM {
 		program               = bytecode,
 		methods               = methods,
@@ -258,7 +269,7 @@ run_single_discovered_test :: proc(
 	// 1. Run module/object/top-level initialization, stopping before `@main` if present
 	stop_init_pc, has_entry_main := methods["__entry_main"]
 	init_end := stop_init_pc if has_entry_main else len(state.program)
-	exec_vm_until(&state, 0, init_end, alloc)
+	exec_vm_until(&state, 0, init_end, test_alloc)
 
 	if state.test_failed {
 		flush_all_vm_outputs(&state)
@@ -277,8 +288,8 @@ run_single_discovered_test :: proc(
 	sentinel_pc := len(state.program)
 	push_call_frame(&state, sentinel_pc)
 	state.pc = tc.pc
-	exec_vm_until(&state, target_depth, sentinel_pc, alloc)
-	dispatch_pending_vm_signals(&state, alloc)
+	exec_vm_until(&state, target_depth, sentinel_pc, test_alloc)
+	dispatch_pending_vm_signals(&state, test_alloc)
 
 	if len(state.frames) > target_depth {
 		state.locals_top = state.frames[target_depth].locals_base
@@ -290,10 +301,11 @@ run_single_discovered_test :: proc(
 	flush_all_vm_outputs(&state)
 
 	elapsed := i64(time.duration_nanoseconds(time.tick_since(t0)))
+	fail_out := strings.clone(state.test_failure_msg, alloc) if len(state.test_failure_msg) > 0 else ""
 	return TestCaseOutcome {
 		name         = tc.name,
 		passed       = !state.test_failed,
-		failure_msg  = state.test_failure_msg,
+		failure_msg  = fail_out,
 		captured_out = strings.clone(string(state.captured_stdout[:]), alloc),
 		elapsed_ns   = elapsed,
 	}

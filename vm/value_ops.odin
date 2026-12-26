@@ -101,7 +101,7 @@ hash_data_visited :: proc(vm: ^VM, d: types.Data, active: ^RefVisitNode) -> u64 
 			return mix_u64(fnv1a_bytes(x[:]) ~ 0x44)
 		case ^heap.List:
 			h: u64 = 0x5555555555555555
-			for el in x {
+			for el in x.elems {
 				h = mix_u64(h ~ hash_data_visited(vm, el, &visit_node))
 			}
 			return h
@@ -455,11 +455,11 @@ data_equals_visited :: proc(vm: ^VM, lhs, rhs: types.Data, active: ^RefPairVisit
 		la, is_la := obj_a.(^heap.List)
 		lb, is_lb := obj_b.(^heap.List)
 		if is_la && is_lb {
-			if len(la) != len(lb) {
+			if len(la.elems) != len(lb.elems) {
 				return false
 			}
-			for i in 0 ..< len(la) {
-				if !data_equals_visited(vm, la[i], lb[i], &pair_node) {
+			for i in 0 ..< len(la.elems) {
+				if !data_equals_visited(vm, la.elems[i], lb.elems[i], &pair_node) {
 					return false
 				}
 			}
@@ -809,11 +809,11 @@ format_data_into_visited :: proc(vm: ^VM, b: ^strings.Builder, val: types.Data, 
 			return
 		case ^heap.List:
 			fmt.sbprint(b, "List(")
-			for i in 0 ..< len(x) {
+			for i in 0 ..< len(x.elems) {
 				if i > 0 {
 					fmt.sbprint(b, ", ")
 				}
-				format_data_into_visited(vm, b, x[i], allocator, &visit_node)
+				format_data_into_visited(vm, b, x.elems[i], allocator, &visit_node)
 			}
 			fmt.sbprint(b, ")")
 			return

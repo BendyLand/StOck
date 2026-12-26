@@ -87,6 +87,7 @@ try_start_seq_hoc :: proc(
 	arity: int,
 	args: []types.Data,
 	allocator: mem.Allocator,
+	src_ref: types.Data = {},
 ) -> (jumped: bool, handled: bool) {
 	n := len(elems_in)
 
@@ -153,8 +154,11 @@ try_start_seq_hoc :: proc(
 		cl, cl_ref := resolve_hoc_callable(vm, args[0], allocator)
 		par := get_closure_arity_cached(vm, cl)
 
-		elems := make([]types.Data, n, allocator)
-		copy(elems, elems_in)
+		elems := elems_in
+		if kind != .List || src_ref.kind != types.ref {
+			elems = make([]types.Data, n, allocator)
+			copy(elems, elems_in)
+		}
 
 		caller_next_pc := vm.pc + 1
 		hs := HocState{
@@ -165,6 +169,7 @@ try_start_seq_hoc :: proc(
 			closure     = cl,
 			closure_ref = cl_ref,
 			param_arity = par,
+			src_ref     = src_ref,
 			elems       = elems,
 			idx         = 0,
 		}
@@ -205,8 +210,11 @@ try_start_seq_hoc :: proc(
 		if !check_hoc_depth(vm, allocator) {
 			return true, true
 		}
-		elems := make([]types.Data, n, allocator)
-		copy(elems, elems_in)
+		elems := elems_in
+		if kind != .List || src_ref.kind != types.ref {
+			elems = make([]types.Data, n, allocator)
+			copy(elems, elems_in)
+		}
 
 		is_right := method_name == "foldRight"
 		caller_next_pc := vm.pc + 1
@@ -218,6 +226,7 @@ try_start_seq_hoc :: proc(
 			caller_pc   = caller_next_pc,
 			closure     = cl,
 			closure_ref = cl_ref,
+			src_ref     = src_ref,
 			elems       = elems,
 			acc         = args[0],
 			idx         = start_idx,
@@ -341,7 +350,7 @@ step_hoc_continuation :: proc(vm: ^VM, hoc_idx: int, allocator: mem.Allocator) {
 			if sobj, ex := heap_lookup(vm, i64(ret_val.value.(types.ref))); ex {
 				#partial switch sx in sobj {
 				case ^heap.List:
-					append(&st.out_dyn, ..sx[:])
+					append(&st.out_dyn, ..sx.elems)
 				case ^heap.Array:
 					append(&st.out_dyn, ..sx[:])
 				case ^heap.ArrayBuffer:

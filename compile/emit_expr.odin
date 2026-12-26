@@ -294,6 +294,13 @@ emit_st_block :: proc(c: ^StCompiler, fs: ^FuncScope, stmts: []ast.StStmt, disca
 }
 
 emit_range_as_list :: proc(c: ^StCompiler, fs: ^FuncScope, r: ast.StRange) {
+	if r.Step == nil {
+		emit_st_expr(c, fs, r.Start)
+		emit_st_expr(c, fs, r.End)
+		st_emit(c, .InvokeMethod, types.data("to:1" if r.Inclusive else "until:1", c.arena))
+		return
+	}
+
 	cur_slot := alloc_slot(fs)
 	end_slot := alloc_slot(fs)
 	step_slot := alloc_slot(fs)

@@ -262,11 +262,172 @@ extract_tuple2 :: proc(vm: ^VM, d: types.Data, allocator: mem.Allocator) -> (typ
 	return v.fields[0], v.fields[1]
 }
 
+list_offset_in_backing :: #force_inline proc(lst: ^heap.List) -> int {
+	return int((uintptr(raw_data(lst.elems)) - uintptr(raw_data(lst.backing.buf))) / size_of(types.Data))
+}
+
+list_slice_view :: #force_inline proc(vm: ^VM, src: ^heap.List, lo_in: int, hi_in: int) -> types.Data {
+	n := len(src.elems)
+	lo := clamp(lo_in, 0, n)
+	hi := clamp(hi_in, lo, n)
+	l := alloc_list_raw(vm)
+	if hi > lo && src.backing != nil {
+		src.backing.rc += 1
+		l.backing = src.backing
+		l.elems = src.elems[lo:hi]
+	}
+	id := alloc_heap_obj(vm, l)
+	return types.data(types.ref(id), nil)
+}
+
+list_cons_data :: proc(vm: ^VM, head: types.Data, tail: ^heap.List) -> types.Data {
+	tail_len := len(tail.elems)
+	if tail_len == 0 {
+		cap_n := 8
+		b := new(heap.ListBacking)
+		b.rc = 1
+		b.buf = make([]types.Data, cap_n)
+		b.front_used = cap_n - 1
+		b.back_used = cap_n
+		b.buf[cap_n - 1] = head
+		l := alloc_list_raw(vm)
+		l.backing = b
+		l.elems = b.buf[cap_n - 1 : cap_n]
+		id := alloc_heap_obj(vm, l)
+		return types.data(types.ref(id), nil)
+	}
+	if b := tail.backing; b != nil {
+		lo := list_offset_in_backing(tail)
+		if lo > 0 && lo == b.front_used {
+			new_lo := lo - 1
+			hi := lo + tail_len
+			b.front_used = new_lo
+			b.buf[new_lo] = head
+			b.rc += 1
+			l := alloc_list_raw(vm)
+			l.backing = b
+			l.elems = b.buf[new_lo:hi]
+			id := alloc_heap_obj(vm, l)
+			return types.data(types.ref(id), nil)
+		}
+	}
+	new_len := tail_len + 1
+	cap_n := max(8, new_len * 2)
+	start := cap_n - new_len
+	b := new(heap.ListBacking)
+	b.rc = 1
+	b.buf = make([]types.Data, cap_n)
+	b.front_used = start
+	b.back_used = cap_n
+	b.buf[start] = head
+	copy(b.buf[start + 1 : cap_n], tail.elems)
+	l := alloc_list_raw(vm)
+	l.backing = b
+	l.elems = b.buf[start:cap_n]
+	id := alloc_heap_obj(vm, l)
+	return types.data(types.ref(id), nil)
+}
+
+list_appended_data :: proc(vm: ^VM, src: ^heap.List, elem: types.Data) -> types.Data {
+	src_len := len(src.elems)
+	if src_len == 0 {
+		cap_n := 8
+		b := new(heap.ListBacking)
+		b.rc = 1
+		b.buf = make([]types.Data, cap_n)
+		b.front_used = 0
+		b.back_used = 1
+		b.buf[0] = elem
+		l := alloc_list_raw(vm)
+		l.backing = b
+		l.elems = b.buf[0:1]
+		id := alloc_heap_obj(vm, l)
+		return types.data(types.ref(id), nil)
+	}
+	if b := src.backing; b != nil {
+		lo := list_offset_in_backing(src)
+		hi := lo + src_len
+		if hi < len(b.buf) && hi == b.back_used {
+			b.back_used = hi + 1
+			b.buf[hi] = elem
+			b.rc += 1
+			l := alloc_list_raw(vm)
+			l.backing = b
+			l.elems = b.buf[lo : hi + 1]
+			id := alloc_heap_obj(vm, l)
+			return types.data(types.ref(id), nil)
+		}
+	}
+	new_len := src_len + 1
+	cap_n := max(8, new_len * 2)
+	b := new(heap.ListBacking)
+	b.rc = 1
+	b.buf = make([]types.Data, cap_n)
+	b.front_used = 0
+	b.back_used = new_len
+	copy(b.buf[0:src_len], src.elems)
+	b.buf[src_len] = elem
+	l := alloc_list_raw(vm)
+	l.backing = b
+	l.elems = b.buf[0:new_len]
+	id := alloc_heap_obj(vm, l)
+	return types.data(types.ref(id), nil)
+}
+
+list_append_exclusive_mut :: proc(lst: ^heap.List, elem: types.Data) {
+	if lst.backing == nil {
+		cap_n := 4
+		b := new(heap.ListBacking)
+		b.rc = 1
+		b.buf = make([]types.Data, cap_n)
+		b.front_used = 0
+		b.back_used = 1
+		b.buf[0] = elem
+		lst.backing = b
+		lst.elems = b.buf[0:1]
+		return
+	}
+	b := lst.backing
+	cur_len := len(lst.elems)
+	lo := list_offset_in_backing(lst) if cur_len > 0 else b.front_used
+	hi := lo + cur_len
+	if b.rc == 1 && hi < len(b.buf) {
+		b.buf[hi] = elem
+		if hi + 1 > b.back_used {
+			b.back_used = hi + 1
+		}
+		lst.elems = b.buf[lo : hi + 1]
+		return
+	}
+	new_len := cur_len + 1
+	new_cap := max(4, new_len * 2)
+	if b.rc == 1 {
+		new_buf := make([]types.Data, new_cap)
+		copy(new_buf[:cur_len], lst.elems)
+		new_buf[cur_len] = elem
+		delete(b.buf)
+		b.buf = new_buf
+		b.front_used = 0
+		b.back_used = new_len
+		lst.elems = b.buf[:new_len]
+		return
+	}
+	b.rc -= 1
+	nb := new(heap.ListBacking)
+	nb.rc = 1
+	nb.buf = make([]types.Data, new_cap)
+	copy(nb.buf[:cur_len], lst.elems)
+	nb.buf[cur_len] = elem
+	nb.front_used = 0
+	nb.back_used = new_len
+	lst.backing = nb
+	lst.elems = nb.buf[:new_len]
+}
+
 make_list_from_slice :: proc(vm: ^VM, elems: []types.Data) -> types.Data {
-	lst := new(heap.List)
-	lst^ = make(heap.List, len(elems))
-	for el, idx in elems {
-		lst[idx] = el
+	lst := alloc_list_uninit(vm, len(elems))
+	if len(elems) > 0 {
+		copy(lst.elems, elems)
 	}
 	id := alloc_heap_obj(vm, lst)
 	return types.data(types.ref(id), nil)
@@ -402,7 +563,7 @@ extract_seq_slice :: proc(vm: ^VM, d: types.Data, allocator: mem.Allocator) -> [
 	assert_msg(exists, "Invalid sequence heap reference", vm, allocator)
 	#partial switch x in obj {
 	case ^heap.List:
-		return x[:]
+		return x.elems
 	case ^heap.Array:
 		return x[:]
 	case ^heap.ArrayBuffer:

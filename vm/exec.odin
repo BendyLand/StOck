@@ -731,8 +731,8 @@ exec_vm_until :: proc(
 				if idx_d.kind == i64 && tgt_d.kind == types.ref {
 					idx := int(idx_d.value.(i64))
 					obj := heap_at(vm, i64(tgt_d.value.(types.ref)))
-					if lst, is_l := obj.(^heap.List); is_l && idx >= 0 && idx < len(lst) {
-						vm.stack[vm.sp - 2] = lst[idx]
+					if lst, is_l := obj.(^heap.List); is_l && idx >= 0 && idx < len(lst.elems) {
+						vm.stack[vm.sp - 2] = lst.elems[idx]
 						vm.sp -= 1
 						vm.pc += 1
 						continue
@@ -754,7 +754,8 @@ exec_vm_until :: proc(
 					}
 				} else {
 					if receiver.kind == types.ref {
-						if st, is_st := heap_at(vm, i64(receiver.value.(types.ref))).(^heap.Struct); is_st {
+						obj := heap_at(vm, i64(receiver.value.(types.ref)))
+						if st, is_st := obj.(^heap.Struct); is_st {
 							cslot := int(di.cached_slot)
 							if cslot >= 0 && cslot < st.count && st.type_name == di.cached_type &&
 							   len(st.inline[cslot].name) == len(di.str_op) && st.inline[cslot].name == di.str_op {
@@ -768,6 +769,33 @@ exec_vm_until :: proc(
 									di.cached_slot = i32(found_slot)
 								}
 								vm.stack[vm.sp - 1] = fval
+								vm.pc += 1
+								continue
+							}
+						} else if lst, is_l := obj.(^heap.List); is_l {
+							switch di.str_op {
+							case "head":
+								if len(lst.elems) > 0 {
+									vm.stack[vm.sp - 1] = lst.elems[0]
+									vm.pc += 1
+									continue
+								}
+							case "tail":
+								if len(lst.elems) > 0 {
+									vm.stack[vm.sp - 1] = list_slice_view(vm, lst, 1, len(lst.elems))
+									vm.pc += 1
+									continue
+								}
+							case "length", "size":
+								vm.stack[vm.sp - 1] = types.data(i64(len(lst.elems)), nil)
+								vm.pc += 1
+								continue
+							case "isEmpty":
+								vm.stack[vm.sp - 1] = types.data(len(lst.elems) == 0, nil)
+								vm.pc += 1
+								continue
+							case "nonEmpty":
+								vm.stack[vm.sp - 1] = types.data(len(lst.elems) > 0, nil)
 								vm.pc += 1
 								continue
 							}
@@ -858,7 +886,8 @@ exec_vm_until :: proc(
 					}
 				} else {
 					if receiver.kind == types.ref {
-						if st, is_st := heap_at(vm, i64(receiver.value.(types.ref))).(^heap.Struct); is_st {
+						obj := heap_at(vm, i64(receiver.value.(types.ref)))
+						if st, is_st := obj.(^heap.Struct); is_st {
 							cslot := int(di.cached_slot)
 							if cslot >= 0 && cslot < st.count && st.type_name == di.cached_type &&
 							   len(st.inline[cslot].name) == len(di.str_op) && st.inline[cslot].name == di.str_op {
@@ -872,6 +901,33 @@ exec_vm_until :: proc(
 									di.cached_slot = i32(found_slot)
 								}
 								push(vm, fval)
+								vm.pc += 2
+								continue
+							}
+						} else if lst, is_l := obj.(^heap.List); is_l {
+							switch di.str_op {
+							case "head":
+								if len(lst.elems) > 0 {
+									push(vm, lst.elems[0])
+									vm.pc += 2
+									continue
+								}
+							case "tail":
+								if len(lst.elems) > 0 {
+									push(vm, list_slice_view(vm, lst, 1, len(lst.elems)))
+									vm.pc += 2
+									continue
+								}
+							case "length", "size":
+								push(vm, types.data(i64(len(lst.elems)), nil))
+								vm.pc += 2
+								continue
+							case "isEmpty":
+								push(vm, types.data(len(lst.elems) == 0, nil))
+								vm.pc += 2
+								continue
+							case "nonEmpty":
+								push(vm, types.data(len(lst.elems) > 0, nil))
 								vm.pc += 2
 								continue
 							}
@@ -1637,7 +1693,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				ref := i64(target.value.(types.ref))
 				if obj, exists := heap_lookup(vm, ref); exists {
 					if lst, is_lst := obj.(^heap.List); is_lst {
-						matched = len(lst) >= min_len
+						matched = len(lst.elems) >= min_len
 					}
 				}
 			}
@@ -1651,7 +1707,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				ref := i64(target.value.(types.ref))
 				if obj, exists := heap_lookup(vm, ref); exists {
 					if lst, is_lst := obj.(^heap.List); is_lst {
-						matched = len(lst) == exact_len
+						matched = len(lst.elems) == exact_len
 					}
 				}
 			}
@@ -1690,10 +1746,9 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			}
 		case .MakeList:
 			count := int(utils.to_int(pop(vm, allocator).value))
-			lst := new(heap.List)
-			lst^ = make(heap.List, count)
+			lst := alloc_list_uninit(vm, count)
 			for i := count - 1; i >= 0; i -= 1 {
-				lst[i] = pop(vm, allocator)
+				lst.elems[i] = pop(vm, allocator)
 			}
 			id := alloc_heap_obj(vm, lst)
 			push(vm, types.data(types.ref(id), nil))
@@ -1705,25 +1760,17 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			obj, exists := heap_lookup(vm, ref)
 			assert_msg(exists, "ListCons invalid tail reference", vm, allocator)
 			tail_lst := obj.(^heap.List)
-			new_lst := new(heap.List)
-			new_lst^ = make(heap.List, len(tail_lst) + 1)
-			new_lst[0] = head_data
-			for i in 0 ..< len(tail_lst) {
-				new_lst[i + 1] = tail_lst[i]
-			}
-			id := alloc_heap_obj(vm, new_lst)
-			push(vm, types.data(types.ref(id), nil))
+			push(vm, list_cons_data(vm, head_data, tail_lst))
 		case .ListReverse:
 			ref, ok := utils.to_ref(pop(vm, allocator).value)
 			assert_msg(ok, "ListReverse expects list reference", vm, allocator)
 			obj, exists := heap_lookup(vm, ref)
 			assert_msg(exists, "ListReverse invalid reference", vm, allocator)
 			lst := obj.(^heap.List)
-			n := len(lst)
-			rev := new(heap.List)
-			rev^ = make(heap.List, n)
+			n := len(lst.elems)
+			rev := alloc_list_uninit(vm, n)
 			for i in 0 ..< n {
-				rev[i] = lst[n - 1 - i]
+				rev.elems[i] = lst.elems[n - 1 - i]
 			}
 			id := alloc_heap_obj(vm, rev)
 			push(vm, types.data(types.ref(id), nil))
@@ -1752,12 +1799,12 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				push(vm, x[index])
 			case ^heap.List:
 				index := utils.to_int(head)
-				if index < 0 || index >= i64(len(x)) {
+				if index < 0 || index >= i64(len(x.elems)) {
 					emsg := fmt.aprintf("List index out of bounds: %d", index, allocator = allocator)
 					if comptime_abort(vm, emsg) do return true
 					vm_fatal_error(vm, "%s", emsg)
 				}
-				push(vm, x[index])
+				push(vm, x.elems[index])
 			case:
 				if comptime_abort(vm, "Invalid field access") do return true
 				vm_fatal_error(vm, "Invalid field access")
@@ -1871,12 +1918,12 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 					}
 					push(vm, x[index])
 				case ^heap.List:
-					if index < 0 || index >= len(x) {
+					if index < 0 || index >= len(x.elems) {
 						emsg := fmt.aprintf("List index out of bounds: %d", index, allocator = allocator)
 						if comptime_abort(vm, emsg) do return true
 						vm_fatal_error(vm, "%s", emsg)
 					}
-					push(vm, x[index])
+					push(vm, x.elems[index])
 				case ^heap.Bytes:
 					if index < 0 || index >= len(x) {
 						emsg := fmt.aprintf("Bytes index out of bounds: %d", index, allocator = allocator)
@@ -1981,7 +2028,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				case ^heap.Array:
 					push(vm, types.data(i64(len(x)), nil))
 				case ^heap.List:
-					push(vm, types.data(i64(len(x)), nil))
+					push(vm, types.data(i64(len(x.elems)), nil))
 				case ^heap.Bytes:
 					push(vm, types.data(i64(len(x)), nil))
 				case ^heap.ArrayBuffer:

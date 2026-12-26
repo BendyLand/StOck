@@ -234,9 +234,9 @@ iter_pull_next :: proc(vm: ^VM, it_ref: types.Data, allocator: mem.Allocator) ->
 		idx := int(it.idx)
 		#partial switch sx in sobj {
 		case ^heap.List:
-			if idx < len(sx) {
+			if idx < len(sx.elems) {
 				it.idx += 1
-				return sx[idx], true
+				return sx.elems[idx], true
 			}
 		case ^heap.Array:
 			if idx < len(sx) {
@@ -1551,7 +1551,7 @@ extract_iterable_elems :: proc(vm: ^VM, d: types.Data, allocator: mem.Allocator)
 		if obj, exists := heap_lookup(vm, i64(d.value.(types.ref))); exists {
 			#partial switch x in obj {
 			case ^heap.List:
-				return x[:], true
+				return x.elems, true
 			case ^heap.Array:
 				return x[:], true
 			case ^heap.ArrayBuffer:
@@ -1597,9 +1597,9 @@ try_eval_universal_concat :: proc(vm: ^VM, lhs: types.Data, rhs: types.Data, all
 	case ^heap.List:
 		rhs_elems, ok := extract_iterable_elems(vm, rhs, allocator)
 		assert_msg(ok, "'++' on List expects an Iterable on the right-hand side", vm, allocator)
-		out := make([]types.Data, len(x) + len(rhs_elems), allocator)
-		copy(out[:len(x)], x[:])
-		copy(out[len(x):], rhs_elems)
+		out := make([]types.Data, len(x.elems) + len(rhs_elems), allocator)
+		copy(out[:len(x.elems)], x.elems)
+		copy(out[len(x.elems):], rhs_elems)
 		return make_list_from_slice(vm, out), true
 
 	case ^heap.Array:

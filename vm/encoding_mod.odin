@@ -513,8 +513,8 @@ stock_value_to_json :: proc(vm: ^VM, val: types.Data, allocator: mem.Allocator) 
 			return make_json_obj(vm, mr)
 
 		case ^heap.List:
-			items := make([]types.Data, len(x), allocator)
-			for el, idx in x {
+			items := make([]types.Data, len(x.elems), allocator)
+			for el, idx in x.elems {
 				jv := stock_value_to_json(vm, el, allocator)
 				gc_push_root(vm, jv)
 				items[idx] = jv
@@ -2537,7 +2537,7 @@ toml_ensure_table_path :: proc(vm: ^VM, p: ^TomlParser, root_map: ^heap.Map, key
 				_ = toml_fail(p, fmt.aprintf("Key '%s' is already defined as a non-array", k, allocator = p.allocator))
 				return nil, false
 			}
-			append(lst, wrapped_tbl)
+			list_append_exclusive_mut(lst, wrapped_tbl)
 			return new_tbl, true
 		}
 
@@ -2552,8 +2552,8 @@ toml_ensure_table_path :: proc(vm: ^VM, p: ^TomlParser, root_map: ^heap.Map, key
 			cur = sub_m
 			continue
 		}
-		if lst, ok_l := toml_unwrap_array_list(vm, existing); ok_l && len(lst) > 0 {
-			if sub_m, _, ok_m := toml_unwrap_map(vm, lst[len(lst) - 1]); ok_m {
+		if lst, ok_l := toml_unwrap_array_list(vm, existing); ok_l && len(lst.elems) > 0 {
+			if sub_m, _, ok_m := toml_unwrap_map(vm, lst.elems[len(lst.elems) - 1]); ok_m {
 				cur = sub_m
 				continue
 			}
