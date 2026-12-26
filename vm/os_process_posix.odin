@@ -1,6 +1,7 @@
 #+build !windows
 package vm
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:c"
 import "core:io"
@@ -39,12 +40,37 @@ foreign libc_spawn {
 	access :: proc(path: cstring, amode: c.int) -> c.int ---
 }
 
-when ODIN_OS == .Linux || ODIN_OS == .Darwin {
-	@(default_calling_convention = "c")
-	foreign libc_spawn {
-		@(private = "file")
-		posix_spawn_file_actions_addchdir_np :: proc(actions: ^PosixSpawnFileActions, path: cstring) -> c.int ---
+@(private = "file")
+AddChdirFn :: #type proc "c" (actions: ^PosixSpawnFileActions, path: cstring) -> c.int
+
+@(private = "file")
+ADDCHDIR_UNRESOLVED :: uintptr(0)
+@(private = "file")
+ADDCHDIR_UNAVAILABLE :: ~uintptr(0)
+@(private = "file")
+g_addchdir_sym: uintptr
+
+// Dynamically resolves `posix_spawn_file_actions_addchdir_np` (or POSIX.1-2024
+// `posix_spawn_file_actions_addchdir`) at runtime so cross-linked release binaries
+// targeting baseline glibc (< 2.29) link cleanly while still avoiding `fork()` on modern hosts.
+@(private = "file")
+get_posix_spawn_addchdir :: proc() -> AddChdirFn {
+	cached := intrinsics.atomic_load_explicit(&g_addchdir_sym, .Acquire)
+	if cached == ADDCHDIR_UNRESOLVED {
+		fn_ptr: rawptr = nil
+		if self_h := posix.dlopen(nil, {.LAZY}); self_h != nil {
+			fn_ptr = posix.dlsym(self_h, "posix_spawn_file_actions_addchdir_np")
+			if fn_ptr == nil {
+				fn_ptr = posix.dlsym(self_h, "posix_spawn_file_actions_addchdir")
+			}
+		}
+		cached = ADDCHDIR_UNAVAILABLE if fn_ptr == nil else uintptr(fn_ptr)
+		intrinsics.atomic_store_explicit(&g_addchdir_sym, cached, .Release)
 	}
+	if cached == ADDCHDIR_UNAVAILABLE {
+		return nil
+	}
+	return AddChdirFn(rawptr(cached))
 }
 
 @(private = "file")
@@ -175,8 +201,10 @@ os_process_start :: proc(desc: os.Process_Desc) -> (process: os.Process, err: os
 		return {}, os.General_Error.Invalid_Command
 	}
 
-	when ODIN_OS != .Linux && ODIN_OS != .Darwin {
-		if desc.working_dir != "" {
+	addchdir_fn: AddChdirFn = nil
+	if desc.working_dir != "" {
+		addchdir_fn = get_posix_spawn_addchdir()
+		if addchdir_fn == nil {
 			return os.process_start(desc)
 		}
 	}
@@ -262,11 +290,9 @@ os_process_start :: proc(desc: os.Process_Desc) -> (process: os.Process, err: os
 		}
 	}
 
-	when ODIN_OS == .Linux || ODIN_OS == .Darwin {
-		if cwd_cstr != nil {
-			if rc := posix_spawn_file_actions_addchdir_np(&actions, cwd_cstr); rc != 0 {
-				return {}, posix_errno_to_os_error(posix.Errno(rc))
-			}
+	if cwd_cstr != nil && addchdir_fn != nil {
+		if rc := addchdir_fn(&actions, cwd_cstr); rc != 0 {
+			return {}, posix_errno_to_os_error(posix.Errno(rc))
 		}
 	}
 
