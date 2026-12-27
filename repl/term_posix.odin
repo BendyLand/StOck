@@ -92,11 +92,19 @@ term_disable_raw :: proc(state: ^TermRawState) {
 }
 
 term_get_columns :: proc() -> int {
-	if TIOCGWINSZ_CMD != 0 && term_stdout_is_tty() {
+	if TIOCGWINSZ_CMD != 0 {
 		ws: PosixWinsize
-		out_fd := c.int(os.fd(os.stdout))
-		if ioctl(out_fd, TIOCGWINSZ_CMD, &ws) == 0 && ws.ws_col > 0 {
-			return int(ws.ws_col)
+		if term_stdout_is_tty() {
+			out_fd := c.int(os.fd(os.stdout))
+			if ioctl(out_fd, TIOCGWINSZ_CMD, &ws) == 0 && ws.ws_col > 0 {
+				return int(ws.ws_col)
+			}
+		}
+		if term_stdin_is_tty() {
+			in_fd := c.int(os.fd(os.stdin))
+			if ioctl(in_fd, TIOCGWINSZ_CMD, &ws) == 0 && ws.ws_col > 0 {
+				return int(ws.ws_col)
+			}
 		}
 	}
 	return 80

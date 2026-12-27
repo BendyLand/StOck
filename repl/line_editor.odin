@@ -114,6 +114,10 @@ LineEditor :: struct {
 	complete_fn:         ReplCompleteProc,
 	complete_ctx:        rawptr,
 	render_line_fn:      ReplRenderLineProc,
+	rendered_cursor_row: int,
+	rendered_end_row:    int,
+	rendered_end_col:    int,
+	rendered_end_at_bol: bool,
 }
 
 init_line_editor :: proc(ed: ^LineEditor, history_path: string = "") {
@@ -979,6 +983,52 @@ editor_pop_pending_paste_line :: proc(ed: ^LineEditor, alloc: mem.Allocator) -> 
 // ANSI Terminal Rendering & VT100 Keystroke Reader
 // ============================================================================
 
+TermCursorPos :: struct {
+	row: int,
+	col: int,
+}
+
+editor_reset_render_state :: proc(ed: ^LineEditor) {
+	ed.rendered_cursor_row = 0
+	ed.rendered_end_row = 0
+	ed.rendered_end_col = 0
+	ed.rendered_end_at_bol = false
+}
+
+rune_display_width :: proc(r: rune) -> int {
+	if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+		return 0
+	}
+	// Zero-width combining marks, joiners & variation selectors
+	if (r >= 0x0300 && r <= 0x036F) ||
+	   (r >= 0x1AB0 && r <= 0x1AFF) ||
+	   (r >= 0x1DC0 && r <= 0x1DFF) ||
+	   (r >= 0x200B && r <= 0x200F) ||
+	   (r >= 0x20D0 && r <= 0x20FF) ||
+	   (r >= 0xFE00 && r <= 0xFE0F) ||
+	   (r >= 0xFE20 && r <= 0xFE2F) {
+		return 0
+	}
+	// East Asian Wide / Fullwidth & Emoji blocks
+	if (r >= 0x1100 && r <= 0x115F) ||
+	   r == 0x2329 || r == 0x232A ||
+	   (r >= 0x2E80 && r <= 0x303E) ||
+	   (r >= 0x3040 && r <= 0xA4CF && r != 0x303F) ||
+	   (r >= 0xAC00 && r <= 0xD7A3) ||
+	   (r >= 0xF900 && r <= 0xFAFF) ||
+	   (r >= 0xFE10 && r <= 0xFE19) ||
+	   (r >= 0xFE30 && r <= 0xFE6F) ||
+	   (r >= 0xFF00 && r <= 0xFF60) ||
+	   (r >= 0xFFE0 && r <= 0xFFE6) ||
+	   (r >= 0x1F300 && r <= 0x1F64F) ||
+	   (r >= 0x1F680 && r <= 0x1F6FF) ||
+	   (r >= 0x1F900 && r <= 0x1FAFF) ||
+	   (r >= 0x20000 && r <= 0x3FFFD) {
+		return 2
+	}
+	return 1
+}
+
 display_col_width :: proc(s: string) -> int {
 	cols := 0
 	i := 0
@@ -999,11 +1049,59 @@ display_col_width :: proc(s: string) -> int {
 			i += 1
 			continue
 		}
-		_, w := utf8.decode_rune_in_string(s[i:])
-		cols += 1
+		r, w := utf8.decode_rune_in_string(s[i:])
+		cols += rune_display_width(r)
 		i += max(w, 1)
 	}
 	return cols
+}
+
+advance_display_cell :: proc(pos: TermCursorPos, width: int, term_cols: int) -> TermCursorPos {
+	if width <= 0 {
+		return pos
+	}
+	w := max(term_cols, 1)
+	p := pos
+	if width > 1 && w >= width && p.col + width > w {
+		p.row += 1
+		p.col = 0
+	}
+	p.col += width
+	for p.col >= w {
+		p.row += 1
+		p.col -= w
+	}
+	return p
+}
+
+advance_display_pos :: proc(pos: TermCursorPos, s: string, term_cols: int) -> TermCursorPos {
+	w := max(term_cols, 1)
+	p := pos
+	i := 0
+	for i < len(s) {
+		// Skip ANSI CSI escape sequences `\x1b[...m`
+		if s[i] == 0x1b && i + 1 < len(s) && s[i + 1] == '[' {
+			i += 2
+			for i < len(s) && !((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z')) {
+				i += 1
+			}
+			if i < len(s) {
+				i += 1
+			}
+			continue
+		}
+		if s[i] == '\t' {
+			for _ in 0 ..< 4 {
+				p = advance_display_cell(p, 1, w)
+			}
+			i += 1
+			continue
+		}
+		r, rw := utf8.decode_rune_in_string(s[i:])
+		p = advance_display_cell(p, rune_display_width(r), w)
+		i += max(rw, 1)
+	}
+	return p
 }
 
 write_expanded_byte :: proc(b: ^strings.Builder, ch: u8) {
@@ -1040,59 +1138,166 @@ clamp_ghost_to_columns :: proc(ghost: string, max_cols: int, alloc: mem.Allocato
 			i += 1
 			continue
 		}
-		_, w := utf8.decode_rune_in_string(ghost[i:])
+		r, w := utf8.decode_rune_in_string(ghost[i:])
 		step := max(w, 1)
-		if cols + 1 > max_cols {
+		rw := rune_display_width(r)
+		if cols + rw > max_cols {
 			break
 		}
 		strings.write_string(&b, ghost[i : i + step])
-		cols += 1
+		cols += rw
 		i += step
 	}
 	return strings.to_string(b), cols
 }
 
-redraw_prompt_line :: proc(ed: ^LineEditor, prompt: string, show_ghost: bool = true) {
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, "\r\x1b[K")
+build_redraw_prompt_sequence :: proc(
+	ed: ^LineEditor,
+	prompt: string,
+	term_cols: int,
+	show_ghost: bool = true,
+	alloc: mem.Allocator = context.temp_allocator,
+) -> string {
+	w := max(term_cols, 1)
+	b := strings.builder_make(alloc)
+
+	// Return from the cursor's current physical row to prompt origin (row 0, col 0)
+	strings.write_byte(&b, '\r')
+	if ed.rendered_cursor_row > 0 {
+		fmt.sbprintf(&b, "\x1b[%dA", ed.rendered_cursor_row)
+	}
+
 	strings.write_string(&b, prompt)
 	line := editor_line(ed)
+	cur_byte := clamp(ed.cursor, 0, len(line))
 
 	if ed.use_color && !ed.cur_opts.disable_auto_edit && ed.render_line_fn != nil {
-		ed.render_line_fn(&b, line, ed.cursor, ed.cur_opts.is_continuation)
+		ed.render_line_fn(&b, line, cur_byte, ed.cur_opts.is_continuation)
 	} else {
 		write_expanded_slice(&b, line)
 	}
 
-	back_cols := 0
-	if ed.use_color && show_ghost && ed.cursor == len(ed.buf) {
+	prompt_end_pos := advance_display_pos(TermCursorPos{0, 0}, prompt, w)
+	cursor_pos := advance_display_pos(prompt_end_pos, line[:cur_byte], w)
+	line_end_pos := advance_display_pos(cursor_pos, line[cur_byte:], w)
+
+	// If cursor rests on a wide rune that cannot fit in the final column of the row,
+	// the terminal wraps that glyph onto column 0 of the next row.
+	if cur_byte < len(line) && line[cur_byte] != '\t' {
+		next_r, _ := utf8.decode_rune_in_string(line[cur_byte:])
+		rw := rune_display_width(next_r)
+		if rw > 1 && w >= rw && cursor_pos.col + rw > w {
+			cursor_pos.row += 1
+			cursor_pos.col = 0
+		}
+	}
+
+	end_pos := line_end_pos
+	if ed.use_color && show_ghost && cur_byte == len(line) {
 		ghost := editor_find_autosuggestion(ed)
 		if len(ghost) > 0 {
-			avail := term_get_columns() - 1 - display_col_width(prompt) - display_col_width(line)
+			avail := w - 1 - line_end_pos.col
 			gtext, gcols := clamp_ghost_to_columns(ghost, avail, context.temp_allocator)
 			if gcols > 0 {
 				strings.write_string(&b, "\x1b[2m")
 				strings.write_string(&b, gtext)
 				strings.write_string(&b, "\x1b[0m")
-				back_cols += gcols
+				end_pos = advance_display_pos(line_end_pos, gtext, w)
 			}
 		}
 	}
 
-	if ed.cursor < len(ed.buf) {
-		back_cols += display_col_width(line[ed.cursor:])
+	// Resolve VT100 right-margin delayed wrap (`xenl` / pending-wrap) deterministically
+	// so both pending-wrap and immediate-wrap terminals sit at `(end_pos.row, 0)` before `\x1b[J`.
+	end_at_bol := end_pos.row > 0 && end_pos.col == 0
+	if end_at_bol {
+		strings.write_string(&b, " \r")
 	}
-	if back_cols > 0 {
-		fmt.sbprintf(&b, "\x1b[%dD", back_cols)
+
+	// Erase from end of rendered output to end of screen (clearing stale chars and any old wrapped rows)
+	strings.write_string(&b, "\x1b[J")
+
+	if end_pos.row > cursor_pos.row {
+		fmt.sbprintf(&b, "\x1b[%dA", end_pos.row - cursor_pos.row)
 	}
-	fmt.print(strings.to_string(b))
+	if end_pos.row != cursor_pos.row || end_pos.col != cursor_pos.col {
+		strings.write_byte(&b, '\r')
+		if cursor_pos.col > 0 {
+			fmt.sbprintf(&b, "\x1b[%dC", cursor_pos.col)
+		}
+	}
+
+	ed.rendered_cursor_row = cursor_pos.row
+	ed.rendered_end_row = end_pos.row
+	ed.rendered_end_col = end_pos.col
+	ed.rendered_end_at_bol = end_at_bol
+	return strings.to_string(b)
+}
+
+redraw_prompt_line :: proc(ed: ^LineEditor, prompt: string, show_ghost: bool = true) {
+	fmt.print(build_redraw_prompt_sequence(ed, prompt, term_get_columns(), show_ghost, context.temp_allocator))
+}
+
+build_advance_below_prompt_sequence :: proc(ed: ^LineEditor, alloc: mem.Allocator = context.temp_allocator) -> string {
+	b := strings.builder_make(alloc)
+	if ed.rendered_end_row > ed.rendered_cursor_row {
+		fmt.sbprintf(&b, "\x1b[%dB", ed.rendered_end_row - ed.rendered_cursor_row)
+	}
+	if ed.rendered_end_at_bol {
+		strings.write_byte(&b, '\r')
+	} else {
+		strings.write_string(&b, "\r\n")
+	}
+	editor_reset_render_state(ed)
+	return strings.to_string(b)
+}
+
+advance_cursor_below_prompt :: proc(ed: ^LineEditor) {
+	fmt.print(build_advance_below_prompt_sequence(ed, context.temp_allocator))
+}
+
+build_finish_prompt_sequence :: proc(
+	ed: ^LineEditor,
+	prompt: string,
+	term_cols: int,
+	alloc: mem.Allocator = context.temp_allocator,
+) -> string {
+	b := strings.builder_make(alloc)
+	ed.cursor = len(ed.buf)
+	strings.write_string(&b, build_redraw_prompt_sequence(ed, prompt, term_cols, false, context.temp_allocator))
+	if !ed.rendered_end_at_bol {
+		strings.write_string(&b, "\r\n")
+	}
+	editor_reset_render_state(ed)
+	return strings.to_string(b)
+}
+
+finish_prompt_line :: proc(ed: ^LineEditor, prompt: string) {
+	fmt.print(build_finish_prompt_sequence(ed, prompt, term_get_columns(), context.temp_allocator))
+}
+
+build_interrupt_prompt_sequence :: proc(
+	ed: ^LineEditor,
+	prompt: string,
+	term_cols: int,
+	alloc: mem.Allocator = context.temp_allocator,
+) -> string {
+	b := strings.builder_make(alloc)
+	ed.cursor = len(ed.buf)
+	strings.write_string(&b, build_redraw_prompt_sequence(ed, prompt, term_cols, false, context.temp_allocator))
+	strings.write_string(&b, "^C\r\n")
+	editor_reset_render_state(ed)
+	return strings.to_string(b)
+}
+
+interrupt_prompt_line :: proc(ed: ^LineEditor, prompt: string) {
+	fmt.print(build_interrupt_prompt_sequence(ed, prompt, term_get_columns(), context.temp_allocator))
 }
 
 print_completion_menu :: proc(ed: ^LineEditor, cands: []ReplCompletionCandidate) {
 	if len(cands) == 0 {
 		return
 	}
-	fmt.print("\r\n")
 	term_w := max(term_get_columns(), 40)
 
 	// Detailed single-column view when <= 10 candidates have rich type details
@@ -1282,6 +1487,47 @@ read_key_event :: proc(utf8_out: ^[4]u8) -> (action: KeyAction, utf8_len: int, o
 	return .Char, need, true
 }
 
+build_reverse_search_sequence :: proc(
+	ed: ^LineEditor,
+	q: string,
+	matched: string,
+	has_hit: bool,
+	term_cols: int,
+	alloc: mem.Allocator = context.temp_allocator,
+) -> string {
+	w := max(term_cols, 1)
+	lbl := "reverse-i-search" if (len(q) == 0 || has_hit) else "failing reverse-i-search"
+	b := strings.builder_make(alloc)
+
+	strings.write_byte(&b, '\r')
+	if ed.rendered_cursor_row > 0 {
+		fmt.sbprintf(&b, "\x1b[%dA", ed.rendered_cursor_row)
+	}
+
+	hdr_plain := fmt.tprintf("(%s)'%s': ", lbl, q)
+	if ed.use_color {
+		fmt.sbprintf(&b, "\x1b[2m(%s)\x1b[0m'\x1b[1;33m%s\x1b[0m': ", lbl, q)
+	} else {
+		strings.write_string(&b, hdr_plain)
+	}
+	write_expanded_slice(&b, matched)
+
+	hdr_pos := advance_display_pos(TermCursorPos{0, 0}, hdr_plain, w)
+	end_pos := advance_display_pos(hdr_pos, matched, w)
+
+	end_at_bol := end_pos.row > 0 && end_pos.col == 0
+	if end_at_bol {
+		strings.write_string(&b, " \r")
+	}
+	strings.write_string(&b, "\x1b[J")
+
+	ed.rendered_cursor_row = end_pos.row
+	ed.rendered_end_row = end_pos.row
+	ed.rendered_end_col = end_pos.col
+	ed.rendered_end_at_bol = end_at_bol
+	return strings.to_string(b)
+}
+
 run_interactive_reverse_search :: proc(ed: ^LineEditor, orig_prompt: string) -> (submit_immediately: bool, cancelled: bool) {
 	query := make([dynamic]u8, 0, 64, context.temp_allocator)
 	orig_line := strings.clone(editor_line(ed), context.temp_allocator)
@@ -1290,15 +1536,7 @@ run_interactive_reverse_search :: proc(ed: ^LineEditor, orig_prompt: string) -> 
 	matched_text := orig_line
 
 	render_search :: proc(ed: ^LineEditor, q: string, matched: string, has_hit: bool) {
-		lbl := "reverse-i-search" if (len(q) == 0 || has_hit) else "failing reverse-i-search"
-		b := strings.builder_make(context.temp_allocator)
-		strings.write_string(&b, "\r\x1b[K")
-		if ed.use_color {
-			fmt.sbprintf(&b, "\x1b[2m(%s)\x1b[0m'\x1b[1;33m%s\x1b[0m': %s", lbl, q, matched)
-		} else {
-			fmt.sbprintf(&b, "(%s)'%s': %s", lbl, q, matched)
-		}
-		fmt.print(strings.to_string(b))
+		fmt.print(build_reverse_search_sequence(ed, q, matched, has_hit, term_get_columns(), context.temp_allocator))
 	}
 
 	if idx, ok := editor_find_reverse_history(ed, "", search_from); ok {
@@ -1350,7 +1588,6 @@ run_interactive_reverse_search :: proc(ed: ^LineEditor, orig_prompt: string) -> 
 			render_search(ed, string(query[:]), matched_text, matched_idx >= 0)
 		case .Enter, .ForceContinueEnter:
 			editor_set_line(ed, matched_text)
-			redraw_prompt_line(ed, orig_prompt, false)
 			return true, false
 		case .Interrupt:
 			editor_set_line(ed, orig_line)
@@ -1413,26 +1650,29 @@ editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool,
 
 	if queued, has_queued := editor_pop_pending_paste_line(ed, context.temp_allocator); has_queued {
 		editor_reset_line(ed)
+		editor_reset_render_state(ed)
 		ed.cur_opts = opts
 		editor_set_line(ed, queued)
 		if term_stdout_is_tty() {
-			redraw_prompt_line(ed, prompt, false)
-			fmt.print("\r\n")
+			finish_prompt_line(ed, prompt)
 		}
 		return editor_line(ed), .PastedLine
 	}
 
 	if !term_stdin_is_tty() {
 		editor_reset_line(ed)
+		editor_reset_render_state(ed)
 		fmt.print(prompt)
 		return read_cooked_stdin_line(ed)
 	}
 
 	editor_prepare_line(ed, opts)
+	editor_reset_render_state(ed)
 
 	raw_state: TermRawState
 	if !term_enable_raw(&raw_state) {
 		editor_reset_line(ed)
+		editor_reset_render_state(ed)
 		fmt.print(prompt)
 		return read_cooked_stdin_line(ed)
 	}
@@ -1453,11 +1693,10 @@ editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool,
 		act, ulen, ok := read_key_event(&char_buf)
 		if !ok {
 			if len(ed.buf) == 0 {
-				fmt.print("\r\n")
+				advance_cursor_below_prompt(ed)
 				return "", .Eof
 			}
-			redraw_prompt_line(ed, prompt, false)
-			fmt.print("\r\n")
+			finish_prompt_line(ed, prompt)
 			return editor_line(ed), .Line
 		}
 
@@ -1475,34 +1714,27 @@ editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool,
 			payload := read_bracketed_paste_payload(context.temp_allocator)
 			submit_now := editor_ingest_bracketed_paste(ed, payload)
 			if submit_now {
-				ed.cursor = len(ed.buf)
-				redraw_prompt_line(ed, prompt, false)
-				fmt.print("\r\n")
+				finish_prompt_line(ed, prompt)
 				return editor_line(ed), .PastedLine
 			}
 			redraw_prompt_line(ed, prompt)
 		case .Enter:
 			_ = editor_apply_enter_smart_dedent(ed)
-			ed.cursor = len(ed.buf)
-			redraw_prompt_line(ed, prompt, false)
-			fmt.print("\r\n")
+			finish_prompt_line(ed, prompt)
 			return editor_line(ed), .Line
 		case .ForceContinueEnter:
 			_ = editor_apply_enter_smart_dedent(ed)
-			ed.cursor = len(ed.buf)
-			redraw_prompt_line(ed, prompt, false)
-			fmt.print("\r\n")
+			finish_prompt_line(ed, prompt)
 			return editor_line(ed), .LineForceContinue
 		case .Interrupt:
-			fmt.print("^C\r\n")
+			interrupt_prompt_line(ed, prompt)
 			editor_clear_pending_paste(ed)
 			editor_reset_line(ed)
 			return "", .Interrupt
 		case .EofOrDelete:
 			if len(ed.buf) == 0 || (ed.auto_indented && is_only_leading_whitespace(ed.buf[:], len(ed.buf))) {
 				editor_reset_line(ed)
-				redraw_prompt_line(ed, prompt, false)
-				fmt.print("\r\n")
+				finish_prompt_line(ed, prompt)
 				return "", .Eof
 			}
 			if editor_delete_char(ed) {
@@ -1568,6 +1800,7 @@ editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool,
 			redraw_prompt_line(ed, prompt)
 		case .ClearScreen:
 			fmt.print("\x1b[H\x1b[2J")
+			editor_reset_render_state(ed)
 			redraw_prompt_line(ed, prompt)
 		case .Up:
 			if editor_history_prev(ed) {
@@ -1592,9 +1825,7 @@ editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool,
 		case .ReverseSearch:
 			submit_now, _ := run_interactive_reverse_search(ed, prompt)
 			if submit_now {
-				ed.cursor = len(ed.buf)
-				redraw_prompt_line(ed, prompt, false)
-				fmt.print("\r\n")
+				finish_prompt_line(ed, prompt)
 				return editor_line(ed), .Line
 			}
 		case .BackTab:
@@ -1604,9 +1835,14 @@ editor_read_line :: proc(ed: ^LineEditor, prompt: string, is_continuation: bool,
 		case .Tab:
 			changed, menu := editor_apply_tab_completion(ed, opts.is_continuation, context.temp_allocator)
 			if len(menu) > 1 {
+				if changed {
+					redraw_prompt_line(ed, prompt, false)
+				}
+				advance_cursor_below_prompt(ed)
 				print_completion_menu(ed, menu)
-			}
-			if changed || len(menu) > 1 {
+				editor_reset_render_state(ed)
+				redraw_prompt_line(ed, prompt)
+			} else if changed {
 				redraw_prompt_line(ed, prompt)
 			}
 		}

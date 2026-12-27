@@ -3,8 +3,10 @@ package repl
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:testing"
+import "core:unicode/utf8"
 
 import "../compile"
 import "../utils"
@@ -715,4 +717,390 @@ versionNum()
 		if c.insert_text == "wParam" do found_param = true
 	}
 	testing.expect(t, found_param, "expected scope completion of local param inside space-indented pending_chunk")
+}
+
+// Minimal VT100 screen grid simulator supporting both delayed-wrap (`xenl` / pending_wrap)
+// and immediate-wrap terminal behaviors for deterministic multi-row line-editor testing.
+SimTermGrid :: struct {
+	cols:              int,
+	rows:              int,
+	row:               int,
+	col:               int,
+	pending_wrap:      bool,
+	pending_wrap_mode: bool,
+	cells:             []rune, // row * cols + col (`0` denotes right-half cell of a 2-col wide rune)
+}
+
+make_sim_term :: proc(cols: int, rows: int, pending_wrap_mode: bool, alloc := context.temp_allocator) -> SimTermGrid {
+	g := SimTermGrid {
+		cols              = cols,
+		rows              = rows,
+		pending_wrap_mode = pending_wrap_mode,
+		cells             = make([]rune, cols * rows, alloc),
+	}
+	for i in 0 ..< len(g.cells) {
+		g.cells[i] = ' '
+	}
+	return g
+}
+
+sim_term_feed :: proc(g: ^SimTermGrid, seq: string) {
+	i := 0
+	for i < len(seq) {
+		ch := seq[i]
+		if ch == '\r' {
+			g.col = 0
+			g.pending_wrap = false
+			i += 1
+			continue
+		}
+		if ch == '\n' {
+			g.pending_wrap = false
+			g.row = min(g.rows - 1, g.row + 1)
+			i += 1
+			continue
+		}
+		if ch == 0x1b && i + 1 < len(seq) && seq[i + 1] == '[' {
+			j := i + 2
+			for j < len(seq) && !((seq[j] >= 'A' && seq[j] <= 'Z') || (seq[j] >= 'a' && seq[j] <= 'z')) {
+				j += 1
+			}
+			if j >= len(seq) {
+				break
+			}
+			cmd := seq[j]
+			param_str := seq[i + 2 : j]
+			n := 1
+			if len(param_str) > 0 {
+				if parsed, ok := strconv.parse_int(param_str); ok {
+					n = parsed
+				}
+			}
+			switch cmd {
+			case 'A':
+				g.pending_wrap = false
+				g.row = max(0, g.row - max(n, 1))
+			case 'B':
+				g.pending_wrap = false
+				g.row = min(g.rows - 1, g.row + max(n, 1))
+			case 'C':
+				g.pending_wrap = false
+				g.col = min(g.cols - 1, g.col + max(n, 1))
+			case 'D':
+				g.pending_wrap = false
+				g.col = max(0, g.col - max(n, 1))
+			case 'J':
+				g.pending_wrap = false
+				for c := g.col; c < g.cols; c += 1 {
+					g.cells[g.row * g.cols + c] = ' '
+				}
+				for r := g.row + 1; r < g.rows; r += 1 {
+					for c := 0; c < g.cols; c += 1 {
+						g.cells[r * g.cols + c] = ' '
+					}
+				}
+			case 'K':
+				g.pending_wrap = false
+				for c := g.col; c < g.cols; c += 1 {
+					g.cells[g.row * g.cols + c] = ' '
+				}
+			case 'm':
+				// SGR attributes do not alter cursor or pending_wrap state
+			}
+			i = j + 1
+			continue
+		}
+
+		r, rw_bytes := utf8.decode_rune_in_string(seq[i:])
+		i += max(rw_bytes, 1)
+		w := rune_display_width(r)
+		if w <= 0 {
+			continue
+		}
+		if g.pending_wrap {
+			g.row = min(g.rows - 1, g.row + 1)
+			g.col = 0
+			g.pending_wrap = false
+		}
+		if w == 2 && g.cols >= 2 && g.col + 2 > g.cols {
+			g.cells[g.row * g.cols + g.col] = ' '
+			g.row = min(g.rows - 1, g.row + 1)
+			g.col = 0
+		}
+		g.cells[g.row * g.cols + g.col] = r
+		if w == 2 && g.col + 1 < g.cols {
+			g.cells[g.row * g.cols + g.col + 1] = 0
+		}
+		if g.col + w >= g.cols {
+			if g.pending_wrap_mode {
+				g.col = g.cols - 1
+				g.pending_wrap = true
+			} else {
+				g.row = min(g.rows - 1, g.row + 1)
+				g.col = 0
+			}
+		} else {
+			g.col += w
+		}
+	}
+}
+
+sim_term_row_text :: proc(g: ^SimTermGrid, r: int, alloc := context.temp_allocator) -> string {
+	b := strings.builder_make(alloc)
+	for c in 0 ..< g.cols {
+		cell := g.cells[r * g.cols + c]
+		if cell != 0 {
+			strings.write_rune(&b, cell)
+		}
+	}
+	return strings.trim_right(strings.to_string(b), " ")
+}
+
+@(test)
+test_line_editor_wrapped_line_navigation_and_editing :: proc(t: ^testing.T) {
+	// Test against both standard `xenl` delayed-wrap and immediate-wrap terminal models
+	for pending_mode in ([2]bool{true, false}) {
+		term_w :: 24
+		term_h :: 16
+		sim := make_sim_term(term_w, term_h, pending_mode)
+
+		ed: LineEditor
+		init_line_editor(&ed, "")
+		defer destroy_line_editor(&ed)
+		ed.use_color = true
+		ed.render_line_fn = repl_render_highlighted_line
+
+		prompt_colored := "\x1b[1;36mstock>\x1b[0m "
+		prompt_plain := "stock> " // 7 cols
+
+		assert_screen_matches_editor :: proc(
+			t: ^testing.T,
+			sim: ^SimTermGrid,
+			ed: ^LineEditor,
+			origin_row: int,
+			prompt_plain: string,
+			expected_ghost: string,
+		) {
+			// Build expected grid independently by laying out `prompt_plain + expanded(line) + expected_ghost`
+			exp := make_sim_term(sim.cols, sim.rows, false)
+			exp.row = origin_row
+			sim_term_feed(&exp, prompt_plain)
+			eb := strings.builder_make(context.temp_allocator)
+			write_expanded_slice(&eb, editor_line(ed))
+			sim_term_feed(&exp, strings.to_string(eb))
+			if len(expected_ghost) > 0 {
+				sim_term_feed(&exp, expected_ghost)
+			}
+
+			for r in origin_row ..< sim.rows {
+				got_r := sim_term_row_text(sim, r)
+				exp_r := sim_term_row_text(&exp, r)
+				testing.expectf(
+					t,
+					got_r == exp_r,
+					"wrapped screen row %d mismatch (pending_wrap=%v, cursor=%d, len=%d):\n  got: %q\n  exp: %q",
+					r, sim.pending_wrap_mode, ed.cursor, len(ed.buf), got_r, exp_r,
+				)
+			}
+
+			// Verify hardware cursor position matches logical `ed.cursor`
+			line := editor_line(ed)
+			p0 := advance_display_pos(TermCursorPos{0, 0}, prompt_plain, sim.cols)
+			cpos := advance_display_pos(p0, line[:ed.cursor], sim.cols)
+			if ed.cursor < len(line) && line[ed.cursor] != '\t' {
+				nr, _ := utf8.decode_rune_in_string(line[ed.cursor:])
+				rw := rune_display_width(nr)
+				if rw > 1 && sim.cols >= rw && cpos.col + rw > sim.cols {
+					cpos.row += 1
+					cpos.col = 0
+				}
+			}
+			testing.expectf(
+				t,
+				sim.row == origin_row + cpos.row && sim.col == cpos.col && !sim.pending_wrap,
+				"cursor mismatch (pending_wrap=%v, byte_cursor=%d): got (%d, %d, pw=%v), expected (%d, %d)",
+				sim.pending_wrap_mode, ed.cursor, sim.row, sim.col, sim.pending_wrap, origin_row + cpos.row, cpos.col,
+			)
+		}
+
+		// Seed a long history entry so inline ghost autosuggestions also activate while typing
+		long_hist := `val resultValue = List(10, 20, 30).map(x => x * 2).filter(_ > 25)`
+		editor_add_history(&ed, long_hist)
+		editor_add_history(&ed, "val short = 1")
+		editor_reset_line(&ed)
+		editor_reset_render_state(&ed)
+
+		current_expected_ghost :: proc(ed: ^LineEditor, prompt_plain: string, term_w: int) -> string {
+			if !ed.use_color || ed.cursor != len(ed.buf) {
+				return ""
+			}
+			g := editor_find_autosuggestion(ed)
+			if len(g) == 0 {
+				return ""
+			}
+			p0 := advance_display_pos(TermCursorPos{0, 0}, prompt_plain, term_w)
+			le := advance_display_pos(p0, editor_line(ed), term_w)
+			gt, _ := clamp_ghost_to_columns(g, term_w - 1 - le.col, context.temp_allocator)
+			return gt
+		}
+
+		// 1. Initial empty prompt render
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		// 2. Type a 3-row wrapped line with a typo near the start (`"vla "` instead of `"val "`),
+		// crossing exact wrap multiples (cols 24, 48, 72) character-by-character.
+		typo_line := `vla totalScore = (100 + 200 + 300) * (4 + 5) + 999`
+		for i := 0; i < len(typo_line); i += 1 {
+			ch := [1]u8{typo_line[i]}
+			editor_insert_char_with_smart_dedent(&ed, ch[:])
+			sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+			assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, current_expected_ghost(&ed, prompt_plain, term_w))
+		}
+		testing.expect(t, ed.rendered_end_row >= 2, "expected test line to wrap across at least 3 rows")
+
+		// 3. Move cursor left one arrow key at a time all the way back to byte 0:
+		// prompt MUST stay anchored at row 0 without ever reprinting onto lower rows!
+		for editor_move_left(&ed) {
+			sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+			assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+		}
+		testing.expect_value(t, ed.cursor, 0)
+
+		// 4. Navigate to `"vla"` at the beginning, delete `"la"`, and insert `"al"` while wrapped
+		for _ in 0 ..< 3 {
+			editor_move_right(&ed)
+			sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+			assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+		}
+		editor_backspace(&ed)
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+		editor_backspace(&ed)
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		for bch in ([2]u8{'a', 'l'}) {
+			ch := [1]u8{bch}
+			editor_insert_bytes(&ed, ch[:])
+			sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+			assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+		}
+		testing.expect(t, strings.has_prefix(editor_line(&ed), "val totalScore"), "expected typo fixed at start of wrapped line")
+
+		// 5. Word-right / Word-left / Home / End / Delete / Kill across wrapped rows
+		editor_move_word_right(&ed)
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		editor_move_end(&ed)
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		editor_move_word_left(&ed)
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		editor_move_home(&ed)
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		// 6. Shrink across exact wrap boundary `2 * term_w` (48 cols -> 47 -> 24 -> 23) and verify zero stale cells
+		editor_set_line(&ed, strings.repeat("x", term_w * 2 - len(prompt_plain) + 1, context.temp_allocator)) // 49 total cols
+		ed.cursor = 2
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		editor_delete_char(&ed) // 49 -> 48 total cols (exact multiple of term_w!)
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		editor_delete_char(&ed) // 48 -> 47 total cols
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		// 7. History Up/Down between 3-row wrapped entry and 1-row short entry, plus inline ghost on wrapped row
+		testing.expect(t, editor_history_prev(&ed), "expected history prev 1")
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		testing.expect(t, editor_history_prev(&ed), "expected history prev 2 (long wrapped)")
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		// Move back to row 0 on the recalled long history line, then press Down to switch to the short 1-row entry
+		ed.cursor = 4
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		testing.expect(t, editor_history_next(&ed), "expected history next back to short entry")
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		// Prefix of `long_hist` that already wraps onto row 1, verifying ghost text on wrapped row
+		wrapped_prefix := long_hist[:28] // 7 + 28 = 35 cols -> row 1 col 11
+		editor_set_line(&ed, wrapped_prefix)
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w, true))
+		rem_ghost, _ := clamp_ghost_to_columns(long_hist[28:], term_w - 1 - ((len(prompt_plain) + len(wrapped_prefix)) % term_w), context.temp_allocator)
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, rem_ghost)
+
+		// 8. UTF-8 multi-byte (`λ`), tab expansion (`\t`), and 2-col wide CJK (`你好`) wrapping at right margin
+		utf8_line := "val λ = \"你好世界\"\t+ 42"
+		editor_set_line(&ed, utf8_line)
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w, false))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+		for editor_move_left(&ed) {
+			sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w, false))
+			assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+		}
+
+		// 9. Reverse search (`Ctrl+R`) displaying a multi-row match and transitioning back to normal prompt
+		sim_term_feed(&sim, build_reverse_search_sequence(&ed, "map", long_hist, true, term_w))
+		editor_set_line(&ed, "val x = 1")
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w, false))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+
+		// 10. Submitting (`Enter`) while cursor sits on row 0 of a 3-row wrapped line must land below ALL wrapped rows
+		editor_set_line(&ed, long_hist)
+		ed.cursor = 3 // row 0!
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w, false))
+		assert_screen_matches_editor(t, &sim, &ed, 0, prompt_plain, "")
+		expected_next_row := (len(prompt_plain) + len(long_hist) - 1) / term_w + 1
+		sim_term_feed(&sim, build_finish_prompt_sequence(&ed, prompt_colored, term_w))
+		testing.expect_value(t, sim.row, expected_next_row)
+		testing.expect_value(t, sim.col, 0)
+
+		// 11. Next prompt starts cleanly at `expected_next_row` without clobbering submitted multi-row line above
+		origin2 := sim.row
+		editor_reset_line(&ed)
+		editor_set_line(&ed, strings.repeat("z", term_w - len(prompt_plain), context.temp_allocator)) // exact term_w cols!
+		ed.cursor = 1
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w, false))
+		assert_screen_matches_editor(t, &sim, &ed, origin2, prompt_plain, "")
+		// Submitting an exact `term_w`-column line lands on `origin2 + 1` (no spurious extra blank line!)
+		sim_term_feed(&sim, build_finish_prompt_sequence(&ed, prompt_colored, term_w))
+		testing.expect_value(t, sim.row, origin2 + 1)
+		testing.expect_value(t, sim.col, 0)
+
+		// 12. Tab completion menu & Ctrl+C interrupt from row 0 of a multi-row wrapped line
+		origin3 := sim.row
+		editor_reset_line(&ed)
+		editor_set_line(&ed, typo_line) // 7 + 50 = 57 cols -> 3 rows (origin3 .. origin3 + 2)
+		ed.cursor = 4 // row 0!
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w, false))
+		assert_screen_matches_editor(t, &sim, &ed, origin3, prompt_plain, "")
+
+		sim_term_feed(&sim, build_advance_below_prompt_sequence(&ed))
+		testing.expect_value(t, sim.row, origin3 + 3)
+		testing.expect_value(t, sim.col, 0)
+		sim_term_feed(&sim, "  candA  candB\r\n")
+		origin4 := sim.row
+		testing.expect_value(t, origin4, origin3 + 4)
+		sim_term_feed(&sim, build_redraw_prompt_sequence(&ed, prompt_colored, term_w, false))
+		assert_screen_matches_editor(t, &sim, &ed, origin4, prompt_plain, "")
+
+		sim_term_feed(&sim, build_interrupt_prompt_sequence(&ed, prompt_colored, term_w))
+		testing.expect_value(t, sim.row, origin4 + 3)
+		testing.expect_value(t, sim.col, 0)
+	}
 }
