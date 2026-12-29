@@ -1025,6 +1025,18 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 		if qobj, ok := resolve_pkg_object(c, fs, e.Name); ok {
 			return make_named_type(qobj, nil, c.arena)
 		}
+		if e.Name == "None" {
+			return make_named_type("Option", nil, c.arena)
+		}
+		if e.Name == "Nil" {
+			return make_named_type("List", nil, c.arena)
+		}
+		if mod_name, is_mod := resolve_ident_as_stdlib_module(c, fs, e.Name); is_mod {
+			switch mod_name {
+			case "StdIn", "StdOut", "StdErr", "Console":
+				return make_named_type(mod_name, nil, c.arena)
+			}
+		}
 
 	case ast.StBinary:
 		switch e.Op {
@@ -1087,6 +1099,9 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 				}
 			}
 			if mod_name, is_mod := resolve_ident_as_stdlib_module(c, fs, id.Name); is_mod {
+				if mod_name == "Option" && e.Member == "None" {
+					return make_named_type("Option", nil, c.arena)
+				}
 				if minfo, ok := lookup_stdlib_module_member(mod_name, e.Member); ok && (!minfo.is_method || minfo.params == "()") {
 					return parse_simple_stdlib_ret_type(minfo.ret_type, nil, c.arena)
 				}
@@ -1157,9 +1172,71 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 				}
 				return make_named_type("Option", nil, c.arena)
 			case "StringBuilder", "MutableMap", "Map":
+				if (id.Name == "Map" || id.Name == "MutableMap") && len(e.TypeArgs) == 0 && len(e.Args) > 0 {
+					if elem_t := infer_lsp_expr_type(c, fs, ctx, e.Args[0]); elem_t != nil {
+						if tup, is_tup := elem_t^.(ast.StTupleType); is_tup && len(tup.ElemTypes) == 2 {
+							return make_named_type(id.Name, tup.ElemTypes, c.arena)
+						}
+					}
+				}
 				return make_named_type(id.Name, e.TypeArgs, c.arena)
 			case "Ok", "Err":
 				return make_named_type("Result", e.TypeArgs, c.arena)
+			case "assertSome":
+				if len(e.TypeArgs) == 1 do return e.TypeArgs[0]
+				if len(e.Args) >= 1 {
+					if ot := infer_lsp_expr_type(c, fs, ctx, e.Args[0]); ot != nil {
+						if ot_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, ot); ot_r != nil {
+							if nt, is_nt := ot_r^.(ast.StNamedType); is_nt && clean_qkey_display(nt.Name) == "Option" && len(nt.TypeArgs) >= 1 {
+								return nt.TypeArgs[0]
+							}
+						}
+					}
+				}
+			case "assertOk", "assertErr":
+				if len(e.TypeArgs) >= 1 && id.Name == "assertOk" do return e.TypeArgs[0]
+				if len(e.TypeArgs) >= 2 && id.Name == "assertErr" do return e.TypeArgs[1]
+				if len(e.Args) >= 1 {
+					if rt := infer_lsp_expr_type(c, fs, ctx, e.Args[0]); rt != nil {
+						if rt_r := resolve_type_alias(c, fs.pkg_id, fs.file_imports, rt); rt_r != nil {
+							if nt, is_nt := rt_r^.(ast.StNamedType); is_nt && clean_qkey_display(nt.Name) == "Result" {
+								if id.Name == "assertOk" && len(nt.TypeArgs) >= 1 do return nt.TypeArgs[0]
+								if id.Name == "assertErr" && len(nt.TypeArgs) >= 2 do return nt.TypeArgs[1]
+							}
+						}
+					}
+				}
+			}
+			if mod_name, is_mod := resolve_ident_as_stdlib_module(c, fs, id.Name); is_mod {
+				switch mod_name {
+				case "File":
+					rargs := make([]^ast.StType, 2, c.arena)
+					rargs[0] = make_named_type("File", nil, c.arena)
+					rargs[1] = make_named_type("IoError", nil, c.arena)
+					return make_named_type("Result", rargs, c.arena)
+				case "DateTime":
+					rargs := make([]^ast.StType, 2, c.arena)
+					rargs[0] = make_named_type("DateTime", nil, c.arena)
+					rargs[1] = make_named_type("String", nil, c.arena)
+					return make_named_type("Result", rargs, c.arena)
+				case "Task", "Future":
+					if len(e.TypeArgs) == 1 do return make_named_type("Future", e.TypeArgs, c.arena)
+					if len(e.Args) == 1 {
+						if ft := infer_lsp_expr_type(c, fs, ctx, e.Args[0]); ft != nil {
+							if fn_t, is_fn := ft^.(ast.StFuncType); is_fn && fn_t.ReturnType != nil {
+								targs := make([]^ast.StType, 1, c.arena)
+								targs[0] = fn_t.ReturnType
+								return make_named_type("Future", targs, c.arena)
+							}
+						}
+					}
+					return make_named_type("Future", nil, c.arena)
+				case "Channel", "Ordering":
+					return make_named_type(mod_name, e.TypeArgs, c.arena)
+				case "CliSpec", "CPtr", "Bytes", "Regex", "ULong", "Duration", "Json",
+				     "HttpResponse", "TarEntry", "ZipEntry", "Mutex", "AtomicInt":
+					return make_named_type(mod_name, nil, c.arena)
+				}
 			}
 			if fs.has_this {
 				owner := fs.enclosing_class
@@ -1191,6 +1268,17 @@ infer_lsp_expr_type :: proc(c: ^StCompiler, fs: ^FuncScope, ctx: ^IndexWalkCtx, 
 					}
 				}
 				if mod_name, is_mod := resolve_ident_as_stdlib_module(c, fs, id.Name); is_mod {
+					if mod_name == "Option" && mc.Member == "Some" && len(e.Args) == 1 {
+						if elem_t := infer_lsp_expr_type(c, fs, ctx, e.Args[0]); elem_t != nil {
+							targs := make([]^ast.StType, 1, c.arena)
+							targs[0] = elem_t
+							return make_named_type("Option", targs, c.arena)
+						}
+						return make_named_type("Option", e.TypeArgs, c.arena)
+					}
+					if mod_name == "Result" && (mc.Member == "Ok" || mc.Member == "Err") && len(e.Args) == 1 {
+						return make_named_type("Result", e.TypeArgs, c.arena)
+					}
 					if minfo, ok := lookup_stdlib_module_member(mod_name, mc.Member); ok {
 						if minfo.ret_type == "Any" {
 							return make_named_type(mod_name, e.TypeArgs, c.arena)
@@ -1606,6 +1694,50 @@ walk_pattern_bindings :: proc(ctx: ^IndexWalkCtx, pat: ast.StPattern, expected_t
 					sub_types = make([]^ast.StType, len(ec.Params), ctx.arena)
 					for ep, idx in ec.Params do sub_types[idx] = ep.Type
 				}
+			} else if (p.EnumName == "Option" && p.TagName == "Some") || (p.EnumName == "Result" && p.TagName == "Ok") {
+				if len(p.SubPatterns) == 1 && expected_t != nil {
+					if nt, is_nt := expected_t^.(ast.StNamedType); is_nt && len(nt.TypeArgs) >= 1 {
+						sub_types = make([]^ast.StType, 1, ctx.arena)
+						sub_types[0] = nt.TypeArgs[0]
+					}
+				}
+			} else if p.EnumName == "Result" && p.TagName == "Err" && len(p.SubPatterns) == 1 && expected_t != nil {
+				if nt, is_nt := expected_t^.(ast.StNamedType); is_nt && len(nt.TypeArgs) >= 2 {
+					sub_types = make([]^ast.StType, 1, ctx.arena)
+					sub_types[0] = nt.TypeArgs[1]
+				}
+			} else if mod_name, is_mod := resolve_ident_as_stdlib_module(c, fs, p.EnumName); is_mod && len(p.SubPatterns) == 1 {
+				switch mod_name {
+				case "IoError", "NetError":
+					sub_types = make([]^ast.StType, 1, ctx.arena)
+					sub_types[0] = make_named_type("String", nil, ctx.arena)
+				case "SeekFrom":
+					sub_types = make([]^ast.StType, 1, ctx.arena)
+					sub_types[0] = make_named_type("Int", nil, ctx.arena)
+				case "Json":
+					switch p.TagName {
+					case "Bool":
+						sub_types = make([]^ast.StType, 1, ctx.arena)
+						sub_types[0] = make_named_type("Boolean", nil, ctx.arena)
+					case "Num":
+						sub_types = make([]^ast.StType, 1, ctx.arena)
+						sub_types[0] = make_named_type("Double", nil, ctx.arena)
+					case "Str":
+						sub_types = make([]^ast.StType, 1, ctx.arena)
+						sub_types[0] = make_named_type("String", nil, ctx.arena)
+					case "Arr":
+						la := make([]^ast.StType, 1, ctx.arena)
+						la[0] = make_named_type("Json", nil, ctx.arena)
+						sub_types = make([]^ast.StType, 1, ctx.arena)
+						sub_types[0] = make_named_type("List", la, ctx.arena)
+					case "Obj":
+						ma := make([]^ast.StType, 2, ctx.arena)
+						ma[0] = make_named_type("String", nil, ctx.arena)
+						ma[1] = make_named_type("Json", nil, ctx.arena)
+						sub_types = make([]^ast.StType, 1, ctx.arena)
+						sub_types[0] = make_named_type("Map", ma, ctx.arena)
+					}
+				}
 			}
 		} else if qcls, is_cls := resolve_pkg_class(c, fs, p.TagName); is_cls {
 			cls := c.classes[qcls]
@@ -1629,6 +1761,11 @@ walk_pattern_bindings :: proc(ctx: ^IndexWalkCtx, pat: ast.StPattern, expected_t
 			if nt, is_nt := expected_t^.(ast.StNamedType); is_nt && len(nt.TypeArgs) >= 2 {
 				sub_types = make([]^ast.StType, 1, ctx.arena)
 				sub_types[0] = nt.TypeArgs[1]
+			}
+		} else {
+			eff_tag := canonicalize_type_head(c, fs, p.TagName)
+			if bfields, is_bcs := builtin_case_struct_field_types(eff_tag, ctx.arena); is_bcs {
+				sub_types = bfields
 			}
 		}
 
@@ -2017,6 +2154,12 @@ record_ident_ref :: proc(ctx: ^IndexWalkCtx, name: string, span: ast.ByteSpan) {
 	}
 	if pinfo, ok_p := lookup_prelude_function(name); ok_p {
 		append(&ctx.ifile.refs, SymRef{span = span, hover_sig = pinfo.signature, hover_doc = pinfo.doc, type_str = pinfo.ret_type})
+		return
+	}
+	if !is_shadowed(c, fs, name) {
+		if tdoc, ok_t := lookup_stdlib_type_doc(name); ok_t {
+			append(&ctx.ifile.refs, SymRef{span = span, hover_sig = tdoc.signature, hover_doc = tdoc.doc, type_str = name})
+		}
 	}
 }
 
@@ -2341,6 +2484,16 @@ resolve_call_signature_info :: proc(ctx: ^IndexWalkCtx, call: ast.StCall) -> (si
 		}
 		if pinfo, ok_p := lookup_prelude_function(id.Name); ok_p {
 			return pinfo.signature, pinfo.doc, parse_stdlib_params_summary(pinfo.params, ctx.arena), pinfo.name, true
+		}
+		if mod_name, is_mod := resolve_ident_as_stdlib_module(c, fs, id.Name); is_mod {
+			if minfo, ok_a := lookup_stdlib_module_member(mod_name, "apply"); ok_a {
+				return minfo.signature, minfo.doc, parse_stdlib_params_summary(minfo.params, ctx.arena), id.Name, true
+			}
+			if cinfo, has_c := lookup_stdlib_type_creation(mod_name); has_c && cinfo.kind == .Direct_Ctor {
+				if minfo, ok_o := lookup_stdlib_module_member(mod_name, "of"); ok_o {
+					return minfo.signature, minfo.doc, parse_stdlib_params_summary(minfo.params, ctx.arena), id.Name, true
+				}
+			}
 		}
 	} else if mc, is_mem := call.Callee^.(ast.StMember); is_mem {
 		if id, is_id := mc.Object^.(ast.StIdent); is_id {

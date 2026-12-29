@@ -33,7 +33,7 @@ import geometry.{Point, Circle as RoundShape}
 import geo "geometry"
 ```
 
-You can also use `import std.<module>.*` for built-in standard library packages—most notably `import std.test.*` for test assertions!
+> **Note:** Every built-in standard library type, module object, and test assertion (`Fs`, `File`, `FileStat`, `Path`, `Math`, `Json`, `Http`, `Net`, `Task`, `Channel`, `Signal`, `Ffi`, `CPtr`, `assertEq`, etc.) is already available right from the top level without needing imports! The `std.<module>` hierarchy is preserved for documentation (`stock docs std.fs`, `:doc std.ffi`), and `import std.<module>.*` / `import std.<module>` remain optionally available if you want unqualified module functions (such as `import std.math.*` for `sin`, `cos`, `PI`) or short aliases.
 
 ### Project Manifests (`stock.toml`) & Cross-Repository Libraries
 
@@ -57,12 +57,10 @@ netutil  = { path = "../dist/netutil.star" }
 
 ## 2. Writing Unit Tests (`@test`)
 
-StOck has a built-in test runner—no third-party test framework needed. Import `std.test.*` and mark zero-argument functions with `@test` or `@test("description")`:
+StOck has a built-in test runner and top-level assertion helpers (`assertEq`, `assertOk`, `assertSome`, `fail`, etc.)—no third-party test framework or imports needed. Mark zero-argument functions with `@test` or `@test("description")`:
 
 ```st
 // math_test.st
-import std.test.*
-
 def clamp(n: Int, lo: Int, hi: Int): Int =
 	if n < lo then lo
 	else if n > hi then hi
@@ -133,9 +131,6 @@ stock --disasm main.st
 StOck runs parallel tasks across isolated OS worker-VM threads with zero GC lock contention (`Task`, `Future`), coordinates messages over bounded/unbounded/rendezvous `Channel`s (plus `Mutex`, `AtomicInt`, and non-blocking `Poll`), and traps OS signals safely at VM safe points (`Signal`):
 
 ```st
-import std.concurrent.{Task, Channel}
-import std.signal.{Signal}
-
 @main def run(): Unit =
 	val _ = Signal.on("SIGINT", sig => println(s"Caught $sig — shutting down cleanly"))
 
@@ -158,11 +153,9 @@ import std.signal.{Signal}
 
 ## 5. Calling External C Libraries (`std.ffi`)
 
-Need to bind a native C shared library (such as `libc`, `libm`, SQLite, curl, or SDL) at runtime without modifying the VM? Use `std.ffi` (`Ffi.open`, `Ffi.libc`, `Ffi.libm`, `Ffi.nullPtr`, `Ffi.withBuffer`, `Ffi.withCString`):
+Need to bind a native C shared library (such as `libc`, `libm`, SQLite, curl, or SDL) at runtime without modifying the VM? Use `Ffi` (`Ffi.open`, `Ffi.libc`, `Ffi.libm`, `Ffi.nullPtr`, `Ffi.withBuffer`, `Ffi.withCString`):
 
 ```st
-import std.ffi.{Ffi}
-
 @main def run(): Unit =
 	val libc = Ffi.libc().unwrap
 	defer libc.close()

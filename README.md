@@ -152,7 +152,7 @@ chmod +x path/to/script.st
 
 ## Standard Library Overview
 
-Most everyday types and modules (`println`, `String`, `List`, `Map`, `Set`, `Option`, `Result`, `Fs`, `Path`, `Math`, etc.) are ready to use without boilerplate imports, or can be imported explicitly via `import std.<module>.*`. Browse the [Standard Library Reference](https://bendyland.github.io/StOck/#stdlib) (or [`docs/index.html`](docs/index.html) offline) for every signature and example.
+All standard library types, modules, and test assertions (`println`, `String`, `List`, `Map`, `Set`, `Option`, `Result`, `Fs`, `File`, `Path`, `Math`, `Json`, `Toml`, `Http`, `Net`, `Task`, `Channel`, `Ffi`, `CPtr`, `assertEq`, etc.) are built-in at the top level and ready to use without imports (while keeping their `std.*` package hierarchy for `stock docs` / `:doc`, plus optional `import std.<module>.*` / `import std.<module>` support for wildcard members or aliases). Browse the [Standard Library Reference](https://bendyland.github.io/StOck/#stdlib) (or [`docs/index.html`](docs/index.html) offline) for every signature and example.
 
 | Area | Modules & Types | Highlights |
 | --- | --- | --- |

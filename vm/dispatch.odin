@@ -429,11 +429,11 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 	case nil:
 		return expected == "Unit" || expected == "Null"
 	case i64:
-		return expected == "Int" || expected == "Long" || expected == "Byte" || expected == "UInt" || expected == "ULong"
+		return expected == "Int" || expected == "Long" || expected == "Short" || expected == "Byte" || expected == "UInt" || expected == "ULong"
 	case f64:
-		return expected == "Double"
+		return expected == "Double" || expected == "Float"
 	case bool:
-		return expected == "Boolean"
+		return expected == "Boolean" || expected == "Bool"
 	case rune:
 		return expected == "Char"
 	case string:
@@ -443,15 +443,15 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 		if !exists do return false
 		#partial switch x in obj {
 		case ^heap.List:
-			return expected == "List"
+			return expected == "List" || expected == "Seq"
 		case ^heap.Array:
-			return expected == "Array"
+			return expected == "Array" || expected == "Seq"
 		case ^heap.Bytes:
 			return expected == "Bytes"
 		case ^heap.ArrayBuffer:
-			return expected == "ArrayBuffer"
+			return expected == "ArrayBuffer" || expected == "Seq"
 		case ^heap.Deque:
-			return expected == "Deque"
+			return expected == "Deque" || expected == "Seq"
 		case ^heap.PriorityQueue:
 			return expected == "PriorityQueue"
 		case ^heap.StringBuilder:
@@ -521,14 +521,14 @@ check_runtime_type :: proc(vm: ^VM, target: types.Data, expected: string, alloca
 			if x.tag == "$Tuple" {
 				return expected == "Tuple"
 			}
-			if x.tag == "IO#StdErr" && expected == "StdOut" {
-				return true
+			if strings.has_suffix(x.tag, "#Module") {
+				return expected == x.tag[:len(x.tag) - 7]
 			}
-			if x.tag == "Math#Module" {
-				return expected == "Math"
-			}
-			if x.tag == "Bytes#Module" {
-				return expected == "Bytes"
+			if strings.has_prefix(x.tag, "IO#") {
+				io_short := x.tag[3:]
+				if expected == io_short || (io_short == "StdErr" && expected == "StdOut") {
+					return true
+				}
 			}
 			if is_res, _ := is_result_variant(x.tag); is_res && expected == "Result" {
 				return true

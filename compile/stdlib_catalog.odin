@@ -64,8 +64,19 @@ PRELUDE_FUNCTIONS := [?]StdMemberInfo{
 	{"printf", true, "(fmt: String, args: Any*)", "Unit", "def printf(fmt: String, args: Any*): Unit", "Formats and prints values to standard output."},
 	{"eprintln", true, "(value: Any)", "Unit", "def eprintln(value: Any): Unit", "Prints a value followed by a newline to standard error."},
 	{"eprint", true, "(value: Any)", "Unit", "def eprint(value: Any): Unit", "Prints a value to standard error without a trailing newline."},
+	{"eprintf", true, "(fmt: String, args: Any*)", "Unit", "def eprintf(fmt: String, args: Any*): Unit", "Formats and prints values to standard error."},
 	{"readLine", true, "()", "Option[String]", "def readLine(): Option[String]", "Reads the next line from standard input, or None on EOF."},
 	{"assert", true, "(cond: Boolean, msg: String = \"\")", "Unit", "def assert(cond: Boolean, msg: String = \"\"): Unit", "Aborts execution if cond is false, displaying the optional failure message."},
+	{"assertEq", true, "(actual: T, expected: T, msg: String = \"\")", "Unit", "def assertEq[T](actual: T, expected: T, msg: String = \"\"): Unit", "Fails the active @test (or aborts) if actual != expected under deep structural equality."},
+	{"assertNe", true, "(actual: T, unexpected: T, msg: String = \"\")", "Unit", "def assertNe[T](actual: T, unexpected: T, msg: String = \"\"): Unit", "Fails the active @test (or aborts) if actual == unexpected."},
+	{"assertTrue", true, "(cond: Boolean, msg: String = \"\")", "Unit", "def assertTrue(cond: Boolean, msg: String = \"\"): Unit", "Fails the active @test (or aborts) if cond is false."},
+	{"assertFalse", true, "(cond: Boolean, msg: String = \"\")", "Unit", "def assertFalse(cond: Boolean, msg: String = \"\"): Unit", "Fails the active @test (or aborts) if cond is true."},
+	{"assertApprox", true, "(actual: Double, expected: Double, eps: Double = 1e-9)", "Unit", "def assertApprox(actual: Double, expected: Double, eps: Double = 1e-9): Unit", "Fails the active @test (or aborts) if |actual - expected| > eps."},
+	{"assertSome", true, "(opt: Option[T])", "T", "def assertSome[T](opt: Option[T]): T", "Asserts that opt is Some(v) and returns v."},
+	{"assertNone", true, "(opt: Option[T])", "Unit", "def assertNone[T](opt: Option[T]): Unit", "Asserts that opt is None."},
+	{"assertOk", true, "(res: Result[T, E])", "T", "def assertOk[T, E](res: Result[T, E]): T", "Asserts that res is Ok(v) and returns v."},
+	{"assertErr", true, "(res: Result[T, E])", "E", "def assertErr[T, E](res: Result[T, E]): E", "Asserts that res is Err(e) and returns e."},
+	{"fail", true, "(msg: String = \"Test failed\")", "Unit", "def fail(msg: String = \"Test failed\"): Nothing", "Unconditionally fails the active @test (or aborts) with msg."},
 	{"Some", true, "(value: T)", "Option[T]", "case Some[T](value: T): Option[T]", "Constructs a present Option[T] wrapping value."},
 	{"None", false, "", "Option[Any]", "case None: Option[Nothing]", "Represents an absent Option value."},
 	{"Ok", true, "(value: T)", "Result[T, E]", "case Ok[T, E](value: T): Result[T, E]", "Constructs a successful Result[T, E] wrapping value."},
@@ -1901,6 +1912,9 @@ lookup_stdlib_instance_member :: proc(type_head: string, member: string) -> (Std
 			return m, true
 		}
 	}
+	if type_head == "StdIn" || type_head == "StdOut" || type_head == "StdErr" || type_head == "Console" {
+		return lookup_stdlib_module_member(type_head, member)
+	}
 	return {}, false
 }
 
@@ -2134,7 +2148,7 @@ STD_ERRORS_ITEMS := [?]StdImportItem{
 }
 
 STD_TEST_ITEMS := [?]StdImportItem{
-	{"Assert", "object Assert", "Structural @test assertions brought directly into scope by `import std.test.*`", "Assert", ""},
+	{"Assert", "object Assert", "Structural @test assertions (assertEq, assertOk, assertSome, ... are also built into the global prelude)", "Assert", ""},
 }
 
 STDLIB_IMPORT_OVERVIEWS := [?]StdImportOverview{
@@ -2480,8 +2494,8 @@ LANGUAGE_CONSTRUCT_DOCS := [?]StdLanguageConstructDoc{
 	{
 		"@test", LANG_ALIASES_TEST[:],
 		"annotation @test — Unit Test Case",
-		"Registers a test discovered and executed by `stock test` (supports optional display label and `import std.test.*` assertions).",
-		"import std.test.*\n\n@test(\"addition commutes\")\ndef testAdd(): Unit =\n\tassertEq(2 + 3, 3 + 2)",
+		"Registers a test discovered and executed by `stock test` (supports optional display label and built-in `assertEq`, `assertOk`, `assertSome`, `fail`, etc. assertions).",
+		"@test(\"addition commutes\")\ndef testAdd(): Unit =\n\tassertEq(2 + 3, 3 + 2)",
 	},
 	{
 		"@tailrec", LANG_ALIASES_TAILREC[:],
@@ -2575,9 +2589,9 @@ LANGUAGE_CONSTRUCT_DOCS := [?]StdLanguageConstructDoc{
 	},
 	{
 		"import", LANG_ALIASES_IMPORT[:],
-		"keyword import / using / package — Modules & Standard Library Imports",
-		"Imports standard library modules (`std.*`), local multi-file `package` directories, or precompiled `.star` archives (`stock.toml` / `-L`). Supports aliases, selective `{A, B as C}` imports, and `.*` / `using import` wildcards.",
-		"package myapp\n\nimport std.fs.{File, FileStat}\nimport std.test.*\nimport geom \"./geometry\"",
+		"keyword import / using / package — Packages & Module Imports",
+		"Imports local multi-file `package` directories or precompiled `.star` archives (`stock.toml` / `-L`), supporting aliases, selective `{A, B as C}` imports, and `.*` / `using import` wildcards. All standard library types, modules, and assertions are built-in at the top level without imports (`import std.<module>.*` / `import std.<module>` remain supported for optional wildcard members or aliases).",
+		"package myapp\n\nimport geometry.*\nimport geometry.{Point, Circle as RoundShape}\nimport geom \"./geometry\"",
 	},
 	{
 		"defer", LANG_ALIASES_DEFER[:],

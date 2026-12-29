@@ -98,7 +98,8 @@ REPL_KEYWORDS := [?]string{
 }
 
 REPL_PRIMITIVE_TYPES := [?]string{
-	"Int", "Long", "ULong", "UInt", "Short", "Byte", "Double", "Float", "Boolean", "Char", "String", "Bytes", "Unit", "Any",
+	"Int", "Long", "ULong", "UInt", "Short", "Byte", "Double", "Float", "Boolean", "Char", "String", "Bytes",
+	"Seq", "Range", "Unit", "Any", "Nothing",
 }
 
 build_preamble_text :: proc(
@@ -480,6 +481,11 @@ populate_repl_dot_candidates :: proc(
 		}
 		for sm in compile.get_stdlib_instance_members(type_head) {
 			add_cand_unique(out, seen, sm.name, sm.name, sm.signature, ident_prefix, alloc)
+		}
+		if type_head == "StdIn" || type_head == "StdOut" || type_head == "StdErr" || type_head == "Console" {
+			for sm in compile.get_stdlib_module_members(type_head) {
+				add_cand_unique(out, seen, sm.name, sm.name, sm.signature, ident_prefix, alloc)
+			}
 		}
 	}
 
@@ -984,7 +990,7 @@ render_stdlib_root_index :: proc(use_color: bool, alloc: mem.Allocator) -> strin
 	} else {
 		strings.write_string(&b, title)
 	}
-	strings.write_string(&b, "\n  Built-in standard library packages available via `import std.<module>` or `import std.<module>.*`.")
+	strings.write_string(&b, "\n  All standard library types, modules, and test assertions are built-in at the top level without imports (organized into `std.*` packages for documentation; optional `import std.<module>.*` / `import std.<module>` forms are also supported).")
 	write_doc_section_header(&b, "Available Standard Library Imports:", use_color)
 
 	max_name := 0
@@ -1098,9 +1104,10 @@ render_stdlib_import_overview :: proc(ov: compile.StdImportOverview, use_color: 
 	}
 	strings.write_string(&b, "\n  ")
 	strings.write_string(&b, ov.description)
+	strings.write_string(&b, "\n  All types and modules in this package are built-in at the top level without imports.")
 
-	// 1. Import syntax forms & scope behavior
-	write_doc_section_header(&b, "Import Forms:", use_color)
+	// 1. Optional import syntax forms & scope behavior
+	write_doc_section_header(&b, "Optional Import Forms:", use_color)
 	if len(ov.wildcard_owner) > 0 {
 		fmt.sbprintf(&b, "\n    import %s.*            — brings %s.* members directly into scope", ov.name, ov.wildcard_owner)
 		if len(ov.default_alias) > 0 {
@@ -1216,7 +1223,7 @@ render_stdlib_import_overview :: proc(ov: compile.StdImportOverview, use_color: 
 
 render_stdlib_symbol_overview :: proc(md: compile.StdModuleDoc, sym_name: string, use_color: bool, alloc: mem.Allocator) -> string {
 	b := strings.builder_make(alloc)
-	sig := fmt.tprintf("%s  [import %s]", md.signature, md.import_path) if len(md.import_path) > 0 else md.signature
+	sig := fmt.tprintf("%s  [%s]", md.signature, md.import_path) if len(md.import_path) > 0 else md.signature
 	if use_color {
 		fmt.sbprintf(&b, "\x1b[1;36m%s\x1b[0m", sig)
 	} else {

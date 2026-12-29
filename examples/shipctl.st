@@ -1,16 +1,4 @@
 // shipctl.st — Self-contained StOck release bundler, encrypted vault & local artifact mirror CLI
-import std.cli.Cli
-import std.toml.Toml
-import std.json.Json
-import std.compress.Gzip
-import std.archive.{Tar, TarEntry, Zip}
-import std.crypto.Crypto
-import std.encoding.Base64
-import std.http.{Http, HttpResponse}
-import std.fs.Fs
-import std.path.Path
-import std.os.Sys
-import std.process.Process
 
 enum ReleaseChannel:
 	case Alpha

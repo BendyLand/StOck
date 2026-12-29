@@ -53,7 +53,8 @@ STOCK_KEYWORDS := [?]string{
 }
 
 STOCK_BUILTIN_TYPES := [?]string{
-	"Int", "Long", "ULong", "UInt", "Short", "Byte", "Double", "Float", "Boolean", "Char", "String", "Bytes", "Unit", "Any",
+	"Int", "Long", "ULong", "UInt", "Short", "Byte", "Double", "Float", "Boolean", "Char", "String", "Bytes",
+	"Seq", "Range", "Unit", "Any", "Nothing",
 }
 
 // ============================================================================
@@ -800,6 +801,11 @@ populate_dot_site_completions :: proc(
 			for sm in compile.get_stdlib_instance_members(type_head) {
 				append_std_member_comp(items, &seen, sm, prefix, "1")
 			}
+			if type_head == "StdIn" || type_head == "StdOut" || type_head == "StdErr" || type_head == "Console" {
+				for sm in compile.get_stdlib_module_members(type_head) {
+					append_std_member_comp(items, &seen, sm, prefix, "1")
+				}
+			}
 		}
 	}
 }
@@ -1034,6 +1040,18 @@ handle_completion :: proc(s: ^LspServer, id: RpcId, params: json.Object, alloc: 
 				kind        = LSP_COMP_MODULE,
 				detail      = smod.signature,
 				doc         = smod.doc,
+				sort_prefix = "4",
+			})
+		}
+	}
+	for tdoc in compile.STDLIB_BUILTIN_TYPE_DOCS {
+		if !seen[tdoc.name] && has_case_insensitive_prefix(tdoc.name, ident_prefix) {
+			seen[tdoc.name] = true
+			append(&items, CompEntry{
+				label       = tdoc.name,
+				kind        = LSP_COMP_CLASS,
+				detail      = tdoc.signature,
+				doc         = tdoc.doc,
 				sort_prefix = "4",
 			})
 		}

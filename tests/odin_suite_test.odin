@@ -2184,7 +2184,7 @@ def openAndWrite(p: String): Result[String, IoError] =
 		{
 			name = "neg_std_expr_prefix.st",
 			code = "@main def run(): Unit =\n\tval x = std.fs.File(\"README.md\")\n",
-			frag = "'std' is an import prefix, not a runtime value",
+			frag = "'std' is a documentation/import namespace, not a runtime value",
 		},
 		{
 			name = "neg_std_unknown_symbol.st",
@@ -3586,4 +3586,140 @@ def walkSum(xs: List[Int], acc: Long = 0L): Long =
 
 	out_star := run_stock_snippet(t, &h, "perf_opts_regression_star.st", src, via_star = true)
 	testing.expect_value(t, strings.trim_space(out_star), "ALL_OK")
+}
+
+@(test)
+test_all_stdlib_available_at_top_level_without_imports :: proc(t: ^testing.T) {
+	h := init_test_harness(t)
+	defer destroy_test_harness(&h)
+
+	// Zero `import` declarations: exercises built-in types, module objects, direct constructors,
+	// built-in ADT destructuring, runtime `: Type` tests, I/O stream value types, and `@test` assertions.
+	src := `
+def inspectIoErr(r: Result[FileStat, IoError]): String =
+	r match
+		case Ok(st) => s"stat:${st.isFile}"
+		case Err(IoError.NotFound(msg)) => msg.trim.toUpperCase
+		case Err(e) => e.kind
+
+def inspectSeek(s: SeekFrom): Int =
+	s match
+		case SeekFrom.Start(pos) => pos + 1
+		case SeekFrom.Current(d) => d
+		case SeekFrom.End(d)     => -d
+
+def inspectRuntimeType(x: Any): String =
+	x match
+		case st: FileStat     => s"filestat:${st.isFile}"
+		case xs: Seq[Int]     => s"seq:${xs.length}"
+		case sc: StdIn        => s"stdin:${sc.readInt()}"
+		case p: CPtr          => s"cptr:${p.isNull}"
+		case resp: HttpResponse => s"http:${resp.status}"
+		case _                => "other"
+
+def readFromScanner(sc: StdIn): Int =
+	sc.readInt() + sc.readInt()
+
+def writeToStream(out: StdOut, msg: String): Unit =
+	out.print(msg)
+
+@main def run(): Unit =
+	assertEq(inspectIoErr(Err(IoError.NotFound("  missing file  "))), "MISSING FILE")
+	assertEq(inspectSeek(SeekFrom.Start(41)), 42)
+
+	val opt1: Option[Int] = Option.Some(99)
+	val opt2: Option[Int] = Option.None
+	val res1: Result[String, NetError] = Result.Ok("connected")
+	val res2: Result[String, NetError] = Result.Err(NetError.TimedOut("5s"))
+	assertEq(assertSome(opt1), 99)
+	assertNone(opt2)
+	assertEq(assertOk(res1), "connected")
+	assertEq(assertErr(res2).kind, "TimedOut")
+
+	val spec: CliSpec = CliSpec("tool", "desc").flag("verbose", "v", "Verbose")
+	val parsed: ParsedArgs = assertOk(spec.parse(List("-v", "pos1")))
+	assertTrue(parsed.hasFlag("verbose"))
+	assertEq(assertSome(parsed.positional(0)), "pos1")
+
+	val te: TarEntry = TarEntry.file("hello.txt", Bytes.fromUtf8("tar-body"))
+	val ze: ZipEntry = ZipEntry.file("hello.txt", Bytes.fromUtf8("zip-body"))
+	val tarBytes: Bytes = Tar.create(List(te))
+	val zipBytes: Bytes = Zip.create(List(ze))
+	assertEq(assertOk(Tar.read(tarBytes)).head.text, "tar-body")
+	assertEq(assertOk(Zip.read(zipBytes)).head.text, "zip-body")
+
+	val gz: Bytes = Gzip.compress("packed")
+	assertEq(assertOk(Gzip.decompressString(gz)), "packed")
+	assertEq(Base64.decodeString(Base64.encode("stock")).unwrap, "stock")
+	val purl: ParsedUrl = assertOk(Url.parse("https://example.com:8443/api?q=1"))
+	assertEq(purl.effectivePort, 8443)
+
+	val j: Json = assertOk(Json.parse("{\"k\":\"val\"}"))
+	val jStr = j match
+		case Json.Obj(m) => m("k") match
+			case Json.Str(s) => s.toUpperCase
+			case _ => ""
+		case _ => ""
+	assertEq(jStr, "VAL")
+
+	val fut: Future[Int] = Task.spawn(() => 21 * 2)
+	val ch: Channel[Int] = Channel.bounded[Int](2)
+	val mtx: Mutex = Mutex()
+	val atom: AtomicInt = AtomicInt(10)
+	mtx.withLock(() => atom.addAndGet(fut.await()))
+	assertOk(ch.send(atom.get()))
+	assertEq(assertSome(ch.recv()), 52)
+	ch.close()
+
+	val sc: StdIn = StdIn.fromString("17\n25")
+	assertEq(readFromScanner(sc), 42)
+	val bufOut: StdOut = StdOut.buffer()
+	writeToStream(bufOut, "buffered-ok")
+	assertEq(bufOut.output, "buffered-ok")
+
+	val st: FileStat = assertOk(Fs.stat("README.md"))
+	assertEq(inspectRuntimeType(st), "filestat:true")
+	assertEq(inspectRuntimeType(ArrayBuffer(10, 20, 30)), "seq:3")
+	assertEq(inspectRuntimeType(StdIn.fromString("77")), "stdin:77")
+	assertEq(inspectRuntimeType(CPtr()), "cptr:true")
+	assertEq(inspectRuntimeType(HttpResponse.ok("hi")), "http:200")
+
+	// Built-in stdlib case class destructuring & nested constructor exhaustiveness
+	val reHit: String = Regex("([a-z]+)=([0-9]+)", "i").findFirst("user Name=99!") match
+		case Some(RegexMatch(matched, startIdx, endIdx, groups)) =>
+			s"${matched.toLower}:${endIdx - startIdx}:${groups.mkString(",")}"
+		case None => "none"
+	assertEq(reHit, "name=99:7:Name,99")
+
+	val statCheck: Boolean = Fs.stat("README.md") match
+		case Ok(FileStat(name, _, sz, _, isD, isF, _, _)) => name == "README.md" && sz > 0 && !isD && isF
+		case Err(_) => false
+	assertTrue(statCheck)
+
+	println("TOPLEVEL_STDLIB_OK")
+`
+	out := run_stock_snippet(t, &h, "toplevel_stdlib.st", src, via_star = false)
+	testing.expect_value(t, strings.trim_space(out), "TOPLEVEL_STDLIB_OK")
+
+	out_star := run_stock_snippet(t, &h, "toplevel_stdlib_star.st", src, via_star = true)
+	testing.expect_value(t, strings.trim_space(out_star), "TOPLEVEL_STDLIB_OK")
+
+	// Also verify `stock test` runner executes `@test` files without `import std.test.*`
+	test_file, _ := filepath.join({h.tmp_dir, "zero_import_test.st"}, h.alloc)
+	_ = os.write_entire_file_from_string(test_file, `
+@test("assertions and stdlib types work in @test without any imports")
+def testZeroImports(): Unit =
+	val d: Duration = Duration.ofMillis(250)
+	val re: Regex = Regex("([a-z]+)-([0-9]+)")
+	val m: RegexMatch = assertSome(re.findFirst("pkg-42"))
+	assertEq(d.toMillis, 250)
+	assertEq(m.groups, List("pkg", "42"))
+`)
+	targets := [1]string{test_file}
+	summary, ok_run := testrunner.run_stock_test_suites(testrunner.StockTestOptions{
+		targets  = targets[:],
+		via_star = false,
+		quiet    = true,
+	})
+	testing.expect(t, ok_run && summary.tests_passed == 1 && summary.tests_failed == 0, "Expected zero-import @test file to pass")
 }

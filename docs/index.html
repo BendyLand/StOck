@@ -1859,10 +1859,7 @@ println(ports.getOrElse(<span class="st">"ssh"</span>, <span class="nu">22</span
           <p>
             <code>std.concurrent</code> spawns isolated worker-VM threads across CPU cores with zero GC lock contention, coordinates work over bounded/unbounded/rendezvous <code>Channel</code>s (plus <code>Mutex</code>, <code>AtomicInt</code>, and non-blocking <code>Poll</code>), and <code>std.signal</code> delivers async-signal-safe OS signal callbacks at VM safe points:
           </p>
-          <pre><code><span class="kw">import</span> std.concurrent.{Task, Channel}
-<span class="kw">import</span> std.signal.{Signal}
-
-<span class="kw">val</span> _ = Signal.on(<span class="st">"SIGINT"</span>, sig =&gt; println(<span class="st">s"Caught $sig"</span>))
+          <pre><code><span class="kw">val</span> _ = Signal.on(<span class="st">"SIGINT"</span>, sig =&gt; println(<span class="st">s"Caught $sig"</span>))
 <span class="kw">val</span> squares = Task.parMap(<span class="nu">1</span> to <span class="nu">8</span>, n =&gt; n * n)
 
 <span class="kw">val</span> ch = Channel.bounded[<span class="ty">String</span>](<span class="nu">4</span>)
@@ -1874,9 +1871,7 @@ worker.await()</code></pre>
           <p>
             Load external <code>.so</code> / <code>.dylib</code> / <code>.dll</code> libraries dynamically and invoke exported C ABI functions without modifying the VM:
           </p>
-          <pre><code><span class="kw">import</span> std.ffi.{Ffi}
-
-<span class="kw">@main def</span> run(): <span class="ty">Unit</span> =
+          <pre><code><span class="kw">@main def</span> run(): <span class="ty">Unit</span> =
   <span class="kw">val</span> libc = Ffi.libc().unwrap
   <span class="kw">defer</span> libc.close()
   <span class="kw">val</span> strlen = libc.bind(<span class="st">"strlen"</span>, List(<span class="st">"cstring"</span>), <span class="st">"usize"</span>).unwrap
@@ -1914,7 +1909,7 @@ worker.await()</code></pre>
         <div class="cat-grid" id="stdlib-cat-grid"></div>
 
         <details class="directory-drawer" id="module-directory-drawer">
-          <summary id="module-directory-summary">Standard Library Import Paths</summary>
+          <summary id="module-directory-summary">Standard Library Package Directory</summary>
           <section class="doc-section" id="module-index" data-skip-index="true">
             <div class="module-header">
               <div class="module-title-block">
@@ -1922,7 +1917,7 @@ worker.await()</code></pre>
               </div>
             </div>
             <p class="section-desc">
-              Built-in modules are accessible through explicit <code>import std.*</code> declarations (supporting aliases, selective imports <code>{...}</code>, and wildcards <code>.*</code>) or directly by their canonical module names.
+              All standard library types, modules, and test assertions are built-in at the top level and ready to use without imports. They retain their <code>std.*</code> package hierarchy for documentation (and optional <code>import std.*</code> aliases, selective imports <code>{...}</code>, or wildcards <code>.*</code>).
             </p>
             <div class="table-wrap">
               <table>
@@ -2006,7 +2001,7 @@ stock bundle app.st -o my_app</code></pre>
   <!-- ==================================================================== -->
   <script id="stock-api-json" type="application/json">
 {
-  "version": "0.1.13",
+  "version": "0.1.14",
   "lexer": {
     "keywords": ["package", "import", "using", "comptime", "class", "object", "enum", "case", "match", "def", "val", "var", "private", "new", "if", "then", "else", "while", "do", "for", "return", "true", "false", "Nil", "null", "sealed", "trait", "extends", "with", "override", "type", "yield", "break", "continue", "defer", "extension", "let", "elif", "end"],
     "operators": ["::", "@", "?", "=>", "<-", "->", "<:", "++", "**", "|>", "~>", "<->", "<+>", "<|>", "+", "-", "*", "/", "%", "+=", "-=", "*=", "/=", "%=", "&", "&=", "|", "|=", "^", "^=", "~", "<<", "<<=", ">>", ">>=", ">>>", ">>>=", "=", "==", "!=", "<", "<=", ">", ">=", "!", "&&", "||"]
@@ -2044,8 +2039,8 @@ stock bundle app.st -o my_app</code></pre>
       "topic": "@test",
       "aliases": [],
       "headline": "annotation @test — Unit Test Case",
-      "summary": "Registers a test discovered and executed by `stock test` (supports optional display label and `import std.test.*` assertions).",
-      "syntax": "import std.test.*\n\n@test(\"addition commutes\")\ndef testAdd(): Unit =\n\tassertEq(2 + 3, 3 + 2)"
+      "summary": "Registers a test discovered and executed by `stock test` (supports optional display label and built-in `assertEq`, `assertOk`, `assertSome`, `fail`, etc. assertions).",
+      "syntax": "@test(\"addition commutes\")\ndef testAdd(): Unit =\n\tassertEq(2 + 3, 3 + 2)"
     },
     {
       "topic": "@tailrec",
@@ -2155,9 +2150,9 @@ stock bundle app.st -o my_app</code></pre>
     {
       "topic": "import",
       "aliases": ["using", "using import", "package"],
-      "headline": "keyword import / using / package — Modules & Standard Library Imports",
-      "summary": "Imports standard library modules (`std.*`), local multi-file `package` directories, or precompiled `.star` archives (`stock.toml` / `-L`). Supports aliases, selective `{A, B as C}` imports, and `.*` / `using import` wildcards.",
-      "syntax": "package myapp\n\nimport std.fs.{File, FileStat}\nimport std.test.*\nimport geom \"./geometry\""
+      "headline": "keyword import / using / package — Packages & Module Imports",
+      "summary": "Imports local multi-file `package` directories or precompiled `.star` archives (`stock.toml` / `-L`), supporting aliases, selective `{A, B as C}` imports, and `.*` / `using import` wildcards. All standard library types, modules, and assertions are built-in at the top level without imports (`import std.<module>.*` / `import std.<module>` remain supported for optional wildcard members or aliases).",
+      "syntax": "package myapp\n\nimport geometry.*\nimport geometry.{Point, Circle as RoundShape}\nimport geom \"./geometry\""
     },
     {
       "topic": "defer",
@@ -2265,6 +2260,14 @@ stock bundle app.st -o my_app</code></pre>
       "doc": "Prints a value to standard error without a trailing newline."
     },
     {
+      "name": "eprintf",
+      "is_method": true,
+      "params": "(fmt: String, args: Any*)",
+      "return_type": "Unit",
+      "signature": "def eprintf(fmt: String, args: Any*): Unit",
+      "doc": "Formats and prints values to standard error."
+    },
+    {
       "name": "readLine",
       "is_method": true,
       "params": "()",
@@ -2279,6 +2282,86 @@ stock bundle app.st -o my_app</code></pre>
       "return_type": "Unit",
       "signature": "def assert(cond: Boolean, msg: String = \"\"): Unit",
       "doc": "Aborts execution if cond is false, displaying the optional failure message."
+    },
+    {
+      "name": "assertEq",
+      "is_method": true,
+      "params": "(actual: T, expected: T, msg: String = \"\")",
+      "return_type": "Unit",
+      "signature": "def assertEq[T](actual: T, expected: T, msg: String = \"\"): Unit",
+      "doc": "Fails the active @test (or aborts) if actual != expected under deep structural equality."
+    },
+    {
+      "name": "assertNe",
+      "is_method": true,
+      "params": "(actual: T, unexpected: T, msg: String = \"\")",
+      "return_type": "Unit",
+      "signature": "def assertNe[T](actual: T, unexpected: T, msg: String = \"\"): Unit",
+      "doc": "Fails the active @test (or aborts) if actual == unexpected."
+    },
+    {
+      "name": "assertTrue",
+      "is_method": true,
+      "params": "(cond: Boolean, msg: String = \"\")",
+      "return_type": "Unit",
+      "signature": "def assertTrue(cond: Boolean, msg: String = \"\"): Unit",
+      "doc": "Fails the active @test (or aborts) if cond is false."
+    },
+    {
+      "name": "assertFalse",
+      "is_method": true,
+      "params": "(cond: Boolean, msg: String = \"\")",
+      "return_type": "Unit",
+      "signature": "def assertFalse(cond: Boolean, msg: String = \"\"): Unit",
+      "doc": "Fails the active @test (or aborts) if cond is true."
+    },
+    {
+      "name": "assertApprox",
+      "is_method": true,
+      "params": "(actual: Double, expected: Double, eps: Double = 1e-9)",
+      "return_type": "Unit",
+      "signature": "def assertApprox(actual: Double, expected: Double, eps: Double = 1e-9): Unit",
+      "doc": "Fails the active @test (or aborts) if |actual - expected| > eps."
+    },
+    {
+      "name": "assertSome",
+      "is_method": true,
+      "params": "(opt: Option[T])",
+      "return_type": "T",
+      "signature": "def assertSome[T](opt: Option[T]): T",
+      "doc": "Asserts that opt is Some(v) and returns v."
+    },
+    {
+      "name": "assertNone",
+      "is_method": true,
+      "params": "(opt: Option[T])",
+      "return_type": "Unit",
+      "signature": "def assertNone[T](opt: Option[T]): Unit",
+      "doc": "Asserts that opt is None."
+    },
+    {
+      "name": "assertOk",
+      "is_method": true,
+      "params": "(res: Result[T, E])",
+      "return_type": "T",
+      "signature": "def assertOk[T, E](res: Result[T, E]): T",
+      "doc": "Asserts that res is Ok(v) and returns v."
+    },
+    {
+      "name": "assertErr",
+      "is_method": true,
+      "params": "(res: Result[T, E])",
+      "return_type": "E",
+      "signature": "def assertErr[T, E](res: Result[T, E]): E",
+      "doc": "Asserts that res is Err(e) and returns e."
+    },
+    {
+      "name": "fail",
+      "is_method": true,
+      "params": "(msg: String = \"Test failed\")",
+      "return_type": "Unit",
+      "signature": "def fail(msg: String = \"Test failed\"): Nothing",
+      "doc": "Unconditionally fails the active @test (or aborts) with msg."
     },
     {
       "name": "Some",
@@ -4938,7 +5021,7 @@ stock bundle app.st -o my_app</code></pre>
         {
           "name": "Assert",
           "decl_head": "object Assert",
-          "summary": "Structural @test assertions brought directly into scope by `import std.test.*`",
+          "summary": "Structural @test assertions (assertEq, assertOk, assertSome, ... are also built into the global prelude)",
           "module_owner": "Assert",
           "instance_type": "",
           "creation": {
@@ -16849,7 +16932,7 @@ stock bundle app.st -o my_app</code></pre>
     }
   ]
 }
-</script>
+  </script>
 
   <!-- Tab Router, JSON-to-DOM API Renderer, Method Indexer, Unified Fuzzy Search, ScrollSpy & Theme Script -->
   <script>
@@ -17517,7 +17600,7 @@ stock bundle app.st -o my_app</code></pre>
               '<div class="module-header">' +
                 '<div class="module-title-block">' +
                   "<h2><code>" + escapeHtml(imp.name) + '</code> <a class="anchor-link" href="#' + escapeHtml(pId) + '">#</a></h2>' +
-                  '<div class="module-import-line"><span class="lbl">Import:</span> ' + importForms.join(" &middot; ") + "</div>" +
+                  '<div class="module-import-line"><span class="lbl">Built-in (optional import):</span> ' + importForms.join(" &middot; ") + "</div>" +
                 "</div>" +
                 '<div class="badges"><span class="badge badge-alias">' + escapeHtml(imp.slash_path || imp.name) + "</span></div>" +
               "</div>" +

@@ -665,3 +665,103 @@ test_lsp_comptime_shadowing_and_nonfatal_resilience :: proc(t: ^testing.T) {
 	_, ok42 := find_rpc_response(msgs, 42)
 	testing.expect(t, ok42, "Expected clean response for definition on empty import")
 }
+
+@(test)
+test_lsp_toplevel_stdlib_without_imports :: proc(t: ^testing.T) {
+	arena := utils.make_arena()
+	defer {
+		virtual.arena_free_all(arena)
+		virtual.arena_destroy(arena)
+		free(arena)
+	}
+	alloc := virtual.arena_allocator(arena)
+
+	// Zero imports! Uses top-level built-in types, direct constructors, test assertions, and ADT pattern matching.
+	src := strings.concatenate({
+		"def check(res: Result[FileStat, IoError]): Int =\n", // line 0
+		"\tval st = assertOk(res)\n",                         // line 1
+		"\tst.\n",                                            // line 2 (`st.` at char 4)
+		"\tval sp = CliSpec(\"demo\", \"desc\")\n",           // line 3 (`CliSpec(` open paren at char 17)
+		"\tsp.\n",                                            // line 4 (`sp.` at char 4)
+		"\tres match\n",                                      // line 5
+		"\t\tcase Ok(fs) => fs.size\n",                       // line 6
+		"\t\tcase Err(IoError.NotFound(msg)) => msg.\n",      // line 7 (`msg.` at char 41)
+		"\t\tcase Err(e) => e.message.length\n",              // line 8
+		"@test def t1(): Unit =\n",                           // line 9
+		"\tassertE\n",                                        // line 10 (`assertE` at char 8)
+	}, alloc)
+
+	uri := "file:///tmp/stock_lsp_no_import_stdlib.st"
+	stream := strings.builder_make(alloc)
+	frame_rpc(&stream, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"file:///tmp"}}`)
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"%s","languageId":"stock","version":1,"text":%s}}}}}}`,
+		uri, json_escape_for_test(src, alloc), allocator = alloc,
+	))
+	// id 50: Top-level type completion on `FileS` prefix at line 0, char 27
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":50,"method":"textDocument/completion","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":0,"character":27}}}}}}`,
+		uri, allocator = alloc,
+	))
+	// id 51: Dot completion on `st.` (inferred `FileStat` via `assertOk(res)`) at line 2, char 4
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":51,"method":"textDocument/completion","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":2,"character":4}}}}}}`,
+		uri, allocator = alloc,
+	))
+	// id 52: Signature help inside `CliSpec("demo", "desc")` at line 3, char 19
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":52,"method":"textDocument/signatureHelp","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":3,"character":19}}}}}}`,
+		uri, allocator = alloc,
+	))
+	// id 53: Dot completion on `sp.` (inferred `CliSpec` via direct constructor) at line 4, char 4
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":53,"method":"textDocument/completion","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":4,"character":4}}}}}}`,
+		uri, allocator = alloc,
+	))
+	// id 54: Dot completion on `msg.` inside `case Err(IoError.NotFound(msg))` (`String`) at line 7, char 41
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":54,"method":"textDocument/completion","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":7,"character":41}}}}}}`,
+		uri, allocator = alloc,
+	))
+	// id 55: Top-level prelude assertion completion on `assertE` at line 10, char 8
+	frame_rpc(&stream, fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":55,"method":"textDocument/completion","params":{{"textDocument":{{"uri":"%s"}},"position":{{"line":10,"character":8}}}}}}`,
+		uri, allocator = alloc,
+	))
+	frame_rpc(&stream, `{"jsonrpc":"2.0","id":99,"method":"shutdown","params":null}`)
+	frame_rpc(&stream, `{"jsonrpc":"2.0","method":"exit","params":null}`)
+
+	msgs, exit_code := run_test_session(strings.to_string(stream), alloc)
+	testing.expect_value(t, exit_code, 0)
+
+	has_comp_label :: proc(msgs: []json.Value, id: i64, target: string) -> bool {
+		resp, ok := find_rpc_response(msgs, id)
+		if !ok do return false
+		res_obj, ok_r := json_get_obj(resp, "result")
+		if !ok_r do return false
+		items, ok_i := json_get_arr(res_obj, "items")
+		if !ok_i do return false
+		for it in items {
+			if io, is_o := it.(json.Object); is_o {
+				if lbl, _ := json_get_str(io, "label"); lbl == target {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	testing.expect(t, has_comp_label(msgs, 50, "FileStat"), "Expected built-in 'FileStat' in top-level LSP completions without import")
+	testing.expect(t, has_comp_label(msgs, 51, "modifiedUnixMs"), "Expected FileStat member 'modifiedUnixMs' after assertOk(res)")
+	testing.expect(t, has_comp_label(msgs, 53, "subcommand"), "Expected CliSpec member 'subcommand' after CliSpec(...)")
+	testing.expect(t, has_comp_label(msgs, 54, "toUpper"), "Expected String member 'toUpper' on IoError.NotFound(msg) binding")
+	testing.expect(t, has_comp_label(msgs, 55, "assertEq") && has_comp_label(msgs, 55, "assertErr"), "Expected built-in 'assertEq'/'assertErr' in top-level completions without import")
+
+	if r52, ok52 := find_rpc_response(msgs, 52); ok52 {
+		res_obj, ok_r := json_get_obj(r52, "result")
+		sigs, ok_s := json_get_arr(res_obj, "signatures")
+		testing.expect(t, ok_r && ok_s && len(sigs) > 0, "Expected signature help for direct constructor CliSpec(...)")
+	} else {
+		testing.expect(t, false, "Missing signatureHelp response for CliSpec(...)")
+	}
+}

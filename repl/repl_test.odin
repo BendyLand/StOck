@@ -247,7 +247,7 @@ import g %q
 	testing.expect(t, strings.contains(out, "module std.ffi") && strings.contains(out, "def libc(): Result[DynLib, IoError]"), "expected Ffi signatures in :doc \"std/ffi\"")
 	testing.expect(t, strings.contains(out, "def bind(name: String, paramTypes: List[String], retType: String): Result[FfiFn, String]"), "expected DynLib.bind signature in :doc \"std/ffi\"")
 	testing.expect(t, strings.contains(out, "def assertEq[T](actual: T, expected: T, msg: String = \"\"): Unit"), "expected Assert signatures in :doc import std.test.*")
-	testing.expect(t, strings.contains(out, "class CPtr / object CPtr  [import std.ffi]") && strings.contains(out, "def writeCString(text: String): Unit"), "expected full CPtr member list in :doc CPtr")
+	testing.expect(t, strings.contains(out, "class CPtr / object CPtr  [std.ffi]") && strings.contains(out, "def writeCString(text: String): Unit"), "expected full CPtr member list in :doc CPtr")
 
 	// 4. User package import `:doc g`
 	testing.expect(t, strings.contains(out, "package geom") && strings.contains(out, "Types & Objects:"), "expected package geom overview")
@@ -279,7 +279,7 @@ List(1, 3, 2).sorted(ord)
 	out := run_scripted_repl(script, context.temp_allocator)
 
 	// Creation / factory notes in `:doc`
-	testing.expect(t, strings.contains(out, "class File / object File  [import std.fs]"), "expected File doc header")
+	testing.expect(t, strings.contains(out, "class File / object File  [std.fs]"), "expected File doc header")
 	testing.expect(t, strings.contains(out, "Construction: File(path, mode = \"r\")"), "expected direct construction line in :doc File")
 	testing.expect(t, strings.contains(out, "Created via: Net.connect(host, port)") && strings.contains(out, "(not directly constructible with TcpStream(...))"), "expected factory creation line in :doc TcpStream")
 	testing.expect(t, strings.contains(out, "Created via: Fs.stat(path)") && strings.contains(out, "(not directly constructible with FileStat(...))"), "expected factory creation line in :doc FileStat / std.fs.FileStat")

@@ -628,22 +628,6 @@ resolve_is_type_descriptor :: proc(c: ^StCompiler, fs: ^FuncScope, t: ^ast.StTyp
 	case ast.StTupleType:
 		return "Tuple"
 	case ast.StNamedType:
-		switch x.Name {
-		case "Int", "Long", "Byte", "UInt", "ULong", "Double", "Boolean", "Char", "String", "Unit", "Null", "Any", "List", "Array",
-		     "Option", "Some", "None", "Result", "Ok", "Err", "IoError", "NetError",
-		     "Bytes", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet",
-		     "Iterator", "Range", "StringBuilder", "Regex", "RegexMatch", "DateTime", "Duration", "File",
-		     "ParsedUrl", "Json", "CliSpec", "ParsedArgs",
-		     "TcpStream", "TcpListener", "UdpSocket", "UnixStream", "UnixListener",
-		     "HttpRequest", "HttpResponse", "HttpServer",
-		     "Gzip", "Zlib", "Deflate", "Tar", "TarEntry", "Zip", "ZipEntry",
-		     "Future", "Task", "Channel", "Mutex", "AtomicInt",
-		     "Ffi", "DynLib", "FfiFn", "CPtr",
-		     "StdIn", "StdOut", "StdErr", "Console", "IO", "Math":
-			return x.Name
-		case "View":
-			return "Iterator"
-		}
 		if dot := strings.index_byte(x.Name, '.'); dot > 0 {
 			pkg_alias := x.Name[:dot]
 			member := x.Name[dot + 1:]
@@ -657,11 +641,41 @@ resolve_is_type_descriptor :: proc(c: ^StCompiler, fs: ^FuncScope, t: ^ast.StTyp
 				return q
 			}
 		}
-		if qcls, ok := resolve_pkg_class(c, fs, x.Name); ok do return qcls
-		if qtr, ok := resolve_pkg_trait(c, fs.pkg_id, fs.file_imports, x.Name); ok do return qtr
-		if qen, _, ok := resolve_pkg_enum(c, fs, x.Name); ok do return qen
-		if qobj, ok := resolve_pkg_object(c, fs, x.Name); ok {
-			return fmt.aprintf("object$%s", qobj, allocator = c.arena)
+		is_explicit_builtin_sel := false
+		eff_name := x.Name
+		if fs.file_imports != nil {
+			if sel, has_sel := fs.file_imports.selective_syms[x.Name]; has_sel && sel.pkg_id == "$builtin$" {
+				eff_name = sel.orig_name
+				is_explicit_builtin_sel = true
+			}
+		}
+		if !is_explicit_builtin_sel {
+			if qcls, ok := resolve_pkg_class(c, fs, x.Name); ok do return qcls
+			if qtr, ok := resolve_pkg_trait(c, fs.pkg_id, fs.file_imports, x.Name); ok do return qtr
+			if qen, _, ok := resolve_pkg_enum(c, fs, x.Name); ok do return qen
+			if qobj, ok := resolve_pkg_object(c, fs, x.Name); ok {
+				return fmt.aprintf("object$%s", qobj, allocator = c.arena)
+			}
+		}
+		switch eff_name {
+		case "Bool":
+			return "Boolean"
+		case "View":
+			return "Iterator"
+		case "Int", "Long", "Short", "Byte", "UInt", "ULong", "Double", "Float", "Boolean", "Char", "String", "Unit", "Null", "Any",
+		     "List", "Seq", "Array", "Option", "Some", "None", "Result", "Ok", "Err", "IoError", "NetError",
+		     "Bytes", "ArrayBuffer", "Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet",
+		     "Iterator", "Ordering", "Range", "StringBuilder", "Regex", "RegexMatch", "DateTime", "Duration",
+		     "File", "SeekFrom", "FileStat", "DirEntry", "ProcessResult", "ChildProcess",
+		     "ParsedUrl", "Json", "CliSpec", "ParsedArgs",
+		     "TcpStream", "TcpListener", "UdpSocket", "UnixStream", "UnixListener",
+		     "HttpRequest", "HttpResponse", "HttpServer",
+		     "Gzip", "Zlib", "Deflate", "Tar", "TarEntry", "Zip", "ZipEntry",
+		     "Future", "Task", "Channel", "Mutex", "AtomicInt", "Poll", "Signal",
+		     "Ffi", "DynLib", "FfiFn", "CPtr",
+		     "StdIn", "StdOut", "StdErr", "Console", "IO", "Math", "Fs", "Path", "Sys", "Process",
+		     "Time", "Crypto", "Base64", "Url", "Csv", "Toml", "Cli", "Args", "Net", "Http", "Assert":
+			return eff_name
 		}
 		return x.Name
 	}
@@ -1168,6 +1182,11 @@ resolve_variant_pattern_target :: proc(
 			}
 		}
 	}
+	if fs.file_imports != nil {
+		if sel, has_sel := fs.file_imports.selective_syms[pat.TagName]; has_sel && sel.pkg_id == "$builtin$" {
+			return sel.orig_name, ast.StClassDecl{}, false, false
+		}
+	}
 	return pat.TagName, ast.StClassDecl{}, false, false
 }
 
@@ -1292,7 +1311,7 @@ canonical_extension_head :: proc(
 			return "*"
 		}
 		switch x.Name {
-		case "Int", "Long", "Byte", "UInt":
+		case "Int", "Long", "Short", "Byte", "UInt":
 			return "Int"
 		case "Double", "Float":
 			return "Double"
@@ -1309,7 +1328,8 @@ canonical_extension_head :: proc(
 		     "HttpRequest", "HttpResponse", "HttpServer",
 		     "TarEntry", "ZipEntry",
 		     "Future", "Task", "Channel", "Mutex", "AtomicInt", "Poll", "Signal",
-		     "Ffi", "DynLib", "FfiFn", "CPtr":
+		     "Ffi", "DynLib", "FfiFn", "CPtr",
+		     "StdIn", "StdOut", "StdErr", "Console":
 			return x.Name
 		}
 		tmp_fs := FuncScope{pkg_id = pkg_id, file_imports = file_imports}
@@ -1565,19 +1585,9 @@ suggest_identifier_in_scope :: proc(c: ^StCompiler, fs: ^FuncScope, target: stri
 	for q in c.objects do append_qkey_short_if_visible(c, fs.pkg_id, visible_pkgs, q, &cands)
 	for q in c.enums do append_qkey_short_if_visible(c, fs.pkg_id, visible_pkgs, q, &cands)
 
-	prelude := []string{
-		"println", "print", "printf", "eprintln", "eprint", "eprintf", "readLine", "assert",
-		"Some", "None", "Ok", "Err", "Option", "Result", "List", "Array", "ArrayBuffer",
-		"Deque", "PriorityQueue", "Map", "MutableMap", "Set", "MutableSet", "Iterator",
-		"View", "Ordering", "Bytes", "StringBuilder", "Regex", "Path", "Fs", "Sys",
-		"Process", "Time", "DateTime", "Duration", "Math", "Json", "Csv", "Toml",
-		"Base64", "Url", "Cli", "Args", "Net", "Http", "HttpResponse",
-		"Gzip", "Zlib", "Deflate", "Tar", "TarEntry", "Zip", "ZipEntry",
-		"Crypto", "Task", "Future",
-		"Channel", "Poll", "Mutex", "AtomicInt", "Signal", "Ffi", "StdIn", "StdOut",
-		"StdErr", "Console", "ULong",
-	}
-	for p in prelude do append(&cands, p)
+	for pf in PRELUDE_FUNCTIONS do append(&cands, pf.name)
+	for md in STDLIB_MODULE_DOCS do append(&cands, md.name)
+	for td in STDLIB_BUILTIN_TYPE_DOCS do append(&cands, td.name)
 
 	return best_fuzzy_suggestion(target, cands[:])
 }

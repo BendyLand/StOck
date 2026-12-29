@@ -15,8 +15,6 @@
 //
 // Exit codes: 0 = ok, 1 = ERROR/FATAL entries present (with --fail-on-error), 2 = usage / IO error.
 
-import std.text.{StringBuilder}
-
 // ---------------------------------------------------------------------------
 // Model
 // ---------------------------------------------------------------------------

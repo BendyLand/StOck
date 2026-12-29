@@ -1384,8 +1384,8 @@ emit_ident_read :: proc(c: ^StCompiler, fs: ^FuncScope, name: string) {
 	if name == "std" {
 		compile_error_with_note(
 			fs.filepath,
-			"help: import a module with 'import std.<module>.*' or 'import std.<module>', or use built-in types/modules directly (e.g. 'File(\"README.md\")', 'Fs.readString(\"README.md\")')",
-			"Compile error: undefined identifier 'std' ('std' is an import prefix, not a runtime value)",
+			"help: all standard library types, modules, and test assertions are built-in at the top level — use them directly without 'std.' qualification or imports (e.g. 'File(\"README.md\")', 'Fs.readString(\"README.md\")', 'Math.PI', 'assertEq(a, b)')",
+			"Compile error: undefined identifier 'std' ('std' is a documentation/import namespace, not a runtime value)",
 		)
 		st_emit(c, .Push, types.data(nil, nil))
 		return
@@ -3957,20 +3957,31 @@ emit_pattern_match :: proc(
 						}
 					}
 				}
+				if sub_t == nil {
+					if bfields, is_bcs := builtin_case_struct_field_types(mtag, c.arena); is_bcs && bidx < len(bfields) {
+						sub_t = bfields[bidx]
+					}
+				}
 				if sub_t == nil && bidx == 0 {
-					switch mtag {
-					case "Json#Bool": sub_t = make_named_type("Boolean", nil, c.arena)
-					case "Json#Num":  sub_t = make_named_type("Double", nil, c.arena)
-					case "Json#Str":  sub_t = make_named_type("String", nil, c.arena)
-					case "Json#Arr":
-						la := make([]^ast.StType, 1, c.arena)
-						la[0] = make_named_type("Json", nil, c.arena)
-						sub_t = make_named_type("List", la, c.arena)
-					case "Json#Obj":
-						ma := make([]^ast.StType, 2, c.arena)
-						ma[0] = make_named_type("String", nil, c.arena)
-						ma[1] = make_named_type("Json", nil, c.arena)
-						sub_t = make_named_type("Map", ma, c.arena)
+					if strings.has_prefix(mtag, "IoError#") || strings.has_prefix(mtag, "NetError#") {
+						sub_t = make_named_type("String", nil, c.arena)
+					} else if strings.has_prefix(mtag, "SeekFrom#") {
+						sub_t = make_named_type("Int", nil, c.arena)
+					} else {
+						switch mtag {
+						case "Json#Bool": sub_t = make_named_type("Boolean", nil, c.arena)
+						case "Json#Num":  sub_t = make_named_type("Double", nil, c.arena)
+						case "Json#Str":  sub_t = make_named_type("String", nil, c.arena)
+						case "Json#Arr":
+							la := make([]^ast.StType, 1, c.arena)
+							la[0] = make_named_type("Json", nil, c.arena)
+							sub_t = make_named_type("List", la, c.arena)
+						case "Json#Obj":
+							ma := make([]^ast.StType, 2, c.arena)
+							ma[0] = make_named_type("String", nil, c.arena)
+							ma[1] = make_named_type("Json", nil, c.arena)
+							sub_t = make_named_type("Map", ma, c.arena)
+						}
 					}
 				}
 				st_emit(c, .GetVariantField, types.data(i64(bidx), nil))
