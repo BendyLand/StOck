@@ -149,9 +149,9 @@ handle_sys_module_invoke :: proc(
 ) -> bool {
 	args := make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 {
 		if prop, ok_p := eval_sys_property(vm, method_name, allocator); ok_p {
@@ -471,15 +471,15 @@ handle_process_module_invoke :: proc(
 	allocator: mem.Allocator,
 ) -> bool {
 	if arity == 0 && method_name == "toString" {
-		_ = pop(vm, allocator)
+		_ = pop_value(vm, allocator)
 		push(vm, types.Data{kind = string, value = "Process"})
 		return false
 	}
 
 	// Pure comptime-safe shell escaping & splitting helpers
 	if arity == 1 && (method_name == "quote" || method_name == "quoteArgs" || method_name == "splitCmd") {
-		arg0 := pop(vm, allocator)
-		_ = pop(vm, allocator)
+		arg0 := pop_value(vm, allocator)
+		_ = pop_value(vm, allocator)
 		switch method_name {
 		case "quote":
 			push(vm, types.Data{kind = string, value = shell_quote_arg(utils.to_string(arg0.value), allocator)})
@@ -511,9 +511,9 @@ handle_process_module_invoke :: proc(
 
 	args := make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if method_name == "shell" && (arity >= 1 && arity <= 2) {
 		cmd_str := utils.to_string(args[0].value)
@@ -697,9 +697,9 @@ handle_child_process_invoke :: proc(
 
 	args := make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 {
 		if prop, ok_p := eval_child_process_property(vm, receiver, cp, method_name, allocator); ok_p {
@@ -1376,9 +1376,9 @@ handle_time_or_datetime_invoke :: proc(
 ) -> bool {
 	args := make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 && method_name == "toString" {
 		name := tag[:strings.index_byte(tag, '#')]
@@ -2321,13 +2321,13 @@ handle_datetime_instance_invoke :: proc(
 ) -> (bool, bool) {
 	if arity == 0 {
 		if method_name == "toUtc" {
-			_ = pop(vm, allocator)
+			_ = pop_value(vm, allocator)
 			_, _, _, _, _, _, _, _, unix_ms := extract_datetime_components(st)
 			push(vm, datetime_from_unix_ms_utc(vm, unix_ms, 0, allocator))
 			return false, true
 		}
 		if prop, ok_p := eval_datetime_extra_property(vm, st, method_name, allocator); ok_p {
-			_ = pop(vm, allocator)
+			_ = pop_value(vm, allocator)
 			push(vm, prop)
 			return false, true
 		}
@@ -2335,8 +2335,8 @@ handle_datetime_instance_invoke :: proc(
 	}
 
 	if arity == 1 {
-		arg := pop(vm, allocator)
-		_ = pop(vm, allocator)
+		arg := pop_value(vm, allocator)
+		_ = pop_value(vm, allocator)
 		yr, mo, dy, hr, mn, sc, ms, off_min, unix_ms := extract_datetime_components(st)
 
 		switch method_name {

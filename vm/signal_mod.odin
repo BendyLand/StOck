@@ -338,7 +338,7 @@ handle_signal_module_invoke :: proc(
 	allocator: mem.Allocator,
 ) -> bool {
 	if arity == 0 && method_name == "toString" {
-		_ = pop(vm, allocator)
+		_ = pop_value(vm, allocator)
 		push(vm, types.Data{kind = string, value = "Signal"})
 		return false
 	}

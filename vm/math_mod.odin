@@ -155,9 +155,9 @@ handle_math_invoke_method :: proc(
 ) -> bool {
 	args := make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator) // pop receiver
+	_ = pop_value(vm, allocator) // pop receiver
 
 	if arity == 0 {
 		if prop_val, ok := eval_math_property(method_name); ok {

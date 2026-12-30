@@ -1821,7 +1821,7 @@ handle_task_or_future_module_invoke :: proc(
 	allocator: mem.Allocator,
 ) -> bool {
 	if arity == 0 && method_name == "toString" {
-		_ = pop(vm, allocator)
+		_ = pop_value(vm, allocator)
 		name := tag[:strings.index_byte(tag, '#')]
 		push(vm, types.Data{kind = string, value = name})
 		return false
@@ -2043,7 +2043,7 @@ handle_channel_module_invoke :: proc(
 	allocator: mem.Allocator,
 ) -> bool {
 	if arity == 0 && method_name == "toString" {
-		_ = pop(vm, allocator)
+		_ = pop_value(vm, allocator)
 		push(vm, types.Data{kind = string, value = "Channel"})
 		return false
 	}
@@ -2097,7 +2097,7 @@ handle_mutex_module_invoke :: proc(
 	allocator: mem.Allocator,
 ) -> bool {
 	if arity == 0 && method_name == "toString" {
-		_ = pop(vm, allocator)
+		_ = pop_value(vm, allocator)
 		push(vm, types.Data{kind = string, value = "Mutex"})
 		return false
 	}
@@ -2122,7 +2122,7 @@ handle_atomic_int_module_invoke :: proc(
 	allocator: mem.Allocator,
 ) -> bool {
 	if arity == 0 && method_name == "toString" {
-		_ = pop(vm, allocator)
+		_ = pop_value(vm, allocator)
 		push(vm, types.Data{kind = string, value = "AtomicInt"})
 		return false
 	}
@@ -2148,7 +2148,7 @@ handle_poll_module_invoke :: proc(
 	allocator: mem.Allocator,
 ) -> bool {
 	if arity == 0 && method_name == "toString" {
-		_ = pop(vm, allocator)
+		_ = pop_value(vm, allocator)
 		push(vm, types.Data{kind = string, value = "Poll"})
 		return false
 	}

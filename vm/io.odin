@@ -1292,9 +1292,9 @@ handle_io_invoke_method :: proc(
 ) -> bool {
 	args := make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator) // pop receiver
+	_ = pop_value(vm, allocator) // pop receiver
 
 	switch v.tag {
 	case "IO#StdIn":

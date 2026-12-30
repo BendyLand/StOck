@@ -178,12 +178,12 @@ dispatch_builtin_module_invoke :: proc(
 		return handle_path_module_invoke(vm, method_name, arity, allocator), true
 	case "SeekFrom#Module":
 		if arity == 0 && (method_name == "Start" || method_name == "Current" || method_name == "End" || method_name == "toString") {
-			_ = pop(vm, allocator)
+			_ = pop_value(vm, allocator)
 			return handle_path_or_fs_module_get_member(vm, tag, method_name, allocator), true
 		}
 		if arity == 1 && (method_name == "Start" || method_name == "Current" || method_name == "End") {
-			pos_arg := pop(vm, allocator)
-			_ = pop(vm, allocator)
+			pos_arg := pop_value(vm, allocator)
+			_ = pop_value(vm, allocator)
 			push(vm, alloc_variant_1(vm, fmt.aprintf("SeekFrom#%s", method_name, allocator = allocator), pos_arg))
 			return false, true
 		}
@@ -197,7 +197,7 @@ dispatch_builtin_module_invoke :: proc(
 			return handle_fs_module_invoke(vm, mname, arity, allocator), true
 		}
 		if arity == 0 && mname == "toString" {
-			_ = pop(vm, allocator)
+			_ = pop_value(vm, allocator)
 			return handle_path_or_fs_module_get_member(vm, tag, mname, allocator), true
 		}
 		emsg := fmt.aprintf("Unknown File companion method: %s/%d", method_name, arity, allocator = allocator)
@@ -206,8 +206,8 @@ dispatch_builtin_module_invoke :: proc(
 		return false, true
 	case "Fs#Module":
 		if arity == 1 && (method_name == "lines" || method_name == "walkDirIter") {
-			path_arg := pop(vm, allocator)
-			_ = pop(vm, allocator)
+			path_arg := pop_value(vm, allocator)
+			_ = pop_value(vm, allocator)
 			pstr := utils.to_string(path_arg.value)
 			res := open_fs_lines_iterator(vm, pstr, allocator) if method_name == "lines" else open_fs_walk_dir_iterator(vm, pstr, allocator)
 			if !vm.comptime_aborted {
@@ -321,8 +321,8 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 	case ^heap.Array:
 		if arity != 1 && comptime_abort(vm, "Array indexing expects 1 argument") do return false
 		assert_msg(arity == 1, "Array indexing expects 1 argument", vm, allocator)
-		idx := int(utils.to_int(pop(vm, allocator).value))
-		_ = pop(vm, allocator)
+		idx := int(utils.to_int(pop_value(vm, allocator).value))
+		_ = pop_value(vm, allocator)
 		if idx < 0 || idx >= len(x) {
 			emsg := fmt.aprintf("Array index out of bounds: %d", idx, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
@@ -333,8 +333,8 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 	case ^heap.List:
 		if arity != 1 && comptime_abort(vm, "List indexing expects 1 argument") do return false
 		assert_msg(arity == 1, "List indexing expects 1 argument", vm, allocator)
-		idx := int(utils.to_int(pop(vm, allocator).value))
-		_ = pop(vm, allocator)
+		idx := int(utils.to_int(pop_value(vm, allocator).value))
+		_ = pop_value(vm, allocator)
 		if idx < 0 || idx >= len(x.elems) {
 			emsg := fmt.aprintf("List index out of bounds: %d", idx, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
@@ -345,8 +345,8 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 	case ^heap.Bytes:
 		if arity != 1 && comptime_abort(vm, "Bytes indexing expects 1 argument") do return false
 		assert_msg(arity == 1, "Bytes indexing expects 1 argument", vm, allocator)
-		idx := int(utils.to_int(pop(vm, allocator).value))
-		_ = pop(vm, allocator)
+		idx := int(utils.to_int(pop_value(vm, allocator).value))
+		_ = pop_value(vm, allocator)
 		if idx < 0 || idx >= len(x) {
 			emsg := fmt.aprintf("Bytes index out of bounds: %d", idx, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
@@ -357,8 +357,8 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 	case ^heap.ArrayBuffer:
 		if arity != 1 && comptime_abort(vm, "ArrayBuffer indexing expects 1 argument") do return false
 		assert_msg(arity == 1, "ArrayBuffer indexing expects 1 argument", vm, allocator)
-		idx := int(utils.to_int(pop(vm, allocator).value))
-		_ = pop(vm, allocator)
+		idx := int(utils.to_int(pop_value(vm, allocator).value))
+		_ = pop_value(vm, allocator)
 		if idx < 0 || idx >= len(x.elems) {
 			emsg := fmt.aprintf("ArrayBuffer index out of bounds: %d", idx, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
@@ -369,8 +369,8 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 	case ^heap.Map:
 		if arity != 1 && comptime_abort(vm, "Map lookup expects 1 key argument") do return false
 		assert_msg(arity == 1, "Map lookup expects 1 key argument", vm, allocator)
-		k := pop(vm, allocator)
-		_ = pop(vm, allocator)
+		k := pop_value(vm, allocator)
+		_ = pop_value(vm, allocator)
 		val, found := map_get_opt(vm, x, k)
 		if !found && comptime_abort(vm, "Map key not found") do return false
 		assert_msg(found, "Map key not found", vm, allocator)
@@ -379,15 +379,15 @@ dispatch_call_value :: proc(vm: ^VM, arity: int, allocator: mem.Allocator) -> bo
 	case ^heap.Set:
 		if arity != 1 && comptime_abort(vm, "Set lookup expects 1 element argument") do return false
 		assert_msg(arity == 1, "Set lookup expects 1 element argument", vm, allocator)
-		el := pop(vm, allocator)
-		_ = pop(vm, allocator)
+		el := pop_value(vm, allocator)
+		_ = pop_value(vm, allocator)
 		push(vm, types.data(set_contains(vm, x, el), nil))
 		return false
 	case ^heap.Deque:
 		if arity != 1 && comptime_abort(vm, "Deque indexing expects 1 argument") do return false
 		assert_msg(arity == 1, "Deque indexing expects 1 argument", vm, allocator)
-		idx := int(utils.to_int(pop(vm, allocator).value))
-		_ = pop(vm, allocator)
+		idx := int(utils.to_int(pop_value(vm, allocator).value))
+		_ = pop_value(vm, allocator)
 		if idx < 0 || idx >= x.count {
 			emsg := fmt.aprintf("Deque index out of bounds: %d", idx, allocator = allocator)
 			if comptime_abort(vm, emsg) do return false
@@ -1049,7 +1049,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 
 	if types.is_unboxed_option(receiver.kind) {
 		if arity == 0 && (method_name == "iterator" || method_name == "view") {
-			_ = pop(vm, allocator)
+			_ = pop_value(vm, allocator)
 			it_r, _ := to_iterator_data(vm, receiver, allocator)
 			push(vm, it_r)
 			return false
@@ -1059,7 +1059,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 	}
 	if types.is_unboxed_result(receiver.kind) {
 		if arity == 0 && (method_name == "iterator" || method_name == "view") {
-			_ = pop(vm, allocator)
+			_ = pop_value(vm, allocator)
 			it_r, _ := to_iterator_data(vm, receiver, allocator)
 			push(vm, it_r)
 			return false
@@ -1129,13 +1129,13 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				}
 				if method_name == "iterator" || method_name == "view" {
 					if it_r, ok_it := to_iterator_data(vm, receiver, allocator); ok_it {
-						_ = pop(vm, allocator)
+						_ = pop_value(vm, allocator)
 						push(vm, it_r)
 						return false
 					}
 				}
 				if method_name == "toString" {
-					_ = pop(vm, allocator)
+					_ = pop_value(vm, allocator)
 					push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 					return false
 				}
@@ -1144,7 +1144,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				   x.type_name == "TarEntry" || x.type_name == "ZipEntry" ||
 				   x.type_name == "ProcessResult" || x.type_name == "FileStat" || x.type_name == "DirEntry" || x.type_name == "RegexMatch" {
 					if fval, has_f := heap.struct_get(x, method_name); has_f {
-						_ = pop(vm, allocator)
+						_ = pop_value(vm, allocator)
 						push(vm, fval)
 						return false
 					}
@@ -1174,7 +1174,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			}
 			if is_res, is_ok := is_result_variant(x.tag); is_res {
 				if arity == 0 && (method_name == "iterator" || method_name == "view") {
-					_ = pop(vm, allocator)
+					_ = pop_value(vm, allocator)
 					it_r, _ := to_iterator_data(vm, receiver, allocator)
 					push(vm, it_r)
 					return false
@@ -1184,7 +1184,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			}
 			if is_opt, is_some := is_option_variant(x.tag); is_opt {
 				if arity == 0 && (method_name == "iterator" || method_name == "view") {
-					_ = pop(vm, allocator)
+					_ = pop_value(vm, allocator)
 					it_r, _ := to_iterator_data(vm, receiver, allocator)
 					push(vm, it_r)
 					return false
@@ -1194,7 +1194,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 			}
 			if is_std_error_variant(x.tag) && arity == 0 {
 				if ev, ok_ev := handle_error_variant_member(vm, receiver, x, method_name, allocator); ok_ev {
-					_ = pop(vm, allocator)
+					_ = pop_value(vm, allocator)
 					push(vm, ev)
 					return false
 				}
@@ -1214,7 +1214,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				}
 			}
 			if arity == 0 && method_name == "toString" {
-				_ = pop(vm, allocator)
+				_ = pop_value(vm, allocator)
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 				return false
 			}
@@ -1225,14 +1225,14 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 
 		case ^heap.List, ^heap.Array, ^heap.Bytes, ^heap.ArrayBuffer, ^heap.Map, ^heap.Set, ^heap.Deque:
 			if arity == 0 && (method_name == "iterator" || method_name == "view") {
-				_ = pop(vm, allocator)
+				_ = pop_value(vm, allocator)
 				it_r, _ := to_iterator_data(vm, receiver, allocator)
 				push(vm, it_r)
 				return false
 			}
 			if arity == 1 && method_name == "concat" {
-				rhs_arg := pop(vm, allocator)
-				_ = pop(vm, allocator)
+				rhs_arg := pop_value(vm, allocator)
+				_ = pop_value(vm, allocator)
 				if cres, ok_c := try_eval_universal_concat(vm, receiver, rhs_arg, allocator); ok_c {
 					if !vm.comptime_aborted && !vm.test_failed {
 						push(vm, cres)
@@ -1303,7 +1303,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 
 		case ^heap.FileHandle:
 			if arity == 0 && (method_name == "lines" || method_name == "linesIterator") {
-				_ = pop(vm, allocator)
+				_ = pop_value(vm, allocator)
 				push(vm, make_file_lines_iterator(vm, receiver, false))
 				return false
 			}
@@ -1320,7 +1320,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 				return handle_http_server_invoke(vm, receiver, x, method_name, arity, allocator)
 			}
 			if x.kind == .Channel && arity == 0 && (method_name == "iterator" || method_name == "view") {
-				_ = pop(vm, allocator)
+				_ = pop_value(vm, allocator)
 				it_r, _ := to_iterator_data(vm, receiver, allocator)
 				push(vm, it_r)
 				return false
@@ -1332,7 +1332,7 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 
 		case ^heap.Closure:
 			if arity == 0 && method_name == "toString" {
-				_ = pop(vm, allocator)
+				_ = pop_value(vm, allocator)
 				push(vm, types.Data{kind = string, value = format_data(vm, receiver, allocator)})
 				return false
 			}
@@ -1346,9 +1346,9 @@ handle_invoke_method :: proc(vm: ^VM, method_name: string, arity: int, allocator
 	args_buf: [8]types.Data
 	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	rec := pop(vm, allocator)
+	rec := pop_value(vm, allocator)
 
 	if arity == 0 {
 		if method_name == "toString" {

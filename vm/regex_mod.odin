@@ -230,8 +230,8 @@ handle_regex_match_invoke :: proc(
 	allocator: mem.Allocator,
 ) -> (bool, bool) {
 	if method_name == "group" && arity == 1 {
-		idx := int(utils.to_int(pop(vm, allocator).value))
-		_ = pop(vm, allocator) // pop receiver
+		idx := int(utils.to_int(pop_value(vm, allocator).value))
+		_ = pop_value(vm, allocator) // pop receiver
 		if idx == 0 {
 			if mval, ok := heap.struct_get(st, "matched"); ok {
 				push(vm, alloc_some_variant(vm, mval))
@@ -473,9 +473,9 @@ handle_regex_invoke_method :: proc(
 	args_buf: [8]types.Data
 	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 {
 		if prop, ok_p := eval_regex_property(vm, receiver, re, method_name, allocator); ok_p {

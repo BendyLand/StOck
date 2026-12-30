@@ -430,7 +430,7 @@ assert_msg :: proc(cond: bool, msg: string, vm: ^VM, arena: mem.Allocator) {
 	vm_fatal_exit(vm)
 }
 
-pop :: proc(vm: ^VM, arena: mem.Allocator) -> types.Data {
+pop_value :: proc(vm: ^VM, arena: mem.Allocator) -> types.Data {
 	if vm.sp <= 0 {
 		if comptime_abort(vm, "Nothing to pop.") {
 			return types.Data{}
@@ -449,8 +449,8 @@ pop_call_args :: #force_inline proc(
 ) -> (receiver: types.Data, args: []types.Data) {
 	args = buf[:arity] if arity <= len(buf^) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	receiver = pop(vm, allocator)
+	receiver = pop_value(vm, allocator)
 	return receiver, args
 }

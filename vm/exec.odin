@@ -1153,15 +1153,15 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				push(vm, val)
 			}
 		case .Pop:
-			pop(vm, allocator)
+			pop_value(vm, allocator)
 		case .Dup:
 			assert_msg(vm.sp >= 1, "Dup on empty stack", vm, allocator)
 			val := vm.stack[vm.sp - 1]
 			push(vm, val)
 		case .Swap:
 			assert_msg(vm.sp >= 2, "Swap requires 2 stack items", vm, allocator)
-			a := pop(vm, allocator)
-			b := pop(vm, allocator)
+			a := pop_value(vm, allocator)
+			b := pop_value(vm, allocator)
 			push(vm, a)
 			push(vm, b)
 		case .Over:
@@ -1170,14 +1170,14 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			push(vm, val)
 		case .Rot:
 			assert_msg(vm.sp >= 3, "Rot requires 3 stack items", vm, allocator)
-			a := pop(vm, allocator)
-			b := pop(vm, allocator)
-			c := pop(vm, allocator)
+			a := pop_value(vm, allocator)
+			b := pop_value(vm, allocator)
+			c := pop_value(vm, allocator)
 			push(vm, b)
 			push(vm, a)
 			push(vm, c)
 		case .Neg:
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			if val.kind == i64 {
 				push(vm, types.data(-utils.to_int(val.value), nil))
 			} else if val.kind == f64 {
@@ -1188,16 +1188,16 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				vm_fatal_error(vm, "Unsupported Neg on type '%v'", val.kind)
 			}
 		case .Not:
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			b := utils.to_bool(val.value)
 			push(vm, types.data(!b, nil))
 		case .BitNot:
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			a := i64(utils.to_char(val.value)) if val.kind == rune else utils.to_int(val.value)
 			push(vm, types.data(transmute(i64)(~transmute(u64)a), nil))
 		case .BitAnd, .BitOr, .BitXor:
-			rhs := pop(vm, allocator)
-			lhs := pop(vm, allocator)
+			rhs := pop_value(vm, allocator)
+			lhs := pop_value(vm, allocator)
 			if lhs.kind == bool && rhs.kind == bool {
 				a := utils.to_bool(lhs.value)
 				b := utils.to_bool(rhs.value)
@@ -1222,8 +1222,8 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				push(vm, types.data(transmute(i64)ures, nil))
 			}
 		case .Shl, .Shr, .UShr:
-			rhs := pop(vm, allocator)
-			lhs := pop(vm, allocator)
+			rhs := pop_value(vm, allocator)
+			lhs := pop_value(vm, allocator)
 			a := i64(utils.to_char(lhs.value)) if lhs.kind == rune else utils.to_int(lhs.value)
 			b := i64(utils.to_char(rhs.value)) if rhs.kind == rune else utils.to_int(rhs.value)
 			sh := uint(transmute(u64)b & 63)
@@ -1235,14 +1235,14 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			}
 			push(vm, types.data(res, nil))
 		case .Eq, .Neq:
-			rhs := pop(vm, allocator)
-			lhs := pop(vm, allocator)
+			rhs := pop_value(vm, allocator)
+			lhs := pop_value(vm, allocator)
 			eq := data_equals(vm, lhs, rhs)
 			res := eq if op == .Eq else !eq
 			push(vm, types.data(res, nil))
 		case .Lt, .Le, .Gt, .Ge:
-			rhs := pop(vm, allocator)
-			lhs := pop(vm, allocator)
+			rhs := pop_value(vm, allocator)
+			lhs := pop_value(vm, allocator)
 			is_mixed_num := (lhs.kind == i64 || lhs.kind == f64) && (rhs.kind == i64 || rhs.kind == f64) && lhs.kind != rhs.kind
 			is_both_opt := types.is_unboxed_option(lhs.kind) && types.is_unboxed_option(rhs.kind)
 			if lhs.kind != rhs.kind && !is_mixed_num && !is_both_opt {
@@ -1301,16 +1301,16 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			}
 			push(vm, types.data(result, nil))
 		case .And:
-			b := utils.to_bool(pop(vm, allocator).value)
-			a := utils.to_bool(pop(vm, allocator).value)
+			b := utils.to_bool(pop_value(vm, allocator).value)
+			a := utils.to_bool(pop_value(vm, allocator).value)
 			push(vm, types.data(a && b, nil))
 		case .Or:
-			b := utils.to_bool(pop(vm, allocator).value)
-			a := utils.to_bool(pop(vm, allocator).value)
+			b := utils.to_bool(pop_value(vm, allocator).value)
+			a := utils.to_bool(pop_value(vm, allocator).value)
 			push(vm, types.data(a || b, nil))
 		case .Add, .Sub, .Mult, .Div, .Mod:
-			rhs := pop(vm, allocator)
-			lhs := pop(vm, allocator)
+			rhs := pop_value(vm, allocator)
+			lhs := pop_value(vm, allocator)
 			if (lhs.kind == types.ref || rhs.kind == types.ref) && lhs.kind != string && rhs.kind != string {
 				if t_res, ok_t := try_eval_time_binary_op(vm, lhs, rhs, op, allocator); ok_t {
 					if vm.comptime_aborted || vm.test_failed {
@@ -1336,7 +1336,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			}
 			push(vm, res)
 		case .Sqrt:
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			f := utils.to_float(val.value)
 			push(vm, types.data(math.sqrt_f64(f), nil))
 		case .PopPrint:
@@ -1344,7 +1344,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				vm.comptime_aborted = true
 				return true
 			}
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			fmt.println(val.value)
 		case .Print:
 			if vm.comptime_mode {
@@ -1359,7 +1359,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				vm.comptime_aborted = true
 				return true
 			}
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			s := format_data(vm, val, allocator)
 			out_write_string(vm, &vm.out_streams[0], s)
 			out_write_string(vm, &vm.out_streams[0], "\n")
@@ -1368,15 +1368,15 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				vm.comptime_aborted = true
 				return true
 			}
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			s := format_data(vm, val, allocator)
 			out_write_string(vm, &vm.out_streams[0], s)
 		case .Assert:
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			msg_str := "Assert failed; no custom message included at call site."
 			if op_data, has_op := instr.operand.?; has_op {
 				if op_data.kind == i64 && utils.to_int(op_data.value) == 1 {
-					dyn_msg := pop(vm, allocator)
+					dyn_msg := pop_value(vm, allocator)
 					msg_str = format_data(vm, dyn_msg, allocator)
 				} else if op_data.kind == string {
 					msg_str = utils.to_string(op_data.value)
@@ -1409,14 +1409,14 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			return false
 		case .JumpIf:
 			offset := utils.to_int(instr.operand.?.value)
-			cond := utils.to_bool(pop(vm, allocator).value)
+			cond := utils.to_bool(pop_value(vm, allocator).value)
 			if cond {
 				vm.pc = int(offset)
 				return false
 			}
 		case .JumpIfNot:
 			offset := utils.to_int(instr.operand.?.value)
-			cond := utils.to_bool(pop(vm, allocator).value)
+			cond := utils.to_bool(pop_value(vm, allocator).value)
 			if !cond {
 				vm.pc = int(offset)
 				return false
@@ -1428,7 +1428,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			vm.pc = int(addr)
 			return false
 		case .CallClosure:
-			closure_val := pop(vm, allocator)
+			closure_val := pop_value(vm, allocator)
 			ref, ok := utils.to_ref(closure_val.value)
 			assert_msg(ok, "CallClosure target is not a heap reference", vm, allocator)
 			obj, exists := heap_lookup(vm, ref)
@@ -1446,7 +1446,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			}
 			frame := pop_call_frame(vm)
 			if frame.ret_sp >= 0 && vm.sp > frame.ret_sp + 1 {
-				ret_val := pop(vm, allocator)
+				ret_val := pop_value(vm, allocator)
 				vm.sp = frame.ret_sp
 				push(vm, ret_val)
 			}
@@ -1457,8 +1457,8 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			vm.pc = frame.return_pc
 			return false
 		case .Store:
-			name := pop(vm, allocator)
-			val := pop(vm, allocator)
+			name := pop_value(vm, allocator)
+			val := pop_value(vm, allocator)
 			if name.kind != string {
 				fmt.eprintln("Invalid store target: not a string")
 				break
@@ -1492,7 +1492,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			assert_msg(instr.operand != nil, "StoreLocal with nil operand", vm, allocator)
 			slot := int(utils.to_int(instr.operand.?.value))
 			assert_msg(slot >= 0, "Negative local slot", vm, allocator)
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			frame_store_local(vm, slot, val)
 		case .LoadLocal:
 			assert_msg(instr.operand != nil, "LoadLocal with nil operand", vm, allocator)
@@ -1503,13 +1503,13 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 		case .MakeClosure:
 			assert_msg(instr.operand != nil, "MakeClosure with nil operand", vm, allocator)
 			addr := utils.to_int(instr.operand.?.value)
-			cap_count := int(utils.to_int(pop(vm, allocator).value))
+			cap_count := int(utils.to_int(pop_value(vm, allocator).value))
 			c := new(heap.Closure)
 			c.func_pc = addr
 			if cap_count > 0 {
 				c.captures = make([dynamic]types.Data, cap_count)
 				for i := cap_count - 1; i >= 0; i -= 1 {
-					c.captures[i] = pop(vm, allocator)
+					c.captures[i] = pop_value(vm, allocator)
 				}
 			}
 			id := alloc_heap_obj(vm, c)
@@ -1521,38 +1521,38 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			assert_msg(frame.env != nil && idx >= 0 && idx < len(frame.env.captures), "LoadUpvalue out of bounds", vm, allocator)
 			push(vm, frame.env.captures[idx])
 		case .MakeCell:
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			cell := new(heap.Cell)
 			cell.value = val
 			id := alloc_heap_obj(vm, cell)
 			push(vm, types.data(types.ref(id), nil))
 		case .GetCell:
-			ref, ok := utils.to_ref(pop(vm, allocator).value)
+			ref, ok := utils.to_ref(pop_value(vm, allocator).value)
 			assert_msg(ok, "GetCell expects heap reference", vm, allocator)
 			obj, exists := heap_lookup(vm, ref)
 			assert_msg(exists, "GetCell invalid heap reference", vm, allocator)
 			cell := obj.(^heap.Cell)
 			push(vm, cell.value)
 		case .SetCell:
-			val := pop(vm, allocator)
-			ref, ok := utils.to_ref(pop(vm, allocator).value)
+			val := pop_value(vm, allocator)
+			ref, ok := utils.to_ref(pop_value(vm, allocator).value)
 			assert_msg(ok, "SetCell expects heap reference", vm, allocator)
 			obj, exists := heap_lookup(vm, ref)
 			assert_msg(exists, "SetCell invalid heap reference", vm, allocator)
 			cell := obj.(^heap.Cell)
 			cell.value = val
 		case .MakeArray:
-			count := int(utils.to_int(pop(vm, allocator).value))
+			count := int(utils.to_int(pop_value(vm, allocator).value))
 			elems := new(heap.Array)
 			elems^ = make(heap.Array, count)
 			for i := count - 1; i >= 0; i -= 1 {
-				elems[i] = pop(vm, allocator)
+				elems[i] = pop_value(vm, allocator)
 			}
 			id := alloc_heap_obj(vm, elems)
 			push(vm, types.data(types.ref(id), nil))
 		case .NewArray:
-			default_val := pop(vm, allocator)
-			count := int(utils.to_int(pop(vm, allocator).value))
+			default_val := pop_value(vm, allocator)
+			count := int(utils.to_int(pop_value(vm, allocator).value))
 			assert_msg(count >= 0, "Negative array size", vm, allocator)
 			elems := new(heap.Array)
 			elems^ = make(heap.Array, count)
@@ -1575,19 +1575,19 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 		case .MakeVariant:
 			assert_msg(instr.operand != nil, "MakeVariant requires tag operand", vm, allocator)
 			tag := utils.to_string(instr.operand.?.value)
-			arity := int(utils.to_int(pop(vm, allocator).value))
+			arity := int(utils.to_int(pop_value(vm, allocator).value))
 			if arity == 0 && tag == "Option#None" {
 				push(vm, alloc_none_variant(vm))
 			} else if arity == 1 && tag == "Option#Some" {
-				push(vm, alloc_some_variant(vm, pop(vm, allocator)))
+				push(vm, alloc_some_variant(vm, pop_value(vm, allocator)))
 			} else if arity == 1 && tag == "Result#Ok" {
-				push(vm, alloc_ok_variant(vm, pop(vm, allocator)))
+				push(vm, alloc_ok_variant(vm, pop_value(vm, allocator)))
 			} else if arity == 1 && tag == "Result#Err" {
-				push(vm, alloc_err_variant(vm, pop(vm, allocator)))
+				push(vm, alloc_err_variant(vm, pop_value(vm, allocator)))
 			} else {
 				v := alloc_variant_raw(vm, tag, arity)
 				for i := arity - 1; i >= 0; i -= 1 {
-					v.fields[i] = pop(vm, allocator)
+					v.fields[i] = pop_value(vm, allocator)
 				}
 				id := alloc_heap_obj(vm, v)
 				push(vm, types.data(types.ref(id), nil))
@@ -1609,9 +1609,9 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			val_count := pos_count if is_pos else len(names)
 			vals := make([]types.Data, val_count, allocator)
 			for i := val_count - 1; i >= 0; i -= 1 {
-				vals[i] = pop(vm, allocator)
+				vals[i] = pop_value(vm, allocator)
 			}
-			rec := pop(vm, allocator)
+			rec := pop_value(vm, allocator)
 			ref, ok := utils.to_ref(rec.value)
 			assert_msg(ok, "copy receiver is not a heap struct", vm, allocator)
 			obj, exists := heap_lookup(vm, ref)
@@ -1654,7 +1654,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 		case .MatchTag:
 			assert_msg(instr.operand != nil, "MatchTag requires tag operand", vm, allocator)
 			expected := utils.to_string(instr.operand.?.value)
-			target := pop(vm, allocator)
+			target := pop_value(vm, allocator)
 			matched := false
 			if full_tag, _, _, _, is_u := unbox_adt_full(target); is_u {
 				matched = match_variant_tag(full_tag, expected, strings.index_byte(expected, '#') >= 0)
@@ -1673,7 +1673,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 		case .MatchTuple:
 			assert_msg(instr.operand != nil, "MatchTuple requires arity operand", vm, allocator)
 			expected_len := int(utils.to_int(instr.operand.?.value))
-			target := pop(vm, allocator)
+			target := pop_value(vm, allocator)
 			matched := false
 			if target.kind == types.ref {
 				ref := i64(target.value.(types.ref))
@@ -1687,7 +1687,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 		case .MatchListMinLen:
 			assert_msg(instr.operand != nil, "MatchListMinLen requires min_len operand", vm, allocator)
 			min_len := int(utils.to_int(instr.operand.?.value))
-			target := pop(vm, allocator)
+			target := pop_value(vm, allocator)
 			matched := false
 			if target.kind == types.ref {
 				ref := i64(target.value.(types.ref))
@@ -1701,7 +1701,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 		case .MatchListExact:
 			assert_msg(instr.operand != nil, "MatchListExact requires len operand", vm, allocator)
 			exact_len := int(utils.to_int(instr.operand.?.value))
-			target := pop(vm, allocator)
+			target := pop_value(vm, allocator)
 			matched := false
 			if target.kind == types.ref {
 				ref := i64(target.value.(types.ref))
@@ -1715,12 +1715,12 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 		case .IsType:
 			assert_msg(instr.operand != nil, "IsType requires type name operand", vm, allocator)
 			expected := utils.to_string(instr.operand.?.value)
-			target := pop(vm, allocator)
+			target := pop_value(vm, allocator)
 			push(vm, types.data(check_runtime_type(vm, target, expected, allocator), nil))
 		case .GetVariantField:
 			assert_msg(instr.operand != nil, "GetVariantField requires index operand", vm, allocator)
 			idx := int(utils.to_int(instr.operand.?.value))
-			target := pop(vm, allocator)
+			target := pop_value(vm, allocator)
 			if _, _, payload, has_p, is_u := unbox_adt_full(target); is_u {
 				assert_msg(has_p && idx == 0, "GetVariantField out of bounds", vm, allocator)
 				push(vm, payload)
@@ -1745,16 +1745,16 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				}
 			}
 		case .MakeList:
-			count := int(utils.to_int(pop(vm, allocator).value))
+			count := int(utils.to_int(pop_value(vm, allocator).value))
 			lst := alloc_list_uninit(vm, count)
 			for i := count - 1; i >= 0; i -= 1 {
-				lst.elems[i] = pop(vm, allocator)
+				lst.elems[i] = pop_value(vm, allocator)
 			}
 			id := alloc_heap_obj(vm, lst)
 			push(vm, types.data(types.ref(id), nil))
 		case .ListCons:
-			tail_data := pop(vm, allocator)
-			head_data := pop(vm, allocator)
+			tail_data := pop_value(vm, allocator)
+			head_data := pop_value(vm, allocator)
 			ref, ok := utils.to_ref(tail_data.value)
 			assert_msg(ok, "ListCons tail is not a list reference", vm, allocator)
 			obj, exists := heap_lookup(vm, ref)
@@ -1762,7 +1762,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			tail_lst := obj.(^heap.List)
 			push(vm, list_cons_data(vm, head_data, tail_lst))
 		case .ListReverse:
-			ref, ok := utils.to_ref(pop(vm, allocator).value)
+			ref, ok := utils.to_ref(pop_value(vm, allocator).value)
 			assert_msg(ok, "ListReverse expects list reference", vm, allocator)
 			obj, exists := heap_lookup(vm, ref)
 			assert_msg(exists, "ListReverse invalid reference", vm, allocator)
@@ -1775,8 +1775,8 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			id := alloc_heap_obj(vm, rev)
 			push(vm, types.data(types.ref(id), nil))
 		case .GetField:
-			head := pop(vm, allocator).value
-			ref, ok := utils.to_ref(pop(vm, allocator).value)
+			head := pop_value(vm, allocator).value
+			ref, ok := utils.to_ref(pop_value(vm, allocator).value)
 			assert_msg(ok, "GetField target is not a heap reference", vm, allocator)
 			obj, exists := heap_lookup(vm, ref)
 			assert_msg(exists, "GetField invalid heap reference", vm, allocator)
@@ -1810,10 +1810,10 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				vm_fatal_error(vm, "Invalid field access")
 			}
 		case .SetField:
-			value := pop(vm, allocator)
+			value := pop_value(vm, allocator)
 			if op_d, has_op := instr.operand.?; has_op && op_d.kind == i64 {
 				slot := int(op_d.value.(i64))
-				ref, ok := utils.to_ref(pop(vm, allocator).value)
+				ref, ok := utils.to_ref(pop_value(vm, allocator).value)
 				assert_msg(ok, "SetField target is not a heap reference", vm, allocator)
 				obj, exists := heap_lookup(vm, ref)
 				assert_msg(exists, "SetField invalid heap reference", vm, allocator)
@@ -1822,8 +1822,8 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				if types.has_heap_ref(value) do st.has_refs = true
 				st.inline[slot].val = value
 			} else {
-				key_data := pop(vm, allocator)
-				ref, ok := utils.to_ref(pop(vm, allocator).value)
+				key_data := pop_value(vm, allocator)
+				ref, ok := utils.to_ref(pop_value(vm, allocator).value)
 				assert_msg(ok, "SetField target is not a heap reference", vm, allocator)
 				obj, exists := heap_lookup(vm, ref)
 				if !exists {
@@ -1850,7 +1850,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			}
 		case .GetMember:
 			assert_msg(instr.operand != nil, "GetMember requires operand", vm, allocator)
-			receiver := pop(vm, allocator)
+			receiver := pop_value(vm, allocator)
 			if instr.operand.?.kind == i64 {
 				slot := int(instr.operand.?.value.(i64))
 				ref, ok := utils.to_ref(receiver.value)
@@ -1892,8 +1892,8 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				return false
 			}
 		case .GetIndex:
-			index := int(utils.to_int(pop(vm, allocator).value))
-			target := pop(vm, allocator)
+			index := int(utils.to_int(pop_value(vm, allocator).value))
+			target := pop_value(vm, allocator)
 			if target.kind == string {
 				s := utils.to_string(target.value)
 				if index < 0 || index >= len(s) {
@@ -1967,9 +1967,9 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				}
 			}
 		case .SetIndex:
-			value := pop(vm, allocator)
-			key_or_idx := pop(vm, allocator)
-			ref, ok := utils.to_ref(pop(vm, allocator).value)
+			value := pop_value(vm, allocator)
+			key_or_idx := pop_value(vm, allocator)
+			ref, ok := utils.to_ref(pop_value(vm, allocator).value)
 			assert_msg(ok, "SetIndex target is not an indexable reference", vm, allocator)
 			obj, exists := heap_lookup(vm, ref)
 			assert_msg(exists, "SetIndex invalid heap reference", vm, allocator)
@@ -2014,7 +2014,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				vm_fatal_error(vm, "SetIndex unsupported heap object")
 			}
 		case .Len:
-			target := pop(vm, allocator)
+			target := pop_value(vm, allocator)
 			if _, _, _, has_p, is_u := unbox_adt_full(target); is_u {
 				push(vm, types.data(i64(1 if has_p else 0), nil))
 			} else if target.kind == string {
@@ -2060,26 +2060,26 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 				vm_fatal_error(vm, "Len unsupported on value")
 			}
 		case .StrCharAt:
-			idx := int(utils.to_int(pop(vm, allocator).value))
-			s := utils.to_string(pop(vm, allocator).value)
+			idx := int(utils.to_int(pop_value(vm, allocator).value))
+			s := utils.to_string(pop_value(vm, allocator).value)
 			if idx < 0 || idx >= len(s) {
 				vm_fatal_error(vm, "StrCharAt index out of bounds: %d (len %d)", idx, len(s))
 			}
 			push(vm, types.data(rune(s[idx]), nil))
 		case .StrSlice:
-			end_idx := int(utils.to_int(pop(vm, allocator).value))
-			start_idx := int(utils.to_int(pop(vm, allocator).value))
-			s := utils.to_string(pop(vm, allocator).value)
+			end_idx := int(utils.to_int(pop_value(vm, allocator).value))
+			start_idx := int(utils.to_int(pop_value(vm, allocator).value))
+			s := utils.to_string(pop_value(vm, allocator).value)
 			if start_idx < 0 || end_idx < start_idx || end_idx > len(s) {
 				vm_fatal_error(vm, "StrSlice bounds error: [%d:%d] (len %d)", start_idx, end_idx, len(s))
 			}
 			push(vm, types.Data{kind = string, value = s[start_idx:end_idx]})
 		case .ToString:
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			s := format_data(vm, val, allocator)
 			push(vm, types.Data{kind = string, value = s})
 		case .ToInt:
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			res: i64
 			switch v in val.value {
 			case nil:
@@ -2101,7 +2101,7 @@ step_vm_body :: proc(vm: ^VM, allocator: mem.Allocator) -> bool {
 			}
 			push(vm, types.data(res, nil))
 		case .ToFloat:
-			val := pop(vm, allocator)
+			val := pop_value(vm, allocator)
 			res: f64
 			#partial switch v in val.value {
 			case i64:

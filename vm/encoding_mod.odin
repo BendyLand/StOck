@@ -1656,9 +1656,9 @@ handle_json_module_invoke :: proc(
 ) -> bool {
 	args := make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 {
 		return handle_json_module_get_member(vm, method_name)

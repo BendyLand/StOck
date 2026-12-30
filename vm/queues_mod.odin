@@ -198,9 +198,9 @@ handle_deque_invoke_method :: proc(
 	args_buf: [8]types.Data
 	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 {
 		if prop, ok_p := eval_deque_property(vm, receiver, dq, method_name, allocator); ok_p {
@@ -464,9 +464,9 @@ handle_priority_queue_invoke :: proc(
 	args_buf: [8]types.Data
 	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 {
 		if prop, ok_p := eval_priority_queue_property(vm, receiver, pq, method_name, allocator); ok_p {

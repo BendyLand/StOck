@@ -1,4 +1,4 @@
-package main
+package stock
 
 import "core:strings"
 import "core:testing"

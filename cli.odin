@@ -1,4 +1,4 @@
-package main
+package stock
 
 import "core:fmt"
 import "core:mem"

@@ -67,9 +67,9 @@ handle_collection_module_invoke :: proc(
 	args_buf: [8]types.Data
 	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 && method_name == "empty" {
 		return handle_collection_module_get_member(vm, tag, "empty")
@@ -237,9 +237,9 @@ handle_map_invoke_method :: proc(
 	args_buf: [8]types.Data
 	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 {
 		if method_name == "clear" {
@@ -453,9 +453,9 @@ handle_set_invoke_method :: proc(
 	args_buf: [8]types.Data
 	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 {
 		if method_name == "clear" {

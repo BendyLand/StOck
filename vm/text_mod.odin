@@ -431,9 +431,9 @@ handle_string_builder_invoke :: proc(
 	args_buf: [8]types.Data
 	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 {
 		if prop, ok_p := eval_string_builder_property(vm, sb, method_name, allocator); ok_p {

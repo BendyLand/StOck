@@ -122,7 +122,7 @@ handle_http_request_invoke :: proc(
 ) -> (bool, bool) {
 	if arity == 0 {
 		if method_name == "json" {
-			_ = pop(vm, allocator)
+			_ = pop_value(vm, allocator)
 			bd, _ := heap.struct_get(st, "body")
 			jval, err_m, ok := parse_json_document(vm, utils.to_string(bd.value), allocator)
 			if !ok {
@@ -133,7 +133,7 @@ handle_http_request_invoke :: proc(
 			return false, true
 		}
 		if fval, has_f := heap.struct_get(st, method_name); has_f {
-			_ = pop(vm, allocator)
+			_ = pop_value(vm, allocator)
 			push(vm, fval)
 			return false, true
 		}
@@ -143,8 +143,8 @@ handle_http_request_invoke :: proc(
 	if arity == 1 {
 		switch method_name {
 		case "header":
-			key_arg := pop(vm, allocator)
-			_ = pop(vm, allocator)
+			key_arg := pop_value(vm, allocator)
+			_ = pop_value(vm, allocator)
 			k_low := strings.to_lower(strings.trim_space(utils.to_string(key_arg.value)), allocator)
 			hd, _ := heap.struct_get(st, "headers")
 			if hm, is_hm := heap_at(vm, i64(hd.value.(types.ref))).(^heap.Map); is_hm {
@@ -156,8 +156,8 @@ handle_http_request_invoke :: proc(
 			push(vm, alloc_none_variant(vm))
 			return false, true
 		case "queryParam", "param":
-			key_arg := pop(vm, allocator)
-			_ = pop(vm, allocator)
+			key_arg := pop_value(vm, allocator)
+			_ = pop_value(vm, allocator)
 			k := utils.to_string(key_arg.value)
 			qd, _ := heap.struct_get(st, "queryParams")
 			if qm, is_qm := heap_at(vm, i64(qd.value.(types.ref))).(^heap.Map); is_qm {

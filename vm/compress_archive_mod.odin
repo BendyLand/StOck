@@ -1301,7 +1301,7 @@ handle_archive_entry_invoke :: proc(
 ) -> (bool, bool) {
 	if arity == 0 {
 		if prop, ok_p := eval_archive_entry_extra_property(vm, st, method_name, allocator); ok_p {
-			_ = pop(vm, allocator)
+			_ = pop_value(vm, allocator)
 			push(vm, prop)
 			return false, true
 		}

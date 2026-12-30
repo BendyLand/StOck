@@ -229,9 +229,9 @@ handle_bytes_module_invoke :: proc(
 ) -> bool {
 	args := make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator) // pop Bytes#Module receiver
+	_ = pop_value(vm, allocator) // pop Bytes#Module receiver
 
 	if method_name == "of" {
 		raw := make([]u8, arity, allocator)
@@ -434,9 +434,9 @@ handle_bytes_invoke_method :: proc(
 ) -> bool {
 	args := make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 {
 		if method_name == "clear" {

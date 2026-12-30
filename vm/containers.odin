@@ -48,7 +48,7 @@ invoke_pc_sync :: proc(
 	if vm.comptime_aborted || vm.test_failed {
 		return types.Data{}, false
 	}
-	return pop(vm, allocator), true
+	return pop_value(vm, allocator), true
 }
 
 eval_callable_sync :: proc(

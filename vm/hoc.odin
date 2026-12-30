@@ -249,7 +249,7 @@ try_start_seq_hoc :: proc(
 
 // Invoked directly inside `.Return` when a callback frame (`frame.hoc_idx > 0`) finishes.
 step_hoc_continuation :: proc(vm: ^VM, hoc_idx: int, allocator: mem.Allocator) {
-	ret_val := pop(vm, allocator)
+	ret_val := pop_value(vm, allocator)
 	st := &vm.hoc_stack[hoc_idx - 1]
 
 	switch st.op {

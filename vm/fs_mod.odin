@@ -128,9 +128,9 @@ handle_path_module_invoke :: proc(
 	args_buf: [8]types.Data
 	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 {
 		if method_name == "toString" {
@@ -526,9 +526,9 @@ handle_file_invoke_method :: proc(
 	args_buf: [8]types.Data
 	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	if arity == 0 {
 		if prop, ok_p := eval_file_property(vm, receiver, fh, method_name, allocator); ok_p {
@@ -892,7 +892,7 @@ handle_fs_module_invoke :: proc(
 	allocator: mem.Allocator,
 ) -> bool {
 	if arity == 0 && method_name == "toString" {
-		_ = pop(vm, allocator)
+		_ = pop_value(vm, allocator)
 		push(vm, types.Data{kind = string, value = "Fs"})
 		return false
 	}
@@ -905,9 +905,9 @@ handle_fs_module_invoke :: proc(
 	args_buf: [8]types.Data
 	args := args_buf[:arity] if arity <= len(args_buf) else make([]types.Data, arity, allocator)
 	for i := arity - 1; i >= 0; i -= 1 {
-		args[i] = pop(vm, allocator)
+		args[i] = pop_value(vm, allocator)
 	}
-	_ = pop(vm, allocator)
+	_ = pop_value(vm, allocator)
 
 	// Temp file / dir with optional prefix (`0` or `1` arg)
 	if (arity == 0 || arity == 1) && (method_name == "createTempFile" || method_name == "openTempFile" || method_name == "createTempDir" || method_name == "tempDir") {
